@@ -61,3 +61,8 @@ server/backups/
 
 # Local browser-automation screenshots/snapshots
 .playwright-mcp/
+
+# S04 backups: OAuth refresh token file and any age private key kept near the repo by mistake
+.backup-google-token
+*.agekey
+backup-identity*.txt
