@@ -38,6 +38,7 @@ export async function runBackup(cfg, deps = {}) {
   const runPgDump = deps.runPgDump ?? realRunPgDump;
   const pgDumpVersion = deps.pgDumpVersion ?? realPgDumpVersion;
   const notify = deps.notify ?? realNotify;
+  const encrypt = deps.encryptFile ?? encryptFile;
   const started = now();
   const runId = runIdFor(cfg.label, started);
   let stage = 'started';
@@ -74,7 +75,7 @@ export async function runBackup(cfg, deps = {}) {
     stage = 'encrypt';
     for (const [part, p] of Object.entries(parts)) {
       p.name = `${runId}.${part}.dump.age`;
-      p.cipher = await encryptFile(p.plain, join(work, p.name), cfg.recipient); // deletes the plaintext
+      p.cipher = await encrypt(p.plain, join(work, p.name), cfg.recipient); // deletes the plaintext
       p.sha256 = sha256(p.cipher);
     }
     log('encryption_completed', { runId, files: Object.values(parts).map((p) => ({ name: p.name, bytes: p.cipher.length, sha256: p.sha256 })) });
