@@ -3,7 +3,10 @@
 //   platform  DATA ONLY of auth.users, auth.identities, storage.buckets, storage.objects: the Supabase-managed
 //             schemas are recreated by the platform, so only their rows are kept (restored into a Supabase project
 //             after its auth/storage schemas exist). Storage FILES are not in any database dump.
-// --no-owner/--no-acl keep the archives portable. The connection string is passed via PGDATABASE-style env
+// --no-owner keeps the archives portable. The app part KEEPS grants (no --no-acl): the staging restore drill
+// (S04-RESTORE-DRILL-REPORT.md) showed that without them a restore loses every permission, and that a restore into a
+// new Supabase project must reproduce exactly which tables anon/authenticated may use. The data-only platform part
+// has no grants to keep (--no-acl). The connection string is passed via PGDATABASE-style env
 // (never on the command line, which could appear in process listings or logs).
 import { spawn } from 'node:child_process';
 
@@ -22,7 +25,8 @@ export const DUMP_PARTS = {
 export function dumpArgs(part, outFile) {
   const scope = DUMP_PARTS[part];
   if (!scope) throw new DumpError(`unknown dump part ${part}`);
-  return ['--format=custom', '--compress=6', '--no-owner', '--no-acl', '--no-password', `--file=${outFile}`, ...scope];
+  const acl = part === 'platform' ? ['--no-acl'] : [];
+  return ['--format=custom', '--compress=6', '--no-owner', ...acl, '--no-password', `--file=${outFile}`, ...scope];
 }
 
 /** Runs pg_dump; resolves on exit 0, rejects with DumpError (stderr scrubbed to its first line, no secrets). */

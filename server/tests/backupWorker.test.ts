@@ -141,7 +141,9 @@ describe('backup settings', () => {
   it('keeps the connection off the command line', () => {
     const args = dumpArgs('app', '/tmp/x.dump');
     expect(args.join(' ')).not.toMatch(/postgres(ql)?:\/\//);
-    expect(args).toEqual(expect.arrayContaining(['--format=custom', '--no-owner', '--no-acl', '--schema=public', '--schema=supabase_migrations']));
+    expect(args).toEqual(expect.arrayContaining(['--format=custom', '--no-owner', '--schema=public', '--schema=supabase_migrations']));
+    expect(args).not.toContain('--no-acl'); // grants are kept for the app part (restore drill finding)
+    expect(dumpArgs('platform', '/tmp/y')).toContain('--no-acl');
     expect(dumpArgs('platform', '/tmp/y')).toEqual(expect.arrayContaining(['--data-only', '--table=auth.users', '--table=storage.objects']));
     expect(pgEnv('postgresql://u%40x:p%23w@h.example:6543/db?sslmode=require')).toEqual({ PGHOST: 'h.example', PGPORT: '6543', PGUSER: 'u@x', PGPASSWORD: 'p#w', PGDATABASE: 'db', PGSSLMODE: 'require' });
   });
