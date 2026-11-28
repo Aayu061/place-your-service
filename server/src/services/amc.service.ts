@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { nextBusinessNumber, nextBusinessNumbers } from '../utils/businessNumber.js';
 import { getSupabaseClient } from '../lib/supabase.js';
+import { amcPlanGstRate, billingTaxService } from './billingTax.service.js';
 import { addDaysIstIso, getIstTodayIso } from '../utils/date.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 import {
@@ -1186,17 +1187,24 @@ export class AmcService {
       throw new BadRequestError('Failed to create AMC contract');
     }
 
-    // Auto-register payment record for this AMC contract in payments table
+    // Auto-register payment record for this AMC contract in payments table (S11c: with its GST snapshot)
     try {
-      if (typeof supabase.rpc === 'function') {
-        await supabase.rpc('create_payment_record', {
-          p_payment_number: `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
-          p_customer_id: payload.customerId,
-          p_service_request_id: null,
-          p_amc_id: inserted.id,
-          p_total_amount_due: payload.totalAmount || 0,
-          p_actor_profile_id: actorId,
+      if (typeof supabase.rpc === 'function' && Number(payload.totalAmount) > 0) {
+        const tax = await billingTaxService.resolveTax({
+          kind: 'AMC',
+          amount: Number(payload.totalAmount),
+          customerId: payload.customerId,
+          amcPlanRatePercent: await amcPlanGstRate(inserted.id),
         });
+        const { error: payErr } = await billingTaxService.createBillWithTax({
+          paymentNumber: `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
+          customerId: payload.customerId,
+          serviceRequestId: null,
+          amcId: inserted.id,
+          actorId,
+          tax,
+        });
+        if (payErr) throw payErr;
       }
     } catch (payErr) {
       logger.warn('Failed to auto-register payment record for new AMC contract', {
@@ -1456,13 +1464,19 @@ export class AmcService {
 
     if (!payment) {
       const paymentNumber = `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`;
-      const { data: newPaymentId, error: pErr } = await supabase.rpc('create_payment_record', {
-        p_payment_number: paymentNumber,
-        p_customer_id: contract.customerId,
-        p_service_request_id: null,
-        p_amc_id: id,
-        p_total_amount_due: contract.totalAmount,
-        p_actor_profile_id: actorId,
+      const tax = await billingTaxService.resolveTax({
+        kind: 'AMC',
+        amount: Number(contract.totalAmount),
+        customerId: contract.customerId,
+        amcPlanRatePercent: await amcPlanGstRate(id),
+      });
+      const { data: newPaymentId, error: pErr } = await billingTaxService.createBillWithTax({
+        paymentNumber,
+        customerId: contract.customerId,
+        serviceRequestId: null,
+        amcId: id,
+        actorId,
+        tax,
       });
 
       if (pErr) {

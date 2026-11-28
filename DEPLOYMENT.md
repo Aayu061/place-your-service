@@ -39,8 +39,11 @@ Contract: `DOCS/architecture/S11b-PORTAL-API-CONTRACT.md`. Rollback scripts: `su
 
 Release order (each step safe on its own; accounts stay off until the last one):
 1. Run the migrations on live, in order, in the Supabase SQL editor: `20261125030000_customer_portal_auth.sql`,
-   `20261127000000_customer_portal_hardening.sql`, `20261128000000_customer_portal_v2.sql`. Without them the
-   dashboard's website-access card and the portal routes fail.
+   `20261127000000_customer_portal_hardening.sql`, `20261128000000_customer_portal_v2.sql`, then (S11c)
+   `20261129000000_bill_gst.sql`. Without them the dashboard's website-access card, the portal routes and bill
+   creation fail. Before the GST one, check the live AMC plan rates (`select plan_code, gst_rate_percent from
+   amc_plans`): a plan above 0% makes its AMC bills use that rate, GST included; a 0% plan uses the AMC default in
+   Settings, GST on bills (18% included unless changed). Have the owner's accountant confirm both.
 2. Deploy PYS (Render). With `PORTAL_ENABLED` unset, every portal route answers 503 `PORTAL_OFF`.
 3. Deploy the ESS website (Vercel). It shows "coming soon" while PYS says off (or does not have the routes).
 4. In Render, set `PORTAL_ENABLED=true` (a restart, no code change). Switch on website access for the owner's own

@@ -9,7 +9,7 @@ import {
 } from '../validators/inventory.validator.js';
 import {
   createPaymentReversalSchema, createPaymentSchema, createPaymentTransactionSchema,
-  listPaymentsSchema, paymentIdParamSchema, sendPaymentInvoiceSchema,
+  listPaymentsSchema, paymentIdParamSchema, sendPaymentInvoiceSchema, updateGstSettingsSchema,
 } from '../validators/payments.validator.js';
 import { listNotificationsSchema, markNotificationReadSchema } from '../validators/notification.validator.js';
 import { listActivityLogsSchema } from '../validators/activityLog.validator.js';
@@ -24,6 +24,9 @@ router.patch('/inventory/parts/:id', ...staffAccess, validate(updatePartSchema),
 router.get('/inventory/transactions', ...staffAccess, validate(listInventoryTransactionsSchema), operationsController.listInventoryTransactions.bind(operationsController));
 router.post('/inventory/transactions', ...staffAccess, validate(createInventoryTransactionSchema), operationsController.recordInventoryTransaction.bind(operationsController));
 
+// S11c: GST settings. Staff read them (the bill form shows the defaults); only admins change them.
+router.get('/billing/gst-settings', ...staffAccess, operationsController.getGstSettings.bind(operationsController));
+router.put('/billing/gst-settings', requireAuth, requireRole('ADMIN'), validate(updateGstSettingsSchema), operationsController.updateGstSettings.bind(operationsController));
 router.get('/payments', ...staffAccess, validate(listPaymentsSchema), operationsController.listPayments.bind(operationsController));
 router.post('/payments', ...staffAccess, validate(createPaymentSchema), operationsController.createPayment.bind(operationsController));
 router.get('/payments/:id/transactions', ...staffAccess, validate(paymentIdParamSchema), operationsController.getPaymentTransactions.bind(operationsController));

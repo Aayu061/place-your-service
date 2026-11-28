@@ -13,6 +13,7 @@ import {
 } from '../domain/customerStatus.js';
 import { isCountedAmcVisit, visitsFromCounted } from './customerAccount.service.js';
 import { buildUpiPayLink } from './email/emailTemplates.service.js';
+import { taxFromSnapshot } from '../domain/gst.js';
 import { essSiteService } from './essSite.service.js';
 import { SERVICE_REPORT_MEDIA_BUCKET } from './mediaStorage.service.js';
 import { formatCustomerDate } from './notifications/customerEmailTemplates.js';
@@ -208,6 +209,8 @@ const REPORT_COLUMNS =
   'visit_type, service_date, start_time, end_time, primary_outcome, planned_service_type, performed_service_type, ' +
   'work_description, observations, action_taken, recommendation, before_photo_url, after_photo_url';
 const PAYMENT_COLUMNS = 'id, payment_number, customer_id, service_request_id, amc_id, total_amount_due, total_amount_paid, status, created_at';
+/** S11c: the bill's stored GST (one bill only: the invoice page). */
+const BILL_TAX_COLUMNS = 'tax_treatment, gst_rate_percent, supply_type, taxable_value, cgst_amount, sgst_amount, igst_amount';
 
 async function loadScope(customerId: string): Promise<Scope | null> {
   const [customer] = await rows(
@@ -961,13 +964,14 @@ export const customerPortalDataService = {
     const scope = await loadScope(customerId);
     if (!scope) return null;
     const [p] = await rows(
-      db().from('payments').select(PAYMENT_COLUMNS).eq('customer_id', customerId).eq('payment_number', number).limit(1),
+      db().from('payments').select(`${PAYMENT_COLUMNS}, ${BILL_TAX_COLUMNS}`).eq('customer_id', customerId).eq('payment_number', number).limit(1),
       'bill'
     );
     if (!p || p.customer_id !== customerId) return null;
     const tx = await billTransactions([p.id]);
     const n = billNumbers(p);
-    const taxable = money(n.total / 1.18);
+    // S11c: the GST stored when the bill was made (never worked out from what has been paid).
+    const t = taxFromSnapshot(p);
     const c = scope.customer;
     return {
       bill: {
@@ -983,9 +987,16 @@ export const customerPortalDataService = {
           address: [c.address, c.city, c.state, c.postal_code].filter((v) => str(v)).join(', ') || null,
         },
         total: n.total,
-        taxable,
-        gstRate: 18 as const,
-        gst: money(n.total - taxable),
+        tax: {
+          treatment: t.treatment,
+          ratePercent: t.ratePercent,
+          supplyType: t.supplyType,
+          taxable: t.taxable,
+          cgst: t.cgst,
+          sgst: t.sgst,
+          igst: t.igst,
+          legacy: t.legacy,
+        },
         paid: n.paid,
         balance: n.balance,
         status: n.status,

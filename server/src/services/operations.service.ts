@@ -6,6 +6,8 @@ import { logActivity } from './audit.service.js';
 import { addDaysIstIso, getIstTodayIso } from '../utils/date.js';
 import { buildPaymentInvoiceTemplate } from './email/emailTemplates.service.js';
 import { emailOutboxService } from './email/emailOutbox.service.js';
+import { amcPlanGstRate, billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
+import { taxFromSnapshot } from '../domain/gst.js';
 import { getResolvedEmailConfig } from './email/emailTransport.service.js';
 
 type PageQuery = { page?: number; pageSize?: number };
@@ -131,17 +133,37 @@ export class OperationsService {
   }
 
   async createPayment(payload: Record<string, unknown>, actorId: string) {
-    const supabase = getSupabaseClient();
-    const { data, error } = await supabase.rpc('create_payment_record', {
-      p_payment_number: `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
-      p_customer_id: payload.customerId,
-      p_service_request_id: payload.serviceRequestId || null,
-      p_amc_id: payload.amcId || null,
-      p_total_amount_due: payload.totalAmountDue,
-      p_actor_profile_id: actorId,
+    const customerId = String(payload.customerId);
+    const serviceRequestId = (payload.serviceRequestId as string | undefined) || null;
+    const amcId = (payload.amcId as string | undefined) || null;
+    // S11c: the bill's GST is worked out now and stored with it (staff choice, else the settings).
+    const tax = await billingTaxService.resolveTax({
+      kind: amcId ? 'AMC' : serviceRequestId ? 'SERVICE' : 'OTHER',
+      amount: Number(payload.totalAmountDue),
+      customerId,
+      choice: parseBillTaxChoice(payload.tax),
+      amcPlanRatePercent: amcId ? await amcPlanGstRate(amcId) : null,
+    });
+    const { data, error } = await billingTaxService.createBillWithTax({
+      paymentNumber: `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
+      customerId,
+      serviceRequestId,
+      amcId,
+      actorId,
+      tax,
     });
     if (error) dbError(error, 'Payment record');
     return data;
+  }
+
+  async getGstSettings() {
+    return billingTaxService.getSettings();
+  }
+
+  async updateGstSettings(payload: unknown, actorId: string) {
+    const settings = await billingTaxService.saveSettings(payload, actorId);
+    await logActivity({ actorProfileId: actorId, action: 'GST_SETTINGS_UPDATED', entityType: 'billing_settings', entityId: null, details: settings as unknown as Record<string, unknown> });
+    return settings;
   }
 
   async recordPaymentTransaction(paymentId: string, payload: Record<string, unknown>, actorId: string) {
@@ -246,6 +268,7 @@ export class OperationsService {
       customerPhone,
       customerAddress,
       serviceInfo,
+      tax: taxFromSnapshot(payment),
       isReceiptOnly: options?.isAutoReceipt,
       transactions: (transactions || []) as Array<{
         created_at: string;

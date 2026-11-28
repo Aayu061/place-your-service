@@ -1,3 +1,5 @@
+import { legacyBillTax, type BillTax } from '../../domain/gst.js';
+
 export function escapeEmailHtml(val: unknown): string {
   return String(val ?? '').replace(/[&<>"']/g, (ch) => {
     switch (ch) {
@@ -113,6 +115,8 @@ export interface PaymentInvoiceEmailInput {
   customerPhone: string;
   customerAddress: string;
   serviceInfo: string;
+  /** S11c: the bill's stored GST (taxFromSnapshot). Left out: shown as 18% included (bills made before S11c). */
+  tax?: BillTax & { legacy?: boolean };
   isReceiptOnly?: boolean;
   transactions: Array<{
     created_at: string;
@@ -126,6 +130,27 @@ export interface PaymentInvoiceEmailInput {
 /** The UPI pay link for an invoice balance (also used by the customer website invoice page, S11b). */
 export function buildUpiPayLink(paymentNumber: string, balance: number): string {
   return `upi://pay?pa=7977805245-1@okbizaxis&pn=Extreme%20Sales%20and%20Services&am=${balance.toFixed(2)}&cu=INR&tn=Invoice%20${encodeURIComponent(paymentNumber)}`;
+}
+
+const inr = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** The invoice's GST lines (label, amount), from the bill's stored tax. Empty for a bill without GST. */
+export function invoiceTaxLines(tax: BillTax): Array<[string, number]> {
+  if (tax.treatment === 'NONE') return [];
+  const lines: Array<[string, number]> = [[`Taxable value`, tax.taxable]];
+  if (tax.supplyType === 'INTER') {
+    lines.push([`IGST @ ${tax.ratePercent}%`, tax.igst]);
+  } else {
+    const half = tax.ratePercent / 2;
+    lines.push([`CGST @ ${half}%`, tax.cgst], [`SGST @ ${half}%`, tax.sgst]);
+  }
+  return lines;
+}
+
+/** How the invoice total is described: "Includes 18% GST", "GST 18% added", or "No GST". */
+export function invoiceTotalNote(tax: BillTax): string {
+  if (tax.treatment === 'NONE') return 'No GST';
+  return tax.treatment === 'EXCLUSIVE' ? `GST ${tax.ratePercent}% added` : `Includes ${tax.ratePercent}% GST`;
 }
 
 export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
@@ -143,6 +168,9 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
     serviceInfo,
     transactions,
   } = input;
+  const tax = input.tax ?? legacyBillTax(totalDue);
+  const taxLines = invoiceTaxLines(tax);
+  const totalNote = invoiceTotalNote(tax);
   const isSettled = balance <= 0 || status === 'COMPLETED';
   const docTitle = input.isReceiptOnly || isSettled ? 'Payment Receipt & Settled Tax Invoice' : 'Tax Invoice & Payment Receipt';
   const upiPayLink = buildUpiPayLink(paymentNumber, balance);
@@ -166,7 +194,8 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
     `---`,
     `Service Information: ${serviceInfo}`,
     `---`,
-    `Total Invoice Amount: INR ${totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })} (Includes 18% GST)`,
+    ...taxLines.map(([label, amount]) => `${label}: INR ${inr(amount)}`),
+    `Total Invoice Amount: INR ${totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })} (${totalNote})`,
     `Total Amount Paid:    INR ${totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
     `Outstanding Balance:  INR ${balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
     `Payment Status:       ${status}`,
@@ -208,8 +237,16 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
         </tr>
       </thead>
       <tbody>
+        ${taxLines
+          .map(
+            ([label, amount]) => `<tr style="border-bottom:1px solid #e2e8f0;color:#475569;">
+          <td style="padding:8px 12px;">${escapeEmailHtml(label)}</td>
+          <td style="padding:8px 12px;text-align:right;">₹${inr(amount)}</td>
+        </tr>`
+          )
+          .join('')}
         <tr style="border-bottom:1px solid #e2e8f0;">
-          <td style="padding:10px 12px;">Total Invoice Amount (Incl. 18% GST)</td>
+          <td style="padding:10px 12px;">Total Invoice Amount (${escapeEmailHtml(totalNote)})</td>
           <td style="padding:10px 12px;text-align:right;font-weight:600;">₹${totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
         </tr>
         <tr style="border-bottom:1px solid #e2e8f0;color:#15803d;">

@@ -27,6 +27,12 @@ class OperationsController {
   async createPayment(req: Request, res: Response, next: NextFunction) {
     try { sendSuccess(res, { paymentId: await operationsService.createPayment(req.body, req.user!.profileId) }, 201); } catch (err) { next(err); }
   }
+  async getGstSettings(_req: Request, res: Response, next: NextFunction) {
+    try { sendSuccess(res, await operationsService.getGstSettings()); } catch (err) { next(err); }
+  }
+  async updateGstSettings(req: Request, res: Response, next: NextFunction) {
+    try { sendSuccess(res, await operationsService.updateGstSettings(req.body, req.user!.profileId)); } catch (err) { next(err); }
+  }
   async recordPaymentTransaction(req: Request, res: Response, next: NextFunction) {
     try { sendSuccess(res, { transactionId: await operationsService.recordPaymentTransaction(req.params.id as string, req.body, req.user!.profileId) }, 201); } catch (err) { next(err); }
   }
