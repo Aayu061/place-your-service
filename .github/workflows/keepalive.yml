@@ -19,7 +19,7 @@ jobs:
       - name: Ping Render Backend and Supabase Database
         run: |
           # Use GitHub secret/var if configured, otherwise default to project production domain
-          API_URL="${{ secrets.RENDER_API_URL || vars.RENDER_API_URL || 'https://place-your-service-api.onrender.com' }}"
+          API_URL="${{ secrets.RENDER_API_URL || vars.RENDER_API_URL || 'https://place-your-service-api-sg.onrender.com' }}"
           echo "Pinging backend readiness endpoint: ${API_URL}/api/v1/health/ready"
           
           # Ping readiness endpoint (which executes checkSupabaseConnection() to keep Supabase awake)
@@ -46,7 +46,7 @@ jobs:
       # retries (Render's free plan can take ~60 s to wake), so GitHub emails the repository owner.
       - name: Uptime check (fails the job if a site is down)
         run: |
-          API_URL="${{ secrets.RENDER_API_URL || vars.RENDER_API_URL || 'https://place-your-service-api.onrender.com' }}"
+          API_URL="${{ secrets.RENDER_API_URL || vars.RENDER_API_URL || 'https://place-your-service-api-sg.onrender.com' }}"
           ESS_URL="${{ vars.ESS_SITE_URL || 'https://extreme-sales-services.vercel.app' }}"
           check() {
             name="$1"; url="$2"
