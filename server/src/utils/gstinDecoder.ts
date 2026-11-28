@@ -4,7 +4,7 @@
  */
 
 // State Code Mapping (Official Indian GSTN)
-const STATE_CODES: Record<string, string> = {
+export const STATE_CODES: Record<string, string> = {
   '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
   '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan',
   '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh',

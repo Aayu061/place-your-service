@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { billTaxChoiceSchema } from './payments.validator.js';
 
 export const visitTypeEnum = z.enum(['PREVENTIVE', 'SERVICE_REQUEST']);
 export const primaryOutcomeEnum = z.enum(['COMPLETED', 'PENDING_PARTS', 'PENDING_REPAIRS']);
@@ -114,6 +115,8 @@ export const createServiceReportSchema = {
       ),
       paymentReference: optionalTrimmedString,
       paymentNotes: optionalTrimmedString,
+      /** S11c: GST for the bill this report creates. Anything left out comes from the GST settings. */
+      paymentTax: billTaxChoiceSchema.optional(),
       assets: z.array(reportAssetInputSchema).min(1, 'At least one AC asset detail is required'),
       items: z.array(reportItemInputSchema).optional().default([]),
     })

@@ -1,4 +1,5 @@
 import { apiClient } from '@/services/api/client';
+import type { GstSettings } from '@/utils/billGst';
 
 export interface PageResult<T> {
   items: T[];
@@ -144,6 +145,8 @@ export const operationsApi = {
   recordInventoryTransaction: (body: Record<string, unknown>) => apiClient.post<{ transaction: unknown }>('/inventory/transactions', body),
   listPayments: (params: Record<string, string | number | undefined> = {}) => apiClient.get<PageResult<PaymentRecord>>('/payments', { params }),
   createPayment: (body: Record<string, unknown>) => apiClient.post<{ paymentId: string }>('/payments', body),
+  getGstSettings: () => apiClient.get<GstSettings>('/billing/gst-settings'),
+  updateGstSettings: (body: GstSettings) => apiClient.put<GstSettings>('/billing/gst-settings', body),
   listPaymentTransactions: (id: string, params: Record<string, string | number | undefined> = {}) => apiClient.get<PageResult<PaymentTransactionRecord>>(`/payments/${id}/transactions`, { params }),
   recordPayment: (id: string, body: Record<string, unknown>) => apiClient.post<{ transactionId: string }>(`/payments/${id}/transactions`, body),
   reversePayment: (transactionId: string, body: Record<string, unknown>) => apiClient.post<{ reversalId: string }>(`/payment-transactions/${transactionId}/reversals`, body),

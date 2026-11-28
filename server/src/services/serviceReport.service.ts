@@ -17,6 +17,7 @@ import { scheduleService } from './schedule.service.js';
 import { normalizeTechnology } from '../utils/technology.js';
 import { logActivity } from './audit.service.js';
 import { essIntegrationService } from './essIntegration.service.js';
+import { billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
 import { getResolvedEmailConfig } from './email/emailTransport.service.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 import {
@@ -546,13 +547,20 @@ export class ServiceReportService {
         const paymentNumber = `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`;
         const paymentActorId = await this.resolveOperationalProfileActorId(supabase, normalizedActorId);
         if (typeof supabase.rpc === 'function') {
-          const { data: payId, error: payErr } = await supabase.rpc('create_payment_record', {
-            p_payment_number: paymentNumber,
-            p_customer_id: customerId,
-            p_service_request_id: schedule.service_request_id || null,
-            p_amc_id: schedule.amc_id || null,
-            p_total_amount_due: Number(payload.paymentAmount),
-            p_actor_profile_id: paymentActorId,
+          // S11c: a bill raised at a visit is a service bill (an AMC visit's extra charges included).
+          const tax = await billingTaxService.resolveTax({
+            kind: 'SERVICE',
+            amount: Number(payload.paymentAmount),
+            customerId,
+            choice: parseBillTaxChoice((payload as { paymentTax?: unknown }).paymentTax),
+          });
+          const { data: payId, error: payErr } = await billingTaxService.createBillWithTax({
+            paymentNumber,
+            customerId,
+            serviceRequestId: schedule.service_request_id || null,
+            amcId: schedule.amc_id || null,
+            actorId: paymentActorId,
+            tax,
           });
 
           if (!payErr && payId) {

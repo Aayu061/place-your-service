@@ -1,3 +1,4 @@
+import { ESS_ADDRESS, OFFICE_ADDRESS } from '../config/businessAddresses.js';
 import { getSupabaseClient } from '../lib/supabase.js';
 import { BadRequestError, NotFoundError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
@@ -72,8 +73,8 @@ function formatAmcQuotationEmail(
       <h1 style="margin:0;font-size:22px;color:#0f172a;letter-spacing:-0.02em;">Extreme Sales &amp; Services</h1>
       <p style="margin:2px 0 0;font-size:12px;color:#0284c7;font-weight:600;">Air Conditioning Sales, Preventive Maintenance &amp; Services · Place Your Service Platform</p>
       <p style="margin:4px 0 0;font-size:11.5px;color:#64748b;">
-        Office: 1/1, Samrat Ashok Nagar, Chembur, Mumbai - 400043<br>
-        Billing: 204 Kokan Residency, Vikas Wadi, Devad, New Panvel - 410206<br>
+        Office: ${OFFICE_ADDRESS}<br>
+        Billing: ${ESS_ADDRESS}<br>
         Tel: +91 7977805245 / 9969423500 | Email: extremess0121@gmail.com | <strong>GSTIN: 27ANTPP9778J1ZO</strong>
       </p>
     </div>

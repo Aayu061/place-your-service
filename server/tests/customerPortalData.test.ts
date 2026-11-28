@@ -649,9 +649,8 @@ describe('S11b portal v2: pages', () => {
       contractNumber: null,
       customer: { name: 'Asha Mehta', code: 'C-A', phone: '9820000001', address: 'A Street 1, Andheri, MH, 400001' },
       total: 1180,
-      taxable: 1000,
-      gstRate: 18,
-      gst: 180,
+      // A bill made before S11c (no stored GST): shown as 18% included, within the state, flagged legacy.
+      tax: { treatment: 'INCLUSIVE', ratePercent: 18, supplyType: 'INTRA', taxable: 1000, cgst: 90, sgst: 90, igst: 0, legacy: true },
       paid: 500,
       balance: 680,
       status: 'PART_PAID',
@@ -666,10 +665,10 @@ describe('S11b portal v2: pages', () => {
     expectClean(res.body, 'A');
 
     const paid = (await get(app, '/portal/billing/PAY-2026-A00002', t)).body.data.bill;
-    expect(paid).toMatchObject({ total: 7998, taxable: 6777.97, gst: 1220.03, balance: 0, status: 'PAID', upiLink: null });
+    expect(paid).toMatchObject({ total: 7998, tax: { taxable: 6777.97, cgst: 610.02, sgst: 610.01, igst: 0, legacy: true }, balance: 0, status: 'PAID', upiLink: null });
   });
 
-  it('GST math: taxable = round(total / 1.18, 2) and gst = total - taxable for awkward totals', async () => {
+  it('legacy GST math: taxable = round(total / 1.18, 2) and the CGST + SGST halves add up for awkward totals', async () => {
     const app = makeApp();
     const t = session(A.ids.customer);
     const bill = db.payments.find((p) => p.payment_number === 'PAY-2026-A00001')!;
@@ -678,11 +677,52 @@ describe('S11b portal v2: pages', () => {
       bill.total_amount_paid = 0;
       const b = (await get(app, '/portal/billing/PAY-2026-A00001', t)).body.data.bill;
       const taxable = Math.round((total / 1.18) * 100) / 100;
-      expect(b.taxable).toBe(taxable);
-      expect(b.gst).toBe(Math.round((total - taxable) * 100) / 100);
-      expect(Math.round((b.taxable + b.gst) * 100) / 100).toBe(total);
+      expect(b.tax.taxable).toBe(taxable);
+      expect(Math.round((b.tax.taxable + b.tax.cgst + b.tax.sgst) * 100)).toBe(Math.round(total * 100));
       expect(b.upiLink === null).toBe(total === 0);
     }
+  });
+
+  it('S11c: a bill with stored GST shows exactly that snapshot; part-payments never change it', async () => {
+    const app = makeApp();
+    const t = session(A.ids.customer);
+    const bill = db.payments.find((p) => p.payment_number === 'PAY-2026-A00001')!;
+    Object.assign(bill, {
+      total_amount_due: 1280,
+      tax_treatment: 'EXCLUSIVE',
+      gst_rate_percent: 28,
+      supply_type: 'INTER',
+      taxable_value: 1000,
+      cgst_amount: 0,
+      sgst_amount: 0,
+      igst_amount: 280,
+    });
+    const expected = { treatment: 'EXCLUSIVE', ratePercent: 28, supplyType: 'INTER', taxable: 1000, cgst: 0, sgst: 0, igst: 280, legacy: false };
+    for (const paid of [0, 500, 1280]) {
+      bill.total_amount_paid = paid;
+      const b = (await get(app, '/portal/billing/PAY-2026-A00001', t)).body.data.bill;
+      expect(b.tax).toEqual(expected);
+      expect(b.total).toBe(1280);
+    }
+  });
+
+  it('S11c: a bill without GST has treatment NONE and no tax amounts', async () => {
+    const app = makeApp();
+    const t = session(A.ids.customer);
+    const bill = db.payments.find((p) => p.payment_number === 'PAY-2026-A00001')!;
+    Object.assign(bill, {
+      total_amount_due: 750,
+      total_amount_paid: 0,
+      tax_treatment: 'NONE',
+      gst_rate_percent: 0,
+      supply_type: null,
+      taxable_value: 750,
+      cgst_amount: 0,
+      sgst_amount: 0,
+      igst_amount: 0,
+    });
+    const b = (await get(app, '/portal/billing/PAY-2026-A00001', t)).body.data.bill;
+    expect(b.tax).toEqual({ treatment: 'NONE', ratePercent: 0, supplyType: null, taxable: 750, cgst: 0, sgst: 0, igst: 0, legacy: false });
   });
 
   it('business details fall back to the invoice email\'s when the website block is not published', async () => {

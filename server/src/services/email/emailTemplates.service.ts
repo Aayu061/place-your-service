@@ -1,3 +1,6 @@
+import { legacyBillTax, type BillTax } from '../../domain/gst.js';
+import { ESS_ADDRESS, OFFICE_ADDRESS } from '../../config/businessAddresses.js';
+
 export function escapeEmailHtml(val: unknown): string {
   return String(val ?? '').replace(/[&<>"']/g, (ch) => {
     switch (ch) {
@@ -87,8 +90,8 @@ export function wrapBrandedEmailLayout(opts: {
           </tr>
           <tr>
             <td style="padding:16px 28px 24px;border-top:1px solid ${b.line};font-size:11.5px;line-height:1.5;color:${b.slate};">
-              Office: 1/1, Samrat Ashok Nagar, Chembur, Mumbai - 400043<br>
-              Billing: 204 Kokan Residency, 2nd floor, Vikas Wadi, Nr J P Bar, Devad, New Panvel - 410206<br>
+              Office: ${escapeEmailHtml(OFFICE_ADDRESS)}<br>
+              Billing: ${escapeEmailHtml(ESS_ADDRESS)}<br>
               Tel: +91 7977805245 / 9969423500 · Email: <a href="mailto:extremess0121@gmail.com" style="color:${b.deepCyan};">extremess0121@gmail.com</a> · GSTIN: 27ANTPP9778J1ZO<br>
               Questions? Reply to this email or call +91 7977805245.
             </td>
@@ -113,6 +116,8 @@ export interface PaymentInvoiceEmailInput {
   customerPhone: string;
   customerAddress: string;
   serviceInfo: string;
+  /** S11c: the bill's stored GST (taxFromSnapshot). Left out: shown as 18% included (bills made before S11c). */
+  tax?: BillTax & { legacy?: boolean };
   isReceiptOnly?: boolean;
   transactions: Array<{
     created_at: string;
@@ -126,6 +131,27 @@ export interface PaymentInvoiceEmailInput {
 /** The UPI pay link for an invoice balance (also used by the customer website invoice page, S11b). */
 export function buildUpiPayLink(paymentNumber: string, balance: number): string {
   return `upi://pay?pa=7977805245-1@okbizaxis&pn=Extreme%20Sales%20and%20Services&am=${balance.toFixed(2)}&cu=INR&tn=Invoice%20${encodeURIComponent(paymentNumber)}`;
+}
+
+const inr = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** The invoice's GST lines (label, amount), from the bill's stored tax. Empty for a bill without GST. */
+export function invoiceTaxLines(tax: BillTax): Array<[string, number]> {
+  if (tax.treatment === 'NONE') return [];
+  const lines: Array<[string, number]> = [[`Taxable value`, tax.taxable]];
+  if (tax.supplyType === 'INTER') {
+    lines.push([`IGST @ ${tax.ratePercent}%`, tax.igst]);
+  } else {
+    const half = tax.ratePercent / 2;
+    lines.push([`CGST @ ${half}%`, tax.cgst], [`SGST @ ${half}%`, tax.sgst]);
+  }
+  return lines;
+}
+
+/** How the invoice total is described: "Includes 18% GST", "GST 18% added", or "No GST". */
+export function invoiceTotalNote(tax: BillTax): string {
+  if (tax.treatment === 'NONE') return 'No GST';
+  return tax.treatment === 'EXCLUSIVE' ? `GST ${tax.ratePercent}% added` : `Includes ${tax.ratePercent}% GST`;
 }
 
 export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
@@ -143,6 +169,9 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
     serviceInfo,
     transactions,
   } = input;
+  const tax = input.tax ?? legacyBillTax(totalDue);
+  const taxLines = invoiceTaxLines(tax);
+  const totalNote = invoiceTotalNote(tax);
   const isSettled = balance <= 0 || status === 'COMPLETED';
   const docTitle = input.isReceiptOnly || isSettled ? 'Payment Receipt & Settled Tax Invoice' : 'Tax Invoice & Payment Receipt';
   const upiPayLink = buildUpiPayLink(paymentNumber, balance);
@@ -156,8 +185,8 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
   const text = [
     `${docTitle} — ${paymentNumber}`,
     `Extreme Sales & Services (Place Your Service Platform)`,
-    `Office: 1/1, Samrat Ashok Nagar, Chembur, Mumbai - 400043`,
-    `Billing: 204 Kokan Residency, 2nd floor, Vikas Wadi, Nr J P Bar, Devad, New Panvel - 410206`,
+    `Office: ${OFFICE_ADDRESS}`,
+    `Billing: ${ESS_ADDRESS}`,
     `Tel: +91 7977805245 / 9969423500 | Email: extremess0121@gmail.com | GSTIN: 27ANTPP9778J1ZO`,
     `---`,
     `Billed To: ${customerName} (${customerCode})`,
@@ -166,7 +195,8 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
     `---`,
     `Service Information: ${serviceInfo}`,
     `---`,
-    `Total Invoice Amount: INR ${totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })} (Includes 18% GST)`,
+    ...taxLines.map(([label, amount]) => `${label}: INR ${inr(amount)}`),
+    `Total Invoice Amount: INR ${totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })} (${totalNote})`,
     `Total Amount Paid:    INR ${totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
     `Outstanding Balance:  INR ${balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
     `Payment Status:       ${status}`,
@@ -208,8 +238,16 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
         </tr>
       </thead>
       <tbody>
+        ${taxLines
+          .map(
+            ([label, amount]) => `<tr style="border-bottom:1px solid #e2e8f0;color:#475569;">
+          <td style="padding:8px 12px;">${escapeEmailHtml(label)}</td>
+          <td style="padding:8px 12px;text-align:right;">₹${inr(amount)}</td>
+        </tr>`
+          )
+          .join('')}
         <tr style="border-bottom:1px solid #e2e8f0;">
-          <td style="padding:10px 12px;">Total Invoice Amount (Incl. 18% GST)</td>
+          <td style="padding:10px 12px;">Total Invoice Amount (${escapeEmailHtml(totalNote)})</td>
           <td style="padding:10px 12px;text-align:right;font-weight:600;">₹${totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
         </tr>
         <tr style="border-bottom:1px solid #e2e8f0;color:#15803d;">

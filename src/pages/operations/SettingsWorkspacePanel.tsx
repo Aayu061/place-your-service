@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/Badge';
 import { useToast } from '@/components/ui/useToast';
 import { useAuth } from '@/hooks/useAuth';
 import { ResendDiagnosticsPanel } from '@/components/email/ResendDiagnosticsPanel';
+import { GstSettingsCard } from '@/components/payments/GstSettingsCard';
 import { dateOnly, formGridStyle, labelStyle, sectionStyle } from './workspaceShared';
 import {
   Server,
@@ -299,6 +300,8 @@ export const SettingsWorkspace: React.FC<{ onNavigate?: (item: string) => void }
           </Button>
         </CardBody>
       </Card>
+
+      <GstSettingsCard canEdit={isAdmin} />
 
       <ResendDiagnosticsPanel />
     </section>

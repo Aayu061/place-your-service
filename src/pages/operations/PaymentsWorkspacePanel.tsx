@@ -10,6 +10,8 @@ import { useToast } from '@/components/ui/useToast';
 import { UpiQrCode } from '@/components/common/UpiQrCode';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 import { PaymentInvoiceModal } from '@/components/payments/PaymentInvoiceModal';
+import { BillGstFields } from '@/components/payments/BillGstFields';
+import { billGstPayload, type BillGstValue, type BillKind, type GstSettings } from '@/utils/billGst';
 import {
   CustomerAmcOption,
   CustomerServiceRequestOption,
@@ -41,6 +43,11 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
   const [invoiceTransactions, setInvoiceTransactions] = useState<PaymentTransactionRecord[]>([]);
 
   const [paymentForm, setPaymentForm] = useState({ customerId: '', totalAmountDue: '', linkType: 'NONE' as 'NONE' | 'SERVICE_REQUEST' | 'AMC', serviceRequestId: '', amcId: '' });
+  // S11c: GST for the new bill. Filled from the settings for the bill type; sent only if staff change it,
+  // so the server can apply the default (and an AMC plan's own rate) itself.
+  const [gstSettings, setGstSettings] = useState<GstSettings | null>(null);
+  const [gst, setGst] = useState<BillGstValue | null>(null);
+  const [gstTouched, setGstTouched] = useState(false);
   const [customerServiceRequests, setCustomerServiceRequests] = useState<CustomerServiceRequestOption[]>([]);
   const [customerAmcs, setCustomerAmcs] = useState<CustomerAmcOption[]>([]);
 
@@ -141,11 +148,30 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
       .catch(() => setCustomerAmcs([]));
   }, [paymentForm.customerId]);
 
+  const billKind: BillKind = paymentForm.linkType === 'AMC' ? 'AMC' : paymentForm.linkType === 'SERVICE_REQUEST' ? 'SERVICE' : 'OTHER';
+
+  useEffect(() => {
+    if (!showCreate || gstSettings) return;
+    operationsApi
+      .getGstSettings()
+      .then(setGstSettings)
+      .catch(() => setGstSettings(null));
+  }, [showCreate, gstSettings]);
+
+  // A new bill type starts again from its default.
+  useEffect(() => {
+    if (!gstSettings) return;
+    const d = gstSettings.defaults[billKind];
+    setGst({ treatment: d.treatment, ratePercent: d.ratePercent || gstSettings.allowedRates[gstSettings.allowedRates.length - 1], supplyType: 'AUTO' });
+    setGstTouched(false);
+  }, [gstSettings, billKind]);
+
   const createPayment = async (event: React.FormEvent) => {
     event.preventDefault();
     setSaving(true);
     try {
       const payload: Record<string, unknown> = { customerId: paymentForm.customerId, totalAmountDue: Number(paymentForm.totalAmountDue) };
+      if (gst && gstTouched) payload.tax = billGstPayload(gst);
       if (paymentForm.linkType === 'SERVICE_REQUEST' && paymentForm.serviceRequestId) {
         payload.serviceRequestId = paymentForm.serviceRequestId;
       } else if (paymentForm.linkType === 'AMC' && paymentForm.amcId) {
@@ -360,7 +386,7 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
               )}
 
               <Input
-                label="Amount due (₹)"
+                label={gst?.treatment === 'EXCLUSIVE' ? 'Amount before GST (₹)' : 'Amount due (₹)'}
                 type="number"
                 min="0.01"
                 step="0.01"
@@ -368,6 +394,18 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
                 value={paymentForm.totalAmountDue}
                 onChange={(e) => setPaymentForm({ ...paymentForm, totalAmountDue: e.target.value })}
               />
+              {gstSettings && gst && (
+                <BillGstFields
+                  idPrefix="payment"
+                  settings={gstSettings}
+                  value={gst}
+                  amount={Number(paymentForm.totalAmountDue)}
+                  onChange={(v) => {
+                    setGst(v);
+                    setGstTouched(true);
+                  }}
+                />
+              )}
               <Button type="submit" isLoading={saving}>
                 Create record
               </Button>
