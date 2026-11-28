@@ -6,7 +6,7 @@ import { logActivity } from './audit.service.js';
 import { addDaysIstIso, getIstTodayIso } from '../utils/date.js';
 import { buildPaymentInvoiceTemplate } from './email/emailTemplates.service.js';
 import { emailOutboxService } from './email/emailOutbox.service.js';
-import { amcPlanGstRate, billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
+import { billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
 import { taxFromSnapshot } from '../domain/gst.js';
 import { getResolvedEmailConfig } from './email/emailTransport.service.js';
 
@@ -142,7 +142,6 @@ export class OperationsService {
       amount: Number(payload.totalAmountDue),
       customerId,
       choice: parseBillTaxChoice(payload.tax),
-      amcPlanRatePercent: amcId ? await amcPlanGstRate(amcId) : null,
     });
     const { data, error } = await billingTaxService.createBillWithTax({
       paymentNumber: `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,

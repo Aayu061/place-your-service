@@ -14,7 +14,7 @@ import { operationsApi } from '@/services/operationsApi';
 
 const SETTINGS: GstSettings = {
   homeStateCode: '27',
-  allowedRates: [5, 12, 18, 28],
+  allowedRates: [5, 18, 40],
   defaults: {
     SERVICE: { treatment: 'INCLUSIVE', ratePercent: 18 },
     AMC: { treatment: 'INCLUSIVE', ratePercent: 18 },
@@ -91,7 +91,7 @@ describe('BillGstFields', () => {
   it('only offers the allowed rates', () => {
     act(() => root.render(<BillGstFields idPrefix="t" settings={SETTINGS} value={{ treatment: 'INCLUSIVE', ratePercent: 18, supplyType: 'AUTO' }} amount={100} onChange={() => {}} />));
     const options = Array.from((container.querySelector('#t-gst-rate') as HTMLSelectElement).options).map((o) => o.value);
-    expect(options).toEqual(['5', '12', '18', '28']);
+    expect(options).toEqual(['5', '18', '40']);
   });
 });
 
@@ -135,7 +135,7 @@ describe('GstSettingsCard', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/not in the allowed rates/);
 
     act(() => {
-      setter.call(rates, '5, 12, 18, 28');
+      setter.call(rates, '5, 18, 40');
       rates.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => {

@@ -81,7 +81,7 @@ REVOKE ALL ON public.billing_settings FROM PUBLIC, anon, authenticated;
 GRANT ALL ON public.billing_settings TO service_role;
 
 INSERT INTO public.billing_settings (id, gst)
-VALUES (1, '{"homeStateCode":"27","allowedRates":[5,12,18,28],"defaults":{"SERVICE":{"treatment":"INCLUSIVE","ratePercent":18},"AMC":{"treatment":"INCLUSIVE","ratePercent":18},"OTHER":{"treatment":"INCLUSIVE","ratePercent":18}}}'::jsonb)
+VALUES (1, '{"homeStateCode":"27","allowedRates":[5,18,40],"defaults":{"SERVICE":{"treatment":"INCLUSIVE","ratePercent":18},"AMC":{"treatment":"INCLUSIVE","ratePercent":18},"OTHER":{"treatment":"INCLUSIVE","ratePercent":18}}}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
 
 -- 3. Create a bill with its tax snapshot (the server works out the numbers; this checks and stores them)

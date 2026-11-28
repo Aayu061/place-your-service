@@ -48,7 +48,7 @@ export const GstSettingsCard: React.FC<{ canEdit: boolean }> = ({ canEdit }) => 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rates) {
-      setError('Give the allowed rates as numbers above 0, for example 5, 12, 18, 28.');
+      setError('Give the allowed rates as numbers above 0, for example 5, 18, 40.');
       return;
     }
     for (const kind of KINDS) {
@@ -91,7 +91,8 @@ export const GstSettingsCard: React.FC<{ canEdit: boolean }> = ({ canEdit }) => 
       <CardBody>
         <p style={{ ...hintStyle, marginTop: 0 }}>
           Defaults for new bills. Staff can change the GST on a single bill. Changing these never changes a bill that already exists.
-          AMC bills use their plan's own GST rate when the plan has one. Please confirm the rates and the AMC treatment with your accountant.
+          The rate must follow the SAC/HSN of what is sold: AC service, repair and AMC (SAC 9987) are normally 18%; spare parts sold
+          separately use their own HSN rate. Use "No GST" only for a verified exemption. Have your accountant confirm these settings.
         </p>
         <form onSubmit={save} style={formGridStyle}>
           <div style={fieldStyle}>

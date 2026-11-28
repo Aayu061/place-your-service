@@ -50,17 +50,6 @@ export function parseBillTaxChoice(raw: unknown): BillTaxChoice | undefined {
   return choice;
 }
 
-/** The GST rate of the plan an AMC contract was priced with (0 or null when the plan has none). */
-export async function amcPlanGstRate(amcId: string): Promise<number | null> {
-  try {
-    const { data } = await getSupabaseClient().from('amc_contracts').select('amc_plans(gst_rate_percent)').eq('id', amcId).maybeSingle();
-    const plan = (data as { amc_plans?: { gst_rate_percent?: number | string | null } | null } | null)?.amc_plans;
-    return plan?.gst_rate_percent == null ? null : Number(plan.gst_rate_percent);
-  } catch {
-    return null;
-  }
-}
-
 export const billingTaxService = {
   async getSettings(): Promise<GstSettings> {
     try {
@@ -93,30 +82,17 @@ export const billingTaxService = {
 
   /**
    * The tax for a new bill: the staff member's choice where given, else the default for the bill type.
-   * An AMC bill whose plan has its own GST rate (above 0%) uses that rate, GST included, because the
-   * contract price was worked out with it. Within the state / another state comes from the customer's state.
+   * Within the state / another state comes from the customer's state.
+   *
+   * Owner decision (28 Nov 2026): AMC bills use the AMC default from the settings (18%), NOT the
+   * gst_rate_percent stored on AMC plans (28% / 0% on staging, unverified). AMC maintenance is a
+   * service (SAC 9987); the accountant confirms the classification of every plan before production.
    */
-  async resolveTax(params: {
-    kind: BillKind;
-    amount: number;
-    customerId: string;
-    choice?: BillTaxChoice;
-    amcPlanRatePercent?: number | null;
-  }): Promise<BillTax> {
+  async resolveTax(params: { kind: BillKind; amount: number; customerId: string; choice?: BillTaxChoice }): Promise<BillTax> {
     const settings = await this.getSettings();
     const base = settings.defaults[params.kind];
-    let treatment = params.choice?.treatment ?? base.treatment;
-    let ratePercent = params.choice?.ratePercent ?? base.ratePercent;
-
-    const planRate = Number(params.amcPlanRatePercent ?? 0);
-    if (params.kind === 'AMC' && !params.choice?.treatment && planRate > 0) {
-      if (settings.allowedRates.includes(planRate)) {
-        treatment = 'INCLUSIVE';
-        ratePercent = planRate;
-      } else {
-        logger.warn('AMC plan GST rate is not on the allowed list; using the AMC default', { outcome: 'gst_plan_rate_not_allowed', planRate });
-      }
-    }
+    const treatment = params.choice?.treatment ?? base.treatment;
+    const ratePercent = params.choice?.ratePercent ?? base.ratePercent;
 
     let supplyType = params.choice?.supplyType;
     if (!supplyType && treatment !== 'NONE') {

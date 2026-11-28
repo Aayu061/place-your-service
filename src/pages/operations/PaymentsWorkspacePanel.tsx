@@ -406,11 +406,6 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
                   }}
                 />
               )}
-              {billKind === 'AMC' && !gstTouched && (
-                <p style={{ gridColumn: '1 / -1', margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                  An AMC bill uses its plan's GST rate when the plan has one. Change the GST above only to override it.
-                </p>
-              )}
               <Button type="submit" isLoading={saving}>
                 Create record
               </Button>

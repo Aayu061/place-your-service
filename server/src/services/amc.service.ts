@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { nextBusinessNumber, nextBusinessNumbers } from '../utils/businessNumber.js';
 import { getSupabaseClient } from '../lib/supabase.js';
-import { amcPlanGstRate, billingTaxService } from './billingTax.service.js';
+import { billingTaxService } from './billingTax.service.js';
 import { addDaysIstIso, getIstTodayIso } from '../utils/date.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 import {
@@ -1194,7 +1194,6 @@ export class AmcService {
           kind: 'AMC',
           amount: Number(payload.totalAmount),
           customerId: payload.customerId,
-          amcPlanRatePercent: await amcPlanGstRate(inserted.id),
         });
         const { error: payErr } = await billingTaxService.createBillWithTax({
           paymentNumber: `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
@@ -1468,7 +1467,6 @@ export class AmcService {
         kind: 'AMC',
         amount: Number(contract.totalAmount),
         customerId: contract.customerId,
-        amcPlanRatePercent: await amcPlanGstRate(id),
       });
       const { data: newPaymentId, error: pErr } = await billingTaxService.createBillWithTax({
         paymentNumber,

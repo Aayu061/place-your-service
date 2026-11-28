@@ -10,6 +10,8 @@ import {
 } from '../src/domain/gst.js';
 
 const S = DEFAULT_GST_SETTINGS;
+/** Admins can allow other rates; the arithmetic must hold for any of them. */
+const WIDE = { ...S, allowedRates: [5, 12, 18, 28, 40] };
 
 describe('computeBillTax: GST-inclusive prices (the amount entered is what the customer pays)', () => {
   it('18% intra-state: total stays, taxable = total / 1.18, CGST and SGST are equal halves', () => {
@@ -19,8 +21,8 @@ describe('computeBillTax: GST-inclusive prices (the amount entered is what the c
 
   it('rounds to paise and the parts always add up to the total', () => {
     for (const amount of [999, 1, 4499, 5499.99, 123.45, 100000]) {
-      for (const rate of [5, 12, 18, 28]) {
-        const t = computeBillTax({ amount, treatment: 'INCLUSIVE', ratePercent: rate, supplyType: 'INTRA' }, S);
+      for (const rate of [5, 12, 18, 28, 40]) {
+        const t = computeBillTax({ amount, treatment: 'INCLUSIVE', ratePercent: rate, supplyType: 'INTRA' }, WIDE);
         expect(t.total).toBe(amount);
         expect(Math.round((t.taxable + t.cgst + t.sgst + t.igst) * 100)).toBe(Math.round(amount * 100));
         // An odd number of paise of tax splits as e.g. 90.01 + 90.00: at most 1 paisa apart.
@@ -30,24 +32,24 @@ describe('computeBillTax: GST-inclusive prices (the amount entered is what the c
   });
 
   it('inter-state uses IGST only', () => {
-    const t = computeBillTax({ amount: 1180, treatment: 'INCLUSIVE', ratePercent: 18, supplyType: 'INTER' }, S);
+    const t = computeBillTax({ amount: 1180, treatment: 'INCLUSIVE', ratePercent: 18, supplyType: 'INTER' }, WIDE);
     expect(t).toMatchObject({ taxable: 1000, cgst: 0, sgst: 0, igst: 180, total: 1180 });
   });
 
   it('a different configured rate (12%)', () => {
-    const t = computeBillTax({ amount: 1120, treatment: 'INCLUSIVE', ratePercent: 12, supplyType: 'INTRA' }, S);
+    const t = computeBillTax({ amount: 1120, treatment: 'INCLUSIVE', ratePercent: 12, supplyType: 'INTRA' }, WIDE);
     expect(t).toMatchObject({ taxable: 1000, cgst: 60, sgst: 60, total: 1120 });
   });
 });
 
 describe('computeBillTax: GST-exclusive prices (GST is added on top of the amount entered)', () => {
   it('18% on 1000 gives a 1180 bill', () => {
-    const t = computeBillTax({ amount: 1000, treatment: 'EXCLUSIVE', ratePercent: 18, supplyType: 'INTRA' }, S);
+    const t = computeBillTax({ amount: 1000, treatment: 'EXCLUSIVE', ratePercent: 18, supplyType: 'INTRA' }, WIDE);
     expect(t).toEqual({ treatment: 'EXCLUSIVE', ratePercent: 18, supplyType: 'INTRA', taxable: 1000, cgst: 90, sgst: 90, igst: 0, total: 1180 });
   });
 
   it('inter-state 28% on 4499.50', () => {
-    const t = computeBillTax({ amount: 4499.5, treatment: 'EXCLUSIVE', ratePercent: 28, supplyType: 'INTER' }, S);
+    const t = computeBillTax({ amount: 4499.5, treatment: 'EXCLUSIVE', ratePercent: 28, supplyType: 'INTER' }, WIDE);
     expect(t).toMatchObject({ taxable: 4499.5, cgst: 0, sgst: 0, igst: 1259.86, total: 5759.36 });
   });
 });
@@ -71,6 +73,13 @@ describe('computeBillTax: validation', () => {
     expect(() =>
       computeBillTax({ amount: 100, treatment: 'INCLUSIVE', ratePercent: 5, supplyType: 'INTRA' }, { ...S, allowedRates: [18] })
     ).toThrow(/rate/i);
+  });
+
+  it('the default list (5/18/40) refuses the old 12% and 28% slabs and accepts 40%', () => {
+    for (const rate of [12, 28]) {
+      expect(() => computeBillTax({ amount: 100, treatment: 'INCLUSIVE', ratePercent: rate, supplyType: 'INTRA' }, S)).toThrow(GstInputError);
+    }
+    expect(computeBillTax({ amount: 1400, treatment: 'INCLUSIVE', ratePercent: 40, supplyType: 'INTRA' }, S)).toMatchObject({ taxable: 1000, cgst: 200, sgst: 200 });
   });
 
   it('a GST bill needs a rate and a supply type; amounts must be positive with at most 2 decimals', () => {
@@ -141,9 +150,9 @@ describe('validateGstSettings', () => {
   it('accepts the defaults', () => {
     expect(validateGstSettings(DEFAULT_GST_SETTINGS)).toEqual(DEFAULT_GST_SETTINGS);
   });
-  it('defaults are 18% inclusive for every bill type, rates 5/12/18/28, Maharashtra', () => {
+  it('defaults are 18% inclusive for every bill type, rates 5/18/40 (owner decision), Maharashtra', () => {
     expect(S.homeStateCode).toBe('27');
-    expect(S.allowedRates).toEqual([5, 12, 18, 28]);
+    expect(S.allowedRates).toEqual([5, 18, 40]);
     for (const k of ['SERVICE', 'AMC', 'OTHER'] as const) expect(S.defaults[k]).toEqual({ treatment: 'INCLUSIVE', ratePercent: 18 });
   });
   it('rejects a default rate that is not allowed, an unknown treatment, a bad state code and odd rates', () => {

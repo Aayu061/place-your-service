@@ -55,9 +55,9 @@ describe('billingTaxService.resolveTax', () => {
       kind: 'OTHER',
       amount: 1000,
       customerId: 'c1',
-      choice: { treatment: 'EXCLUSIVE', ratePercent: 12, supplyType: 'INTER' },
+      choice: { treatment: 'EXCLUSIVE', ratePercent: 5, supplyType: 'INTER' },
     });
-    expect(t).toMatchObject({ treatment: 'EXCLUSIVE', ratePercent: 12, supplyType: 'INTER', taxable: 1000, igst: 120, total: 1120 });
+    expect(t).toMatchObject({ treatment: 'EXCLUSIVE', ratePercent: 5, supplyType: 'INTER', taxable: 1000, igst: 50, total: 1050 });
   });
 
   it('a bill marked "no GST" has no split', async () => {
@@ -66,29 +66,16 @@ describe('billingTaxService.resolveTax', () => {
     expect(t).toEqual({ treatment: 'NONE', ratePercent: 0, supplyType: null, taxable: 500, cgst: 0, sgst: 0, igst: 0, total: 500 });
   });
 
-  it('a configured default (12% added for AMC) is used', async () => {
-    fakeDb({ settings: { ...DEFAULT_GST_SETTINGS, defaults: { ...DEFAULT_GST_SETTINGS.defaults, AMC: { treatment: 'EXCLUSIVE', ratePercent: 12 } } } });
+  it('a configured default (18% added on top for AMC) is used: inclusive or exclusive stays a setting', async () => {
+    fakeDb({ settings: { ...DEFAULT_GST_SETTINGS, defaults: { ...DEFAULT_GST_SETTINGS.defaults, AMC: { treatment: 'EXCLUSIVE', ratePercent: 18 } } } });
     const t = await billingTaxService.resolveTax({ kind: 'AMC', amount: 2000, customerId: 'c1' });
-    expect(t).toMatchObject({ treatment: 'EXCLUSIVE', ratePercent: 12, taxable: 2000, total: 2240 });
+    expect(t).toMatchObject({ treatment: 'EXCLUSIVE', ratePercent: 18, taxable: 2000, total: 2360 });
   });
 
-  it('AMC: the plan rate (28%) is used, GST included, because the contract price was worked out with it', async () => {
+  it('AMC (owner decision): bills use the AMC default (18% included), never the plan table rates (28% / 0%)', async () => {
     fakeDb({ settings: DEFAULT_GST_SETTINGS, customerState: 'MH' });
-    const t = await billingTaxService.resolveTax({ kind: 'AMC', amount: 5758.72, customerId: 'c1', amcPlanRatePercent: 28 });
-    expect(t).toMatchObject({ treatment: 'INCLUSIVE', ratePercent: 28, total: 5758.72 });
-    expect(t.taxable).toBe(4499);
-  });
-
-  it('AMC: a plan at 0% falls back to the AMC default (18% included), not "no GST"', async () => {
-    fakeDb({ settings: DEFAULT_GST_SETTINGS });
-    const t = await billingTaxService.resolveTax({ kind: 'AMC', amount: 1180, customerId: 'c1', amcPlanRatePercent: 0 });
-    expect(t).toMatchObject({ treatment: 'INCLUSIVE', ratePercent: 18, taxable: 1000 });
-  });
-
-  it('AMC: a plan rate that is not on the allowed list falls back to the AMC default', async () => {
-    fakeDb({ settings: DEFAULT_GST_SETTINGS });
-    const t = await billingTaxService.resolveTax({ kind: 'AMC', amount: 1180, customerId: 'c1', amcPlanRatePercent: 7 });
-    expect(t.ratePercent).toBe(18);
+    const t = await billingTaxService.resolveTax({ kind: 'AMC', amount: 1180, customerId: 'c1' });
+    expect(t).toMatchObject({ treatment: 'INCLUSIVE', ratePercent: 18, supplyType: 'INTRA', taxable: 1000, cgst: 90, sgst: 90 });
   });
 
   it('a rate that is not allowed is refused with a clear message', async () => {
@@ -164,12 +151,12 @@ describe('invoice email tax lines', () => {
   });
 
   it('inter-state: IGST; GST added says so', () => {
-    const tax = computeBillTax({ amount: 1000, treatment: 'EXCLUSIVE', ratePercent: 12, supplyType: 'INTER' }, DEFAULT_GST_SETTINGS);
+    const tax = computeBillTax({ amount: 1000, treatment: 'EXCLUSIVE', ratePercent: 5, supplyType: 'INTER' }, DEFAULT_GST_SETTINGS);
     expect(invoiceTaxLines(tax)).toEqual([
       ['Taxable value', 1000],
-      ['IGST @ 12%', 120],
+      ['IGST @ 5%', 50],
     ]);
-    expect(invoiceTotalNote(tax)).toBe('GST 12% added');
+    expect(invoiceTotalNote(tax)).toBe('GST 5% added');
   });
 
   it('no GST: no tax lines at all and the total says "No GST"', () => {

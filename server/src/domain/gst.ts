@@ -7,8 +7,14 @@
  *
  * - INCLUSIVE: the amount entered is what the customer pays; taxable value = amount / (1 + rate).
  * - EXCLUSIVE: the amount entered is the taxable value; GST is added on top.
- * - NONE:      no GST on this bill; invoices show no tax split.
+ * - NONE:      no GST on this bill; invoices show no tax split. Only for cases where an exemption or
+ *              nil rate has been verified; never just because a rate was missing.
  * - INTRA-state supply: CGST + SGST (half each). INTER-state: IGST.
+ *
+ * Rates (owner decision, 28 Nov 2026; to be confirmed by the accountant): the default allowed list is
+ * 5% / 18% / 40% (the current GST slabs). The rate on a bill must follow the SAC/HSN of what is sold:
+ * AC maintenance, repair and AMC services (SAC 9987) default to 18%; spare parts sold separately use
+ * their own HSN rate. Admins can change the list and the defaults in Settings, GST on bills.
  *
  * Bills made before S11c have no snapshot. They are shown as 18% inclusive, intra-state (what the
  * invoice email always said: "Includes 18% GST"), and flagged `legacy`.
@@ -40,7 +46,7 @@ export interface GstSettings {
 
 export const DEFAULT_GST_SETTINGS: GstSettings = Object.freeze({
   homeStateCode: '27',
-  allowedRates: [5, 12, 18, 28],
+  allowedRates: [5, 18, 40],
   defaults: {
     SERVICE: { treatment: 'INCLUSIVE', ratePercent: 18 },
     AMC: { treatment: 'INCLUSIVE', ratePercent: 18 },

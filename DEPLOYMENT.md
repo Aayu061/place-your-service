@@ -41,9 +41,10 @@ Release order (each step safe on its own; accounts stay off until the last one):
 1. Run the migrations on live, in order, in the Supabase SQL editor: `20261125030000_customer_portal_auth.sql`,
    `20261127000000_customer_portal_hardening.sql`, `20261128000000_customer_portal_v2.sql`, then (S11c)
    `20261129000000_bill_gst.sql`. Without them the dashboard's website-access card, the portal routes and bill
-   creation fail. Before the GST one, check the live AMC plan rates (`select plan_code, gst_rate_percent from
-   amc_plans`): a plan above 0% makes its AMC bills use that rate, GST included; a 0% plan uses the AMC default in
-   Settings, GST on bills (18% included unless changed). Have the owner's accountant confirm both.
+   creation fail. GST on bills starts at: every bill type 18% included, allowed rates 5 / 18 / 40, state 27.
+   AMC bills use the AMC default (the rates stored on AMC plans are NOT used for bills). Before switching on, the
+   owner's accountant confirms the SAC/HSN classification of every AMC plan and whether AMC prices are quoted
+   GST-included; then an admin sets Settings, GST on bills to match. Existing bills are never rewritten.
 2. Deploy PYS (Render). With `PORTAL_ENABLED` unset, every portal route answers 503 `PORTAL_OFF`.
 3. Deploy the ESS website (Vercel). It shows "coming soon" while PYS says off (or does not have the routes).
 4. In Render, set `PORTAL_ENABLED=true` (a restart, no code change). Switch on website access for the owner's own

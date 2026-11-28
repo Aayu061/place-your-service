@@ -16,7 +16,7 @@ export interface GstSettings {
 export const TREATMENT_LABELS: Record<TaxTreatment, string> = {
   INCLUSIVE: 'GST included in the amount',
   EXCLUSIVE: 'GST added on top of the amount',
-  NONE: 'No GST on this bill',
+  NONE: 'No GST (only for a verified exemption or nil rate)',
 };
 
 export const SUPPLY_LABELS: Record<SupplyType, string> = {
