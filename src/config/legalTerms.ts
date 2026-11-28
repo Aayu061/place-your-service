@@ -7,6 +7,7 @@
  * - Information Technology Act, 2000 (Section 43A, 65B & SPDI Rules 2011)
  * - Goods and Services Tax Act (GST Records Retention)
  */
+import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 
 export interface LegalEntityInfo {
   name: string;
@@ -28,8 +29,9 @@ export const LEGAL_ENTITIES: {
     description:
       'Sole commercial contractor, billing entity, service provider, and Data Fiduciary responsible for customer agreements, AMC warranties, tax invoices, and personal data management.',
     addresses: [
-      '1/1, Samrat Ashok Nagar, Shell Colony Road, Chembur, Mumbai - 400071, Maharashtra, India',
-      '204, Kokan Residency, Sector 12, Khanda Colony, New Panvel - 410206, Maharashtra, India',
+      // S12 / E4: the same two addresses as everywhere else (companyPaymentDetails.ts).
+      COMPANY_BANK_DETAILS.billingAddress,
+      COMPANY_BANK_DETAILS.officeAddress,
     ],
     gstin: '27ANTPP9778J1ZO',
     email: 'extremess0121@gmail.com',
@@ -52,7 +54,7 @@ export const GRIEVANCE_OFFICER = {
   email: 'extremess0121@gmail.com',
   phone: '+91 79778 05245',
   resolutionTimeframe: '30 calendar days as mandated by DPDP Act 2023',
-  address: '1/1, Samrat Ashok Nagar, Shell Colony Road, Chembur, Mumbai - 400071',
+  address: COMPANY_BANK_DETAILS.officeAddress,
 };
 
 export interface LegalSection {
