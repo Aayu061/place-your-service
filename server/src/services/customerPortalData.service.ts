@@ -14,7 +14,7 @@ import {
 import { isCountedAmcVisit, visitsFromCounted } from './customerAccount.service.js';
 import { buildUpiPayLink } from './email/emailTemplates.service.js';
 import { taxFromSnapshot } from '../domain/gst.js';
-import { ESS_ADDRESS } from '../config/businessAddresses.js';
+import { OFFICE_ADDRESS } from '../config/businessAddresses.js';
 import { essSiteService } from './essSite.service.js';
 import { SERVICE_REPORT_MEDIA_BUCKET } from './mediaStorage.service.js';
 import { formatCustomerDate } from './notifications/customerEmailTemplates.js';
@@ -147,7 +147,7 @@ export function photoPath(v: unknown): string | null {
 const BUSINESS_FALLBACK = {
   legalName: 'Extreme Sales And Services',
   gstin: '27ANTPP9778J1ZO',
-  address: ESS_ADDRESS, // S12 / E4: the company that issues the invoice
+  address: OFFICE_ADDRESS, // S12 / E4: the main office, as the website shows it
   phone: '+91 7977805245',
   email: 'extremess0121@gmail.com',
 };

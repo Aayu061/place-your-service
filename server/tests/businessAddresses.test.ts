@@ -5,7 +5,7 @@ import { ESS_ADDRESS, OFFICE_ADDRESS } from '../src/config/businessAddresses.js'
 import { buildPaymentInvoiceTemplate } from '../src/services/email/emailTemplates.service.js';
 
 /** S12 / E4: one ESS address and one office address; wrong variants found on 28 Nov 2026 must not come back. */
-const WRONG = [/govandi/i, /400071/, /shell colony/i, /khanda colony/i, /sector 12/i];
+const WRONG = [/1\/1, Samrat Ashok Nagar/, /400071/, /shell colony/i, /khanda colony/i, /sector 12/i];
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
@@ -17,7 +17,7 @@ function files(dir: string): string[] {
 describe('business addresses (S12 / E4)', () => {
   it('are the addresses the owner confirmed', () => {
     expect(ESS_ADDRESS).toBe('204 Kokan Residency, 2nd floor, Vikas Wadi, Nr J P Bar, Devad, New Panvel, Maharashtra 410206, India');
-    expect(OFFICE_ADDRESS).toBe('1/1, Samrat Ashok Nagar, Chembur, Mumbai, Maharashtra 400043, India');
+    expect(OFFICE_ADDRESS).toBe('Shop No. 1, Extreme Sales & Services, near Ashok Nagar Bus Stop, Samrat Ashok Nagar, Govandi, Mumbai, Maharashtra 400043');
   });
 
   it('no server source file carries an old or different address', () => {
