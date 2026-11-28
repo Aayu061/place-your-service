@@ -1,4 +1,5 @@
 import { legacyBillTax, type BillTax } from '../../domain/gst.js';
+import { ESS_ADDRESS, OFFICE_ADDRESS } from '../../config/businessAddresses.js';
 
 export function escapeEmailHtml(val: unknown): string {
   return String(val ?? '').replace(/[&<>"']/g, (ch) => {
@@ -89,8 +90,8 @@ export function wrapBrandedEmailLayout(opts: {
           </tr>
           <tr>
             <td style="padding:16px 28px 24px;border-top:1px solid ${b.line};font-size:11.5px;line-height:1.5;color:${b.slate};">
-              Office: 1/1, Samrat Ashok Nagar, Chembur, Mumbai - 400043<br>
-              Billing: 204 Kokan Residency, 2nd floor, Vikas Wadi, Nr J P Bar, Devad, New Panvel - 410206<br>
+              Office: ${escapeEmailHtml(OFFICE_ADDRESS)}<br>
+              Billing: ${escapeEmailHtml(ESS_ADDRESS)}<br>
               Tel: +91 7977805245 / 9969423500 · Email: <a href="mailto:extremess0121@gmail.com" style="color:${b.deepCyan};">extremess0121@gmail.com</a> · GSTIN: 27ANTPP9778J1ZO<br>
               Questions? Reply to this email or call +91 7977805245.
             </td>
@@ -184,8 +185,8 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
   const text = [
     `${docTitle} — ${paymentNumber}`,
     `Extreme Sales & Services (Place Your Service Platform)`,
-    `Office: 1/1, Samrat Ashok Nagar, Chembur, Mumbai - 400043`,
-    `Billing: 204 Kokan Residency, 2nd floor, Vikas Wadi, Nr J P Bar, Devad, New Panvel - 410206`,
+    `Office: ${OFFICE_ADDRESS}`,
+    `Billing: ${ESS_ADDRESS}`,
     `Tel: +91 7977805245 / 9969423500 | Email: extremess0121@gmail.com | GSTIN: 27ANTPP9778J1ZO`,
     `---`,
     `Billed To: ${customerName} (${customerCode})`,

@@ -39,7 +39,7 @@ export const COMPANY_BANK_DETAILS: CompanyBankDetails = {
   companyName: 'Extreme Sales & Services',
   companySubtitle: 'HVAC Air Conditioning Sales, Installation & Maintenance',
   officeAddress: '1/1, Samrat Ashok Nagar, Chembur, Mumbai, Maharashtra 400043, India',
-  billingAddress: '204 Kokan Residency, 2nd floor, Vikas Wadi, Nr J P Bar, Devad, New Panvel - 410206',
+  billingAddress: '204 Kokan Residency, 2nd floor, Vikas Wadi, Nr J P Bar, Devad, New Panvel, Maharashtra 410206, India',
   phone: '7977805245',
   altPhone: '9969423500',
   email: 'extremess0121@gmail.com',
