@@ -15,14 +15,20 @@ DECLARE
   saved record;
   e record;
   diff bigint;
+  saved_count bigint;
 BEGIN
-  IF to_regclass('public._rollback_acl_20261203') IS NULL
-     OR (SELECT count(*) FROM public._rollback_acl_20261203
-         WHERE table_name IN ('contact_enquiries', 'database_backups_log', 'system_error_logs', 'ess_products')) <> 4 THEN
-    RAISE EXCEPTION 'No complete saved access list (public._rollback_acl_20261203); nothing restored';
+  IF to_regclass('public._rollback_acl_20261203') IS NULL THEN
+    RAISE EXCEPTION 'No complete saved access list (public._rollback_acl_20261203 is missing); nothing restored';
+  END IF;
+  -- Dynamic SQL: a static reference to a missing table would fail before the check above could report it.
+  EXECUTE $q$SELECT count(*) FROM public._rollback_acl_20261203
+             WHERE table_name IN ('contact_enquiries', 'database_backups_log', 'system_error_logs', 'ess_products')$q$
+    INTO saved_count;
+  IF saved_count <> 4 THEN
+    RAISE EXCEPTION 'No complete saved access list (% of 4 tables saved); nothing restored', saved_count;
   END IF;
 
-  FOR saved IN SELECT table_name, acl FROM public._rollback_acl_20261203 ORDER BY table_name LOOP
+  FOR saved IN EXECUTE 'SELECT table_name, acl FROM public._rollback_acl_20261203 ORDER BY table_name' LOOP
     -- Start from nothing for the two roles, then grant back exactly the saved entries.
     EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', saved.table_name);
     FOR e IN
