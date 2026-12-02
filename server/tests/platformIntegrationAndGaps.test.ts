@@ -304,6 +304,7 @@ describe('Dual-Platform Integration & Gap Closure Verification Suite', () => {
                   return {
                     maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
                     eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+                    ilike: vi.fn().mockResolvedValue({ data: [], error: null }),
                   };
                 }),
               }),

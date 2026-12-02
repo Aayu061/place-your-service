@@ -122,87 +122,63 @@ export class CustomerService {
   }
 
   /**
-   * Server-side duplicate detection.
-   * Checks whether a customer with the same phone and name/email already exists.
+   * One phone number and one email per active customer. Phones match on their last 10 digits,
+   * emails ignore capitals. `name` is not part of the rule.
    */
   public async checkPotentialDuplicate(
     phone: string,
-    name: string,
+    _name: string,
     email?: string,
     excludeCustomerId?: string
   ): Promise<void> {
-    const supabase = getSupabaseClient();
     const cleanPhone = phone.trim();
-    const cleanName = name.trim().toLowerCase();
+    const digits = cleanPhone.replace(/D/g, '');
+    await this.assertContactFree(
+      'phone',
+      digits.length >= 10 ? { column: 'phone_normalized', value: digits.slice(-10) } : { column: 'phone', value: cleanPhone },
+      excludeCustomerId
+    );
+
     const cleanEmail = email?.trim().toLowerCase();
+    if (cleanEmail) {
+      await this.assertContactFree('email', { column: 'email', value: cleanEmail }, excludeCustomerId);
+    }
+  }
 
-    // Query active customers with the same phone number
-    let query = supabase
-      .from('customers')
-      .select('id, customer_code, name, email, phone, is_active')
-      .eq('phone', cleanPhone)
-      .eq('is_active', true);
-
+  /** Throws ConflictError when another active customer already holds this phone or email. */
+  public async assertContactFree(
+    field: 'phone' | 'email',
+    match: { column: string; value: string },
+    excludeCustomerId?: string
+  ): Promise<void> {
+    let query = getSupabaseClient().from('customers').select('id, customer_code, name').eq('is_active', true);
+    // ilike gives a case-insensitive match; its wildcards are escaped so the address is taken literally.
+    query =
+      match.column === 'email'
+        ? query.ilike('email', match.value.replace(/[\%_]/g, '\$&'))
+        : query.eq(match.column, match.value);
     if (excludeCustomerId) {
       query = query.neq('id', excludeCustomerId);
     }
 
-    const { data: phoneMatches, error: phoneErr } = await query;
-    if (phoneErr) {
-      logger.error('Failed to query phone duplicates', { error: phoneErr.message });
+    const { data, error } = await query;
+    if (error) {
+      logger.error('Failed to query customer duplicates', { field, error: error.message });
       throw new BadRequestError('Failed to verify customer duplicate status');
     }
 
-    if (phoneMatches && phoneMatches.length > 0) {
-      const exactMatch = phoneMatches.find(
-        (c) =>
-          c.name.trim().toLowerCase() === cleanName ||
-          (cleanEmail && c.email && c.email.trim().toLowerCase() === cleanEmail)
-      );
-
-      if (exactMatch) {
-        throw new ConflictError(
-          `A customer with this name ("${exactMatch.name}") and phone number ("${exactMatch.phone}") already exists (${exactMatch.customer_code}).`,
-          {
-            duplicateField: 'phone_and_name',
-            existingCustomerId: exactMatch.id,
-            existingCustomerCode: exactMatch.customer_code,
-            existingCustomerName: exactMatch.name,
-          }
-        );
-      }
-    }
-
-    // Secondary check: email and exact name match (when email is supplied)
-    if (cleanEmail) {
-      let emailQuery = supabase
-        .from('customers')
-        .select('id, customer_code, name, email, is_active')
-        .eq('email', cleanEmail)
-        .eq('is_active', true);
-
-      if (excludeCustomerId) {
-        emailQuery = emailQuery.neq('id', excludeCustomerId);
-      }
-
-      const { data: emailMatches } = await emailQuery;
-      if (emailMatches && emailMatches.length > 0) {
-        const exactNameEmailMatch = emailMatches.find(
-          (c) => c.name.trim().toLowerCase() === cleanName
-        );
-
-        if (exactNameEmailMatch) {
-          throw new ConflictError(
-            `A customer with this email ("${exactNameEmailMatch.email}") and name ("${exactNameEmailMatch.name}") already exists (${exactNameEmailMatch.customer_code}).`,
-            {
-              duplicateField: 'email_and_name',
-              existingCustomerId: exactNameEmailMatch.id,
-              existingCustomerCode: exactNameEmailMatch.customer_code,
-              existingCustomerName: exactNameEmailMatch.name,
-            }
-          );
+    const existing = data?.[0];
+    if (existing) {
+      const label = field === 'phone' ? 'phone number' : 'email';
+      throw new ConflictError(
+        `A customer with this ${label} already exists: ${existing.name} (${existing.customer_code}). Use that customer, or enter a different ${label}.`,
+        {
+          duplicateField: field,
+          existingCustomerId: existing.id,
+          existingCustomerCode: existing.customer_code,
+          existingCustomerName: existing.name,
         }
-      }
+      );
     }
   }
 
@@ -505,6 +481,11 @@ export class CustomerService {
   ): Promise<CustomerResponse> {
     const supabase = getSupabaseClient();
     const existing = await this.getCustomerById(customerId);
+
+    // Switching a customer back on must not bring back a number or email someone else now holds.
+    if (isActive && !existing.isActive) {
+      await this.checkPotentialDuplicate(existing.phone, existing.name, existing.email || undefined, customerId);
+    }
 
     const { error } = await supabase
       .from('customers')
