@@ -10,7 +10,8 @@
 -- Every change (test rows, temporary grants, the deactivated admin) is undone by the final ROLLBACK.
 --
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/signed_in_read_rules.staging.sql
--- Output: one row per check (test, result PASS / FAIL / SKIP). SKIP only if staging lacks an admin or staff member.
+-- Output: 36 rows (test, result PASS / FAIL / SKIP). SKIP only if staging has no active staff member at all; with no
+-- active admin, the staff member is promoted to ADMIN inside the transaction for the admin checks.
 
 BEGIN;
 CREATE TEMP TABLE r (test text, result text);
@@ -95,6 +96,10 @@ SET LOCAL ROLE authenticated;
 SELECT pg_temp.visible('staff') WHERE current_setting('test.staff') <> '';
 SELECT pg_temp.updates_logs('staff', false) WHERE current_setting('test.staff') <> '';
 RESET ROLE;
+-- Staging may have no active admin: promote the staff member for the admin checks (undone by the final ROLLBACK).
+UPDATE public.staff SET role = 'ADMIN'
+ WHERE current_setting('test.admin') = '' AND current_setting('test.staff') <> '' AND profile_id::text = current_setting('test.staff');
+SELECT set_config('test.admin', current_setting('test.staff'), true) WHERE current_setting('test.admin') = '';
 SELECT set_config('request.jwt.claims', json_build_object('sub', current_setting('test.admin'), 'role', 'authenticated')::text, true)
  WHERE current_setting('test.admin') <> '';
 SET LOCAL ROLE authenticated;
