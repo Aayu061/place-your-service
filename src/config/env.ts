@@ -34,7 +34,7 @@ const supabaseUrl = rawCleanUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, ''
 const supabaseAnonKey = !isPlaceholder(rawSupabaseAnonKey) ? rawSupabaseAnonKey! : DEFAULT_SUPABASE_ANON_KEY;
 
 const defaultApiBaseUrl = import.meta.env.PROD
-  ? 'https://place-your-service-api.onrender.com'
+  ? 'https://place-your-service-api-sg.onrender.com'
   : 'http://localhost:5000';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || defaultApiBaseUrl;
