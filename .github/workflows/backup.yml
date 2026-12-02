@@ -1,0 +1,57 @@
+name: Nightly database backup (S04)
+
+# Encrypted nightly backup of the ESS+PYS Supabase database to a private Google Drive folder.
+# OFF until the owner opts in: the job runs only when the repository variable BACKUP_ENABLED is 'true'
+# (Settings > Secrets and variables > Actions > Variables). Merging this file alone does nothing.
+# Secrets used (never printed): BACKUP_DATABASE_URL, BACKUP_GOOGLE_CLIENT_ID, BACKUP_GOOGLE_CLIENT_SECRET,
+# BACKUP_GOOGLE_REFRESH_TOKEN, BACKUP_GOOGLE_FOLDER_ID, BACKUP_AGE_RECIPIENT (public key only).
+# A failed run turns red and GitHub emails the repository owner.
+
+on:
+  schedule:
+    - cron: '0 2 * * *' # 02:00 UTC daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-backup
+  cancel-in-progress: false # never cancel a backup that is uploading
+
+jobs:
+  backup:
+    if: ${{ vars.BACKUP_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install PostgreSQL 17 client (pg_dump must match the server's major version)
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+      - run: npm ci
+        working-directory: server
+      - name: Back up
+        working-directory: server
+        env:
+          BACKUP_ENABLED: 'true'
+          BACKUP_PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
+          BACKUP_RETENTION_DAYS: '30'
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_GOOGLE_CLIENT_ID: ${{ secrets.BACKUP_GOOGLE_CLIENT_ID }}
+          BACKUP_GOOGLE_CLIENT_SECRET: ${{ secrets.BACKUP_GOOGLE_CLIENT_SECRET }}
+          BACKUP_GOOGLE_REFRESH_TOKEN: ${{ secrets.BACKUP_GOOGLE_REFRESH_TOKEN }}
+          BACKUP_GOOGLE_FOLDER_ID: ${{ secrets.BACKUP_GOOGLE_FOLDER_ID }}
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+          # Production stays refused unless the owner explicitly sets this repository variable to 'yes'.
+          BACKUP_ALLOW_PRODUCTION: ${{ vars.BACKUP_ALLOW_PRODUCTION }}
+        run: node scripts/backup/run-backup.mjs
