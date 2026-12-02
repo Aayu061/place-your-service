@@ -1,8 +1,14 @@
--- Undo 20261203000000_signed_in_read_rules.sql: puts back the six earlier rules exactly as they were
--- (20261115180000_ess_tables_and_speed_indexes.sql, 20261115190000_system_error_logs.sql). Safe to run again.
--- The service-role rules on these tables are not touched by either file.
+-- Undo 20261203000000_signed_in_read_rules.sql. Safe to run again.
+-- 1. Table access: gives anon and authenticated back ALL privileges on the four tables, granted by postgres. On
+--    PostgreSQL 17 that is arwdDxtm, exactly what live had on 3 Dec 2026 (read-only inspection). The order of entries
+--    in the access list changes on re-grant; the privileges are identical.
+-- 2. Row rules: the six earlier rules exactly as they were (20261115180000_ess_tables_and_speed_indexes.sql,
+--    20261115190000_system_error_logs.sql). The service-role rules are not touched by either file.
 
 BEGIN;
+GRANT ALL ON TABLE public.contact_enquiries, public.database_backups_log, public.system_error_logs, public.ess_products
+  TO anon, authenticated;
+
 DROP POLICY IF EXISTS "Staff read contact_enquiries" ON public.contact_enquiries;
 DROP POLICY IF EXISTS "Staff read database_backups_log" ON public.database_backups_log;
 DROP POLICY IF EXISTS "Staff read system_error_logs" ON public.system_error_logs;

@@ -1,9 +1,14 @@
--- Tighten row rules on four tables for signed-in and anonymous database users. Safe to run again.
+-- Close direct database access to four tables for the public key (anon) and signed-in users (authenticated).
+-- Safe to run again. Undo: supabase/rollback/20261203_signed_in_read_rules_rollback.sql
 --
--- anon and authenticated have no table grants in public (20261105144452), so these rules are the second line:
--- if a grant is ever restored, only active PYS ADMIN/STAFF can read, only ADMIN can mark error logs, and nobody
--- can insert enquiries or read products directly. The API server uses the service role and is not affected.
--- Undo: supabase/rollback/20261203_signed_in_read_rules_rollback.sql
+-- 1. Table access: anon and authenticated lose every privilege on these four tables only. Nothing in the website,
+--    dashboard or API reads them with those roles: the API server uses service_role, which keeps full access.
+--    Schema access and every other table are unchanged.
+-- 2. Row rules (second line, if access were ever granted again): only active PYS ADMIN/STAFF read the three staff
+--    tables, only ADMIN marks error logs, nobody inserts enquiries or reads products directly.
+
+REVOKE ALL ON TABLE public.contact_enquiries, public.database_backups_log, public.system_error_logs, public.ess_products
+  FROM anon, authenticated;
 
 DROP POLICY IF EXISTS "Public insert contact_enquiries" ON public.contact_enquiries;
 DROP POLICY IF EXISTS "Authenticated select contact_enquiries" ON public.contact_enquiries;

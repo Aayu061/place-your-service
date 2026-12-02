@@ -2,15 +2,14 @@
 -- Checks migration 20261203000000_signed_in_read_rules.sql (spec tests F0-06 to F0-10, F0-14).
 --
 -- Two layers are checked:
---   1. Grants: anon and authenticated hold no access to the four tables (20261105144452). Expected PASS
---      before and after the migration.
+--   1. Grants: anon and authenticated hold no privilege at all on the four tables; service_role keeps full access.
 --   2. Row rules: to test the rules themselves, the run temporarily GRANTs schema usage and table access to anon and
 --      authenticated (as they would be if a grant were ever restored), then signs in as each kind of user.
---      Before the migration: FAIL rows for anon and non-staff. After: all PASS.
+-- Expected (40 rows): before the migration 23 FAIL (8 grants + 15 rules), 17 PASS; after it 40 PASS.
 -- Every change (test rows, temporary grants, the deactivated admin) is undone by the final ROLLBACK.
 --
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/signed_in_read_rules.staging.sql
--- Output: 36 rows (test, result PASS / FAIL / SKIP). SKIP only if staging has no active staff member at all; with no
+-- Output: 40 rows (test, result PASS / FAIL / SKIP). SKIP only if staging has no active staff member at all; with no
 -- active admin, the staff member is promoted to ADMIN inside the transaction for the admin checks.
 
 BEGIN;
@@ -20,9 +19,17 @@ GRANT ALL ON r TO anon, authenticated, service_role;
 -- Layer 1: real grants (before anything is granted below)
 INSERT INTO r
 SELECT 'grants: ' || who || ' has no access to ' || t,
-       CASE WHEN has_table_privilege(who, 'public.' || t, 'SELECT, INSERT, UPDATE, DELETE') THEN 'FAIL' ELSE 'PASS' END
+       CASE WHEN has_table_privilege(who, 'public.' || t,
+              'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') THEN 'FAIL' ELSE 'PASS' END
 FROM unnest(ARRAY['anon', 'authenticated']) who,
      unnest(ARRAY['contact_enquiries', 'system_error_logs', 'database_backups_log', 'ess_products']) t;
+INSERT INTO r
+SELECT 'grants: service_role keeps full access to ' || t,
+       CASE WHEN has_table_privilege('service_role', 'public.' || t, 'SELECT')
+             AND has_table_privilege('service_role', 'public.' || t, 'INSERT')
+             AND has_table_privilege('service_role', 'public.' || t, 'UPDATE')
+             AND has_table_privilege('service_role', 'public.' || t, 'DELETE') THEN 'PASS' ELSE 'FAIL' END
+FROM unnest(ARRAY['contact_enquiries', 'system_error_logs', 'database_backups_log', 'ess_products']) t;
 
 -- Layer 2 set-up: test rows, temporary access, one active admin and one active staff member
 INSERT INTO public.contact_enquiries (name, phone) VALUES ('rls-test', '0000000000');
