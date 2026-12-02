@@ -20,8 +20,6 @@
 - `SUPABASE_URL`: `https://jvccvdxfilzlncbgiplk.supabase.co`
 - `SUPABASE_SERVICE_ROLE_KEY`: Configured
 - `M2M_API_KEY`: Configured in Render (secret — never write the value here)
-- `ESS_WEBHOOK_URL`: `https://extreme-sales-services-gh7s.onrender.com/api/webhooks/pys`
-- `ESS_WEBHOOK_SECRET`: Configured in Render (secret — never write the value here)
 - `RESEND_API_KEY`: Configured
 - `RESEND_FROM_EMAIL`: `Extreme Sales & Services <onboarding@resend.dev>`
 - `RESEND_REPLY_TO`: `extremess0121@gmail.com`

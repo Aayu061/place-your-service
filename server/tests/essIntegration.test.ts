@@ -1,8 +1,7 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import * as supabaseLib from '../src/lib/supabase.js';
-import { essIntegrationService } from '../src/services/essIntegration.service.js';
 import { env } from '../src/config/env.js';
 
 describe('Extreme Sales & Services (ESS) Integration Suite', () => {
@@ -162,117 +161,6 @@ describe('Extreme Sales & Services (ESS) Integration Suite', () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.request.sourceChannel).toBe('EXTREME_SALES_SERVICES');
       expect(res.body.data.request.externalReferenceId).toBe('SR-202611-9482');
-    });
-  });
-
-  describe('4. Outbound Webhook Dispatch to ESS', () => {
-    let originalFetch: any;
-
-    beforeEach(() => {
-      originalFetch = globalThis.fetch;
-    });
-
-    afterEach(() => {
-      globalThis.fetch = originalFetch;
-    });
-
-    it('dispatches webhook to ESS when ticket originates from EXTREME_SALES_SERVICES', async () => {
-      const mockFetch = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: 'OK' });
-      globalThis.fetch = mockFetch;
-
-      const mockSr = {
-        id: 'pys-sr-100',
-        request_number: 'REQ-2026-0042',
-        status: 'IN_PROGRESS',
-        source_channel: 'EXTREME_SALES_SERVICES',
-        external_reference_id: 'SR-202611-9482',
-      };
-
-      const mockSchedule = {
-        id: 'sched-1',
-        scheduled_date: '2026-11-12',
-        status: 'IN_PROGRESS',
-        technician_id: 'tech-uuid-1',
-        technicians: {
-          id: 'tech-uuid-1',
-          name: 'Santosh Bharadwaj',
-          phone: '9336225307',
-        },
-      };
-
-      const mockSupabase: any = {
-        from: vi.fn((table: string) => {
-          if (table === 'service_requests') {
-            return {
-              select: vi.fn().mockReturnThis(),
-              eq: vi.fn().mockReturnThis(),
-              maybeSingle: vi.fn().mockResolvedValue({ data: mockSr, error: null }),
-            };
-          }
-          if (table === 'service_schedules') {
-            return {
-              select: vi.fn().mockReturnThis(),
-              eq: vi.fn().mockReturnThis(),
-              not: vi.fn().mockReturnThis(),
-              order: vi.fn().mockReturnThis(),
-              limit: vi.fn().mockReturnThis(),
-              maybeSingle: vi.fn().mockResolvedValue({ data: mockSchedule, error: null }),
-            };
-          }
-          return {};
-        }),
-      };
-      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
-
-      await essIntegrationService.notifyServiceRequestStatusUpdate('pys-sr-100', 'IN_PROGRESS');
-
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      const [url, options] = mockFetch.mock.calls[0];
-      expect(url).toBe('https://extreme-sales-services-gh7s.onrender.com/api/webhooks/pys');
-      expect(options.method).toBe('POST');
-      expect(options.headers['X-Webhook-Secret']).toBe(env.ESS_WEBHOOK_SECRET);
-      expect(options.headers['Content-Type']).toBe('application/json');
-
-      const body = JSON.parse(options.body);
-      expect(body).toMatchObject({
-        event: 'service_request.status_updated',
-        pysRequestId: 'pys-sr-100',
-        pysRequestNumber: 'REQ-2026-0042',
-        externalReferenceId: 'SR-202611-9482',
-        status: 'IN_PROGRESS',
-        scheduledDate: '2026-11-12',
-        technician: {
-          id: 'tech-uuid-1',
-          name: 'Santosh Bharadwaj',
-          phone: '9336225307',
-        },
-      });
-    });
-
-    it('does not dispatch webhook when ticket source is PYS_DIRECT', async () => {
-      const mockFetch = vi.fn();
-      globalThis.fetch = mockFetch;
-
-      const mockSr = {
-        id: 'pys-sr-200',
-        request_number: 'REQ-2026-0099',
-        status: 'ASSIGNED',
-        source_channel: 'PYS_DIRECT',
-        external_reference_id: null,
-      };
-
-      const mockSupabase: any = {
-        from: vi.fn(() => ({
-          select: vi.fn().mockReturnThis(),
-          eq: vi.fn().mockReturnThis(),
-          maybeSingle: vi.fn().mockResolvedValue({ data: mockSr, error: null }),
-        })),
-      };
-      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
-
-      await essIntegrationService.notifyServiceRequestStatusUpdate('pys-sr-200', 'ASSIGNED');
-
-      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 });

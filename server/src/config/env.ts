@@ -34,11 +34,6 @@ const envSchema = z.object({
   EMAIL_AUTO_SEND_RECEIPT_ON_PAID: z.enum(['true', 'false']).optional(),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().default(900000), // 15 minutes
   RATE_LIMIT_MAX: z.coerce.number().default(100),
-  ESS_WEBHOOK_URL: z
-    .string()
-    .url('ESS_WEBHOOK_URL must be a valid URL')
-    .optional(),
-  ESS_WEBHOOK_SECRET: z.string().min(8).optional(),
   M2M_API_KEY: z.string().min(16).optional(),
   // Signs technician portal tokens. Must be at least 32 characters in production. It is not
   // validated here on purpose: a missing/short value must not crash the whole server; instead
@@ -84,11 +79,6 @@ function loadEnv(): ServerEnv {
     EMAIL_AUTO_SEND_RECEIPT_ON_PAID: process.env.EMAIL_AUTO_SEND_RECEIPT_ON_PAID?.trim() || undefined,
     RATE_LIMIT_WINDOW_MS: process.env.RATE_LIMIT_WINDOW_MS || '900000',
     RATE_LIMIT_MAX: process.env.RATE_LIMIT_MAX || '100',
-    ESS_WEBHOOK_URL:
-      process.env.ESS_WEBHOOK_URL?.trim() ||
-      (isTest ? 'https://extreme-sales-services-gh7s.onrender.com/api/webhooks/pys' : undefined),
-    ESS_WEBHOOK_SECRET:
-      process.env.ESS_WEBHOOK_SECRET?.trim() || (isTest ? 'test-only-ess-webhook-secret' : undefined),
     M2M_API_KEY:
       process.env.M2M_API_KEY?.trim() || (isTest ? 'test-only-m2m-api-key-12345' : undefined),
     TECH_JWT_SECRET: process.env.TECH_JWT_SECRET?.trim() || undefined,
