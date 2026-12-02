@@ -78,6 +78,7 @@ function query(table: string) {
     neq: (c: string, v: any) => (filters.push((r) => r[c] !== v), b),
     gte: (c: string, v: any) => (filters.push((r) => r[c] >= v), b),
     or: () => b,
+    ilike: (c: string, v: string) => (filters.push((r) => String(r[c]).toLowerCase() === v.toLowerCase()), b),
     order: () => b,
     limit: () => b,
     in: () => b,
@@ -380,6 +381,14 @@ describe('website request intake (M5)', () => {
       const res = await staff(request(app).get(`/api/v1/intakes/${INTAKE_ID}`));
       expect(res.status).toBe(200);
       expect(res.body.data.amcContract).toEqual({ id: contractId, contractNumber: 'AMC-2026-0007', status: 'EXPIRING_SOON', endDate: '2026-12-15' });
+    });
+
+    it('does not create a second customer with an email that is already taken', async () => {
+      db.web_intakes.push(pendingIntakeRow({ contact_email: 'taken@example.com' }));
+      db.customers.push({ id: 'cust-1', name: 'Asha Patil', customer_code: 'CUST-000010', email: 'taken@example.com', phone_normalized: '9000000001', is_active: true });
+      const res = await staff(request(app).post(`/api/v1/intakes/${INTAKE_ID}/approve`).send({}));
+      expect(res.status).toBe(409);
+      expect(rpcCalls.some(([n]) => n === 'approve_web_intake')).toBe(false);
     });
 
     it('uses defaults when approving with an empty body', async () => {

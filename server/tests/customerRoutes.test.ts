@@ -184,6 +184,7 @@ describe('Customer Management API (/api/v1/customers)', () => {
                     if (col === 'phone') {
                       return {
                         eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+                        ilike: vi.fn().mockResolvedValue({ data: [], error: null }),
                         neq: vi.fn().mockResolvedValue({ data: [], error: null }),
                       };
                     }
@@ -200,6 +201,7 @@ describe('Customer Management API (/api/v1/customers)', () => {
                     return {
                       maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
                       eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+                      ilike: vi.fn().mockResolvedValue({ data: [], error: null }),
                     };
                   }),
                 };

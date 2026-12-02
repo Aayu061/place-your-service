@@ -4,6 +4,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.j
 import { nextBusinessNumber } from '../utils/businessNumber.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 import { logActivity } from './audit.service.js';
+import { customerService } from './customer.service.js';
 import { scheduleService } from './schedule.service.js';
 import { catalogService } from './catalog.service.js';
 import { amcPriceFor, PriceSnapshot, productPriceFor, servicePriceFor } from './basketPricing.js';
@@ -528,6 +529,29 @@ class IntakeService {
     return { ...dto, candidates };
   }
 
+  private async createsCustomer(
+    intakeId: string,
+    intake: { kind: string; phone_normalized?: string | null }
+  ): Promise<boolean> {
+    const supabase = getSupabaseClient();
+    if (intake.kind === 'BASKET') {
+      const { data, error } = await supabase.from('web_intake_items').select('item_type').eq('intake_id', intakeId);
+      if (error) throw new Error(`Failed to read website request: ${error.message}`);
+      if (!(data ?? []).some((i: any) => i.item_type === 'SERVICE' || i.item_type === 'AMC')) return false;
+    } else if (intake.kind !== 'SERVICE_BOOKING' && intake.kind !== 'AMC_REQUEST') {
+      return false;
+    }
+    if (!intake.phone_normalized) return true;
+    const { data, error } = await supabase
+      .from('customers')
+      .select('id')
+      .eq('phone_normalized', intake.phone_normalized)
+      .eq('is_active', true)
+      .limit(1);
+    if (error) throw new Error(`Failed to look up matching customers: ${error.message}`);
+    return !data?.length;
+  }
+
   async approve(
     id: string,
     input: ApproveIntakeInput,
@@ -543,7 +567,7 @@ class IntakeService {
     // someone else, and it never books a visit (staff renew the contract / change the details themselves).
     const { data: current, error: readErr } = await getSupabaseClient()
       .from('web_intakes')
-      .select('id, kind, customer_id')
+      .select('id, kind, customer_id, contact_email, phone_normalized')
       .eq('id', id)
       .maybeSingle();
     if (readErr) throw new Error(`Failed to read website request: ${readErr.message}`);
@@ -553,6 +577,13 @@ class IntakeService {
         throw new ValidationError('This request came from a customer\'s website account and stays with that customer.');
       }
       input = { ...input, customerId: current.customer_id ?? input.customerId, schedule: undefined };
+    }
+    // The RPC reuses a customer with the same phone, else creates one. Do not let that new customer take an
+    // email someone else holds; staff pick the existing customer instead. (A basket may hold products only,
+    // which creates no customer, so it is checked only when it books a visit.)
+    const email = current?.contact_email?.trim().toLowerCase();
+    if (current && email && !input.customerId && (await this.createsCustomer(id, current))) {
+      await customerService.assertContactFree('email', { column: 'email', value: email });
     }
     const { data, error } = await getSupabaseClient().rpc('approve_web_intake', {
       p_intake_id: id,

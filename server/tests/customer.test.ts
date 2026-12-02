@@ -35,86 +35,60 @@ describe('CustomerService Unit Tests', () => {
   };
 
   describe('Duplicate Detection', () => {
-    it('throws ConflictError when phone and name match existing active customer', async () => {
-      const mockSupabase = {
-        from: vi.fn().mockReturnValue({
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: 'other-cust',
-                    customer_code: 'CUST-001',
-                    name: 'Apex Refrigeration',
-                    email: 'other@apex.example',
-                    phone: '9123456780',
-                    is_active: true,
-                  },
-                ],
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>;
+    type Row = Record<string, unknown>;
+    const other: Row = {
+      id: 'other-cust', customer_code: 'CUST-001', name: 'Different Person',
+      email: 'diff@example.com', phone: '+91 91234 56780', phone_normalized: '9123456780', is_active: true,
+    };
 
-      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
+    // A small in-memory stand-in that applies the filters the service asks for.
+    const useRows = (rows: Row[]) => {
+      const query = (set: Row[]) => {
+        const q = {
+          select: () => q,
+          eq: (k: string, v: unknown) => query(set.filter((r) => r[k] === v)),
+          neq: (k: string, v: unknown) => query(set.filter((r) => r[k] !== v)),
+          ilike: (k: string, v: string) =>
+            query(set.filter((r) => String(r[k]).toLowerCase() === v.replace(/\\(.)/g, '$1').toLowerCase())),
+          then: (done: (x: unknown) => unknown) => done({ data: set, error: null }),
+        };
+        return q;
+      };
+      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue({
+        from: () => query(rows),
+      } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>);
+    };
 
-      await expect(
-        customerService.checkPotentialDuplicate('9123456780', 'Apex Refrigeration')
-      ).rejects.toThrow(ConflictError);
+    it('rejects a phone number held by another customer, whatever the name or format', async () => {
+      useRows([other]);
+      await expect(customerService.checkPotentialDuplicate('9123456780', 'Apex Refrigeration')).rejects.toThrow(
+        /phone number already exists: Different Person \(CUST-001\)/
+      );
     });
 
-    it('allows same phone for different customer name / different contact person', async () => {
-      const mockSupabase = {
-        from: vi.fn().mockReturnValue({
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              eq: vi.fn().mockResolvedValue({
-                data: [
-                  {
-                    id: 'other-cust',
-                    customer_code: 'CUST-001',
-                    name: 'Different Person',
-                    email: 'diff@example.com',
-                    phone: '9123456780',
-                    is_active: true,
-                  },
-                ],
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>;
-
-      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
-
+    it('rejects an email held by another customer, ignoring capitals', async () => {
+      useRows([{ ...other, email: 'Diff@Example.com' }]);
       await expect(
-        customerService.checkPotentialDuplicate('9123456780', 'Apex Refrigeration')
+        customerService.checkPotentialDuplicate('9000000000', 'Apex Refrigeration', 'diff@example.com')
+      ).rejects.toThrow(/email already exists/);
+    });
+
+    it('allows a new phone and email', async () => {
+      useRows([other]);
+      await expect(
+        customerService.checkPotentialDuplicate('9000000000', 'Apex Refrigeration', 'new@example.com')
       ).resolves.toBeUndefined();
     });
 
-    it('ignores self-record during update check when excludeCustomerId is provided', async () => {
-      const mockSupabase = {
-        from: vi.fn().mockReturnValue({
-          select: vi.fn().mockReturnValue({
-            eq: vi.fn().mockReturnValue({
-              eq: vi.fn().mockReturnValue({
-                neq: vi.fn().mockResolvedValue({
-                  data: [],
-                  error: null,
-                }),
-              }),
-            }),
-          }),
-        }),
-      } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>;
+    it('allows the number of an inactive customer', async () => {
+      useRows([{ ...other, is_active: false }]);
+      await expect(customerService.checkPotentialDuplicate('9123456780', 'Apex')).resolves.toBeUndefined();
+    });
 
-      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
-
+    it('ignores the record being updated', async () => {
+      useRows([other]);
       await expect(
-        customerService.checkPotentialDuplicate('9123456780', 'Apex Refrigeration', undefined, sampleCustId)
+        customerService.checkPotentialDuplicate('9123456780', 'Apex', 'diff@example.com', 'other-cust')
       ).resolves.toBeUndefined();
     });
   });
