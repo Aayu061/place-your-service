@@ -5,11 +5,11 @@
 --   1. Grants: anon and authenticated hold no privilege at all on the four tables; service_role keeps full access.
 --   2. Row rules: to test the rules themselves, the run temporarily GRANTs schema usage and table access to anon and
 --      authenticated (as they would be if a grant were ever restored), then signs in as each kind of user.
--- Expected (40 rows): before the migration 23 FAIL (8 grants + 15 rules), 17 PASS; after it 40 PASS.
+-- Expected (41 rows): before the migration 23 FAIL (8 grants + 15 rules), 18 PASS; after it 41 PASS.
 -- Every change (test rows, temporary grants, the deactivated admin) is undone by the final ROLLBACK.
 --
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/signed_in_read_rules.staging.sql
--- Output: 40 rows (test, result PASS / FAIL / SKIP). SKIP only if staging has no active staff member at all; with no
+-- Output: 41 rows (test, result PASS / FAIL / SKIP). SKIP only if staging has no active staff member at all; with no
 -- active admin, the staff member is promoted to ADMIN inside the transaction for the admin checks.
 
 BEGIN;
@@ -30,6 +30,11 @@ SELECT 'grants: service_role keeps full access to ' || t,
              AND has_table_privilege('service_role', 'public.' || t, 'UPDATE')
              AND has_table_privilege('service_role', 'public.' || t, 'DELETE') THEN 'PASS' ELSE 'FAIL' END
 FROM unnest(ARRAY['contact_enquiries', 'system_error_logs', 'database_backups_log', 'ess_products']) t;
+INSERT INTO r
+SELECT 'grants: saved rollback copy is closed to anon and authenticated',
+       CASE WHEN coalesce(has_table_privilege('anon', to_regclass('public._rollback_acl_20261203'), 'SELECT, INSERT, UPDATE, DELETE'), false)
+              OR coalesce(has_table_privilege('authenticated', to_regclass('public._rollback_acl_20261203'), 'SELECT, INSERT, UPDATE, DELETE'), false)
+            THEN 'FAIL' ELSE 'PASS' END;
 
 -- Layer 2 set-up: test rows, temporary access, one active admin and one active staff member
 INSERT INTO public.contact_enquiries (name, phone) VALUES ('rls-test', '0000000000');

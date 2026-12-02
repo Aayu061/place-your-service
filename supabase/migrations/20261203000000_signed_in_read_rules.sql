@@ -7,6 +7,22 @@
 -- 2. Row rules (second line, if access were ever granted again): only active PYS ADMIN/STAFF read the three staff
 --    tables, only ADMIN marks error logs, nobody inserts enquiries or reads products directly.
 
+-- 0. Save each table's exact access list first, so the rollback can restore what THIS database had (live and staging
+--    differ). Stored as text (aclitem columns would block a future PostgreSQL upgrade). The first save is kept: running
+--    this file again never overwrites it. The rollback restores from it and then drops the table.
+CREATE TABLE IF NOT EXISTS public._rollback_acl_20261203 (
+  table_name text PRIMARY KEY,
+  acl        text,
+  saved_at   timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public._rollback_acl_20261203 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public._rollback_acl_20261203 FROM PUBLIC, anon, authenticated;
+INSERT INTO public._rollback_acl_20261203 (table_name, acl)
+SELECT c.relname, c.relacl::text
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relname IN ('contact_enquiries', 'database_backups_log', 'system_error_logs', 'ess_products')
+ON CONFLICT (table_name) DO NOTHING;
+
 REVOKE ALL ON TABLE public.contact_enquiries, public.database_backups_log, public.system_error_logs, public.ess_products
   FROM anon, authenticated;
 

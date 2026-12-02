@@ -1,13 +1,60 @@
--- Undo 20261203000000_signed_in_read_rules.sql. Safe to run again.
--- 1. Table access: gives anon and authenticated back ALL privileges on the four tables, granted by postgres. On
---    PostgreSQL 17 that is arwdDxtm, exactly what live had on 3 Dec 2026 (read-only inspection). The order of entries
---    in the access list changes on re-grant; the privileges are identical.
--- 2. Row rules: the six earlier rules exactly as they were (20261115180000_ess_tables_and_speed_indexes.sql,
---    20261115190000_system_error_logs.sql). The service-role rules are not touched by either file.
+-- Undo 20261203000000_signed_in_read_rules.sql. Run as postgres (the Supabase SQL editor does). All or nothing.
+--
+-- 1. Table access: restores, for anon and authenticated, exactly the privileges THIS database had before the
+--    migration, read from the copy the migration saved in public._rollback_acl_20261203. Live gets MAINTAIN back
+--    because live had it; staging does not, because staging never had it. Then it compares every access entry on the
+--    four tables (all roles, grantor, grant option) with the saved copy and aborts the whole rollback on any difference.
+--    The order of entries in the access list may change; the entries themselves are identical.
+-- 2. Row rules: the six earlier rules exactly as they were (20261115180000, 20261115190000). Service-role rules untouched.
+-- 3. Drops the saved copy. If the copy is missing or incomplete, nothing is changed.
 
 BEGIN;
-GRANT ALL ON TABLE public.contact_enquiries, public.database_backups_log, public.system_error_logs, public.ess_products
-  TO anon, authenticated;
+
+DO $$
+DECLARE
+  saved record;
+  e record;
+  diff bigint;
+BEGIN
+  IF to_regclass('public._rollback_acl_20261203') IS NULL
+     OR (SELECT count(*) FROM public._rollback_acl_20261203
+         WHERE table_name IN ('contact_enquiries', 'database_backups_log', 'system_error_logs', 'ess_products')) <> 4 THEN
+    RAISE EXCEPTION 'No complete saved access list (public._rollback_acl_20261203); nothing restored';
+  END IF;
+
+  FOR saved IN SELECT table_name, acl FROM public._rollback_acl_20261203 ORDER BY table_name LOOP
+    -- Start from nothing for the two roles, then grant back exactly the saved entries.
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', saved.table_name);
+    FOR e IN
+      SELECT pg_get_userbyid(a.grantee) AS grantee, pg_get_userbyid(a.grantor) AS grantor, a.privilege_type, a.is_grantable
+      FROM aclexplode(coalesce(saved.acl, '{}')::aclitem[]) a
+      WHERE a.grantee <> 0 AND pg_get_userbyid(a.grantee) IN ('anon', 'authenticated')
+    LOOP
+      IF e.grantor <> current_user THEN
+        RAISE EXCEPTION 'Saved % % on % was granted by %, not %: cannot restore it exactly',
+          e.privilege_type, e.grantee, saved.table_name, e.grantor, current_user;
+      END IF;
+      EXECUTE format('GRANT %s ON TABLE public.%I TO %I%s', e.privilege_type, saved.table_name, e.grantee,
+                     CASE WHEN e.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+    END LOOP;
+
+    -- Every entry (all roles) must now equal the saved copy, in both directions.
+    WITH now_set AS (
+      SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(c.relacl) a
+      WHERE n.nspname = 'public' AND c.relname = saved.table_name
+    ), saved_set AS (
+      SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable FROM aclexplode(coalesce(saved.acl, '{}')::aclitem[]) a
+    )
+    SELECT (SELECT count(*) FROM (SELECT * FROM now_set EXCEPT SELECT * FROM saved_set) x)
+         + (SELECT count(*) FROM (SELECT * FROM saved_set EXCEPT SELECT * FROM now_set) y)
+      INTO diff;
+    IF diff <> 0 THEN
+      RAISE EXCEPTION 'Access on % differs from the saved copy in % entries after restore; nothing changed',
+        saved.table_name, diff;
+    END IF;
+  END LOOP;
+END $$;
 
 DROP POLICY IF EXISTS "Staff read contact_enquiries" ON public.contact_enquiries;
 DROP POLICY IF EXISTS "Staff read database_backups_log" ON public.database_backups_log;
@@ -37,4 +84,6 @@ CREATE POLICY "Authenticated users can update system_error_logs" ON public.syste
 DROP POLICY IF EXISTS "Public read ess_products" ON public.ess_products;
 CREATE POLICY "Public read ess_products" ON public.ess_products FOR SELECT
   TO anon, authenticated, service_role USING (true);
+
+DROP TABLE public._rollback_acl_20261203;
 COMMIT;
