@@ -1,7 +1,7 @@
 // server/src/routes/essStorefront.routes.ts
 // ═══════════════════════════════════════════════════════════════════════════
 // EXTREME SALES & SERVICES (ESS) STOREFRONT API (SUPABASE BACKED)
-// Direct access to ess_products and contact_enquiries
+// Staff-only access to ess_products and contact_enquiries
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { Router, Request, Response, NextFunction } from 'express';
@@ -18,7 +18,6 @@ export const essStorefrontRouter = Router();
  * The storefront sells new air conditioners only (residential, commercial,
  * industrial). Refurbished/used units and spare parts are no longer sold.
  */
-export const NEW_AC_CATEGORY = 'new_ac';
 export const BLOCKED_PRODUCT_CATEGORIES = ['refurbished', 'used_ac', 'used', 'spare_parts', 'spare_part'] as const;
 
 export function isBlockedProductCategory(category: unknown): boolean {
@@ -27,9 +26,11 @@ export function isBlockedProductCategory(category: unknown): boolean {
 
 /**
  * GET /api/v1/ess-products
- * Public / Admin: Retrieves all storefront products
+ * Admin/Staff only: every storefront product, published or not (dashboard view-only list).
+ * The public website reads products through the signed ESS site routes, never this one.
+ * Products are added and edited in ESS admin; the old POST routes were removed.
  */
-essStorefrontRouter.get('/ess-products', async (_req: Request, res: Response, next: NextFunction) => {
+essStorefrontRouter.get('/ess-products', requireAuth, requireRole('ADMIN', 'STAFF'), async (_req: Request, res: Response, next: NextFunction) => {
   try {
     const supabase = getSupabaseClient();
     const { data, error } = await supabase
@@ -46,76 +47,6 @@ essStorefrontRouter.get('/ess-products', async (_req: Request, res: Response, ne
     return res.json({
       success: true,
       products: data || [],
-    });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-/**
- * POST /api/v1/ess-products
- * Admin/Staff: Upserts a storefront product into Supabase (new ACs only)
- */
-essStorefrontRouter.post('/ess-products', requireAuth, requireRole('ADMIN', 'STAFF'), async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const supabase = getSupabaseClient();
-    const {
-      id,
-      name,
-      category,
-      price,
-      price_display,
-      stock,
-      in_stock,
-      brand,
-      model_number,
-      tonnage,
-      star_rating,
-      condition,
-      description,
-      image_url,
-    } = req.body;
-
-    if (isBlockedProductCategory(category)) {
-      return res.status(400).json({ success: false, message: 'Only new air conditioners can be listed on the storefront.' });
-    }
-    if (!name || typeof name !== 'string' || name.trim().length < 2) {
-      return res.status(400).json({ success: false, message: 'Product name is required.' });
-    }
-
-    const prodId = id || `prod-${Date.now()}`;
-    const productPayload = {
-      id: prodId,
-      name,
-      category: typeof category === 'string' && category.trim() ? category.trim().toLowerCase() : NEW_AC_CATEGORY,
-      price: Number(price) || 0,
-      price_display: price_display || `₹${(Number(price) || 0).toLocaleString('en-IN')}`,
-      stock: Number(stock) || 0,
-      in_stock: in_stock !== undefined ? in_stock : (Number(stock) || 0) > 0,
-      brand: brand || null,
-      model_number: model_number || null,
-      tonnage: tonnage || null,
-      star_rating: star_rating || null,
-      condition: condition || 'Brand New',
-      description: description || null,
-      image_url: image_url || null,
-      updated_at: new Date().toISOString(),
-    };
-
-    const { data, error } = await supabase
-      .from('ess_products')
-      .upsert(productPayload, { onConflict: 'id' })
-      .select('*')
-      .single();
-
-    if (error) {
-      logger.error('Failed to upsert ess_product', { error: error.message });
-      return res.status(500).json({ success: false, message: 'Unable to save the product right now.' });
-    }
-
-    return res.status(201).json({
-      success: true,
-      product: data,
     });
   } catch (error) {
     return next(error);
@@ -142,69 +73,6 @@ essStorefrontRouter.get('/contact-enquiries', requireAuth, requireRole('ADMIN', 
     return res.json({
       success: true,
       enquiries: data || [],
-    });
-  } catch (error) {
-    return next(error);
-  }
-});
-
-/**
- * POST /api/v1/contact-enquiries
- * Public: Submits contact form enquiry from ESS storefront
- */
-essStorefrontRouter.post('/contact-enquiries', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const supabase = getSupabaseClient();
-    const {
-      name,
-      phone,
-      email,
-      service_type,
-      serviceType,
-      subject,
-      message,
-      source_channel,
-      sourceChannel,
-      productOfInterest,
-    } = req.body;
-
-    if (!name || (!phone && !email)) {
-      return res.status(400).json({ success: false, message: 'Name and either a phone number or email are required.' });
-    }
-
-    const enqNumber = await nextBusinessNumber('ENQUIRY', () => `ENQ-${Math.floor(100000 + Math.random() * 900000)}`);
-    const effectiveServiceType = serviceType || service_type || null;
-    const effectiveSource = sourceChannel || source_channel || 'EXTREME_SALES_SERVICES';
-    const effectiveSubject = subject || (productOfInterest ? `Inquiry for ${productOfInterest}` : (effectiveServiceType || 'Customer Service Request'));
-    const resolvedPhone = phone ? phone.trim() : 'N/A';
-
-    const { data, error } = await supabase
-      .from('contact_enquiries')
-      .insert({
-        enquiry_number: enqNumber,
-        name: name.trim(),
-        phone: resolvedPhone,
-        email: email?.trim() || null,
-        service_type: effectiveServiceType,
-        subject: effectiveSubject,
-        message: message || null,
-        source_channel: effectiveSource,
-        status: 'NEW',
-      })
-      .select('*')
-      .single();
-
-    if (error) {
-      logger.error('Failed to insert contact_enquiry', { error: error.message });
-      return res.status(500).json({ success: false, message: 'Unable to submit your enquiry right now. Please call us instead.' });
-    }
-
-    return res.status(201).json({
-      success: true,
-      message: 'Enquiry submitted successfully',
-      enquiry: data,
-      data,
-      enquiryNumber: enqNumber,
     });
   } catch (error) {
     return next(error);
