@@ -12,7 +12,6 @@ import {
 import { serviceReportService, normalizeFinalCondition } from './serviceReport.service.js';
 import { logger } from '../utils/logger.js';
 import { ServiceVisitType } from '../types/index.js';
-import { essIntegrationService } from './essIntegration.service.js';
 import { addDaysIstIso, getCalendarWeekdayShort, getIstTodayIso } from '../utils/date.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 
@@ -625,7 +624,7 @@ export class TechnicianPortalService {
       throw new BadRequestError('Failed to update job status.');
     }
 
-    // Advance Service Request lifecycle state if linked and dispatch real-time ESS webhook for customer tracking
+    // Advance the linked service request's status
     if (schedule.service_request_id) {
       if (status === 'EN_ROUTE' || status === 'IN_PROGRESS' || status === 'COMPLETED') {
         const targetSrStatus = status === 'COMPLETED' ? 'COMPLETED' : 'IN_PROGRESS';
@@ -636,9 +635,6 @@ export class TechnicianPortalService {
             updated_at: new Date().toISOString(),
           })
           .eq('id', schedule.service_request_id);
-
-        const webhookStatus = status === 'EN_ROUTE' ? 'EN_ROUTE' : targetSrStatus;
-        void essIntegrationService.notifyServiceRequestStatusUpdate(schedule.service_request_id, webhookStatus);
       }
     }
 

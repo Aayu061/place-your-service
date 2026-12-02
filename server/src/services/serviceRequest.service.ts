@@ -12,7 +12,6 @@ import {
 import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
-import { essIntegrationService } from './essIntegration.service.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawServiceRequestJoinRecord {
@@ -525,9 +524,6 @@ export class ServiceRequestService {
       },
       ipAddress,
     });
-
-    // Dispatch asynchronous outbound status webhook to ESS if ticket originated from storefront
-    void essIntegrationService.notifyServiceRequestStatusUpdate(id, newStatus);
 
     return response;
   }

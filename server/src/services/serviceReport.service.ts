@@ -16,7 +16,6 @@ import { redactQuery } from '../utils/safeUrl.js';
 import { scheduleService } from './schedule.service.js';
 import { normalizeTechnology } from '../utils/technology.js';
 import { logActivity } from './audit.service.js';
-import { essIntegrationService } from './essIntegration.service.js';
 import { billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
 import { getResolvedEmailConfig } from './email/emailTransport.service.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
@@ -796,20 +795,7 @@ export class ServiceReportService {
           updated_at: new Date().toISOString(),
         })
         .eq('id', schedule.service_request_id);
-
-      void essIntegrationService.notifyServiceRequestStatusUpdate(schedule.service_request_id, targetSrStatus);
     }
-    }
-
-    // Ensure ESS notification runs even when the database RPC handled state transitions atomically
-    if (submittedAtomically && schedule.service_request_id) {
-      let targetSrStatus = 'RESOLVED';
-      if (payload.primaryOutcome === 'PENDING_PARTS') {
-        targetSrStatus = 'AWAITING_PARTS';
-      } else if (payload.primaryOutcome === 'PENDING_REPAIRS') {
-        targetSrStatus = 'REVISIT_REQUIRED';
-      }
-      void essIntegrationService.notifyServiceRequestStatusUpdate(schedule.service_request_id, targetSrStatus);
     }
 
     // 9d. Automated Spares & Refrigerant Stock Deduction (runs reliably on both RPC and fallback paths)
