@@ -7,6 +7,7 @@
 --    The order of entries in the access list may change; the entries themselves are identical.
 -- 2. Row rules: the six earlier rules exactly as they were (20261115180000, 20261115190000). Service-role rules untouched.
 -- 3. Drops the saved copy. If the copy is missing or incomplete, nothing is changed.
+-- 4. Removes the migration's history row (live and staging), so a later re-apply is recorded again.
 
 BEGIN;
 
@@ -92,4 +93,16 @@ CREATE POLICY "Public read ess_products" ON public.ess_products FOR SELECT
   TO anon, authenticated, service_role USING (true);
 
 DROP TABLE public._rollback_acl_20261203;
+
+-- 4. Forget the migration in the history, so it counts as not applied (live: schema_migrations; staging: the staging
+--    runner's table). Only tables that exist on this database are touched.
+DO $$
+BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    EXECUTE $q$DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261203000000'$q$;
+  END IF;
+  IF to_regclass('public._staging_applied_migrations') IS NOT NULL THEN
+    EXECUTE $q$DELETE FROM public._staging_applied_migrations WHERE name = '20261203000000_signed_in_read_rules.sql'$q$;
+  END IF;
+END $$;
 COMMIT;

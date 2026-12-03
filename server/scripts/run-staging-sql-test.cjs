@@ -1,11 +1,13 @@
 // Runs one SQL test file against the STAGING database only (STAGING_DATABASE_URL in server/.env) and prints its
-// PASS / FAIL / SKIP rows. Refuses to run against the live project, and refuses a file that does not start with
-// BEGIN; and end with ROLLBACK; (so a test can never leave changes behind).
-// Usage: node server/scripts/run-staging-sql-test.cjs supabase/tests/<name>.staging.sql   (exit 1 if any row FAILs)
+// PASS / FAIL / SKIP / N/A rows. Refuses to run against the live project, and refuses a file that does not start with
+// BEGIN; and end with ROLLBACK;, contains COMMIT, or has no "-- expect-rows: <n>" line (so a test can never leave
+// changes behind). Exit 1 unless exactly <n> rows come back with no FAIL and no SKIP.
+// Usage: node server/scripts/run-staging-sql-test.cjs supabase/tests/<name>.staging.sql
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const { Client } = require('pg');
+const { checkTestFile, evaluate } = require('./staging-sql-test-lib.cjs');
 
 const STAGING_REF = 'eqhnaarawjbnjikajfpz';
 const LIVE_REF = 'jvccvdxfilzlncbgiplk';
@@ -21,9 +23,11 @@ if (!file || !fs.existsSync(file)) {
   process.exit(1);
 }
 const sql = fs.readFileSync(file, 'utf8');
-const statements = sql.replace(/^\s*--.*$/gm, '').trim();
-if (!/^BEGIN;/i.test(statements) || !/ROLLBACK;$/i.test(statements)) {
-  console.error('Refusing to run: the test file must start with BEGIN; and end with ROLLBACK;');
+let expectedRows;
+try {
+  ({ expectedRows } = checkTestFile(sql));
+} catch (e) {
+  console.error(`Refusing to run: ${e.message}`);
   process.exit(1);
 }
 
@@ -40,9 +44,9 @@ if (!/^BEGIN;/i.test(statements) || !/ROLLBACK;$/i.test(statements)) {
     .flatMap((r) => r.rows || [])
     .filter((row) => row && typeof row.result === 'string');
   for (const row of rows) console.log(`${row.result.padEnd(5)} ${row.test}`);
-  const failed = rows.filter((row) => row.result === 'FAIL').length;
-  console.log(`\n${rows.length} checks, ${failed} failed`);
-  process.exit(failed > 0 || rows.length === 0 ? 1 : 0);
+  const { ok, problems } = evaluate(rows, expectedRows);
+  console.log(`\n${rows.length} checks (expected ${expectedRows}): ${ok ? 'OK' : 'NOT OK: ' + problems.join('; ')}`);
+  process.exit(ok ? 0 : 1);
 })().catch((e) => {
   console.error('ERROR', (e.message || '').split('\n')[0].slice(0, 300));
   process.exit(1);

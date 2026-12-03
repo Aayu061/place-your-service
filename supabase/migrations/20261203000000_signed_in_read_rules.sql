@@ -12,8 +12,23 @@
 --    this file again never overwrites it. The rollback restores from it and then drops the table.
 --    Only the table owner (the role running this, postgres) can use it: every grant, including service_role and any
 --    default grant, is removed, and the migration stops if that is not true afterwards.
--- The whole file is one transaction: if any statement fails, nothing (copy, access or rules) is changed.
-BEGIN;
+-- Run it inside ONE transaction, so that if any statement fails nothing (copy, access or rules) is changed. The file has
+-- no BEGIN/COMMIT of its own, like every other migration here: the staging runner wraps it together with its history
+-- row, and the live paste file (PYS-ESS-docs) wraps it with BEGIN/COMMIT and the schema_migrations row.
+
+-- Column-level grants are not in the table access list, so the saved copy cannot hold them and the rollback could not
+-- restore them. Neither database has any today; stop rather than lose one.
+DO $$
+DECLARE n bigint;
+BEGIN
+  SELECT count(*) INTO n
+  FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace s ON s.oid = c.relnamespace
+  WHERE s.nspname = 'public' AND a.attacl IS NOT NULL AND NOT a.attisdropped
+    AND c.relname IN ('contact_enquiries', 'database_backups_log', 'system_error_logs', 'ess_products');
+  IF n > 0 THEN
+    RAISE EXCEPTION '% column-level grant(s) exist on the four tables; the rollback could not restore them; nothing changed', n;
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS public._rollback_acl_20261203 (
   table_name text PRIMARY KEY,
@@ -36,7 +51,8 @@ BEGIN
     RAISE EXCEPTION 'Saved access copy is incomplete; nothing changed';
   END IF;
   FOREACH r IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
-    IF has_table_privilege(r, 'public._rollback_acl_20261203', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') THEN
+    IF has_table_privilege(r, 'public._rollback_acl_20261203', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
+       OR has_any_column_privilege(r, 'public._rollback_acl_20261203', 'SELECT, INSERT, UPDATE, REFERENCES') THEN
       RAISE EXCEPTION 'Saved access copy is open to %; nothing changed', r;
     END IF;
   END LOOP;
@@ -49,7 +65,8 @@ REVOKE ALL ON TABLE public.contact_enquiries, public.database_backups_log, publi
   FROM anon, authenticated;
 
 -- REVOKE only removes what this role granted. Stop if anon or authenticated still hold any privilege (for example one
--- granted by another role, or through PUBLIC), rather than report success with access left open.
+-- granted by another role, or through PUBLIC), on the table or on any single column, rather than report success with
+-- access left open.
 DO $$
 DECLARE r text; t text;
 BEGIN
@@ -57,6 +74,9 @@ BEGIN
     FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
       IF has_table_privilege(r, 'public.' || t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN') THEN
         RAISE EXCEPTION '% still has access to % after REVOKE (granted by another role or PUBLIC); nothing changed', r, t;
+      END IF;
+      IF has_any_column_privilege(r, 'public.' || t, 'SELECT, INSERT, UPDATE, REFERENCES') THEN
+        RAISE EXCEPTION '% still has column access to % after REVOKE (granted by another role or PUBLIC); nothing changed', r, t;
       END IF;
     END LOOP;
   END LOOP;
@@ -84,5 +104,3 @@ CREATE POLICY "Admin update system_error_logs" ON public.system_error_logs FOR U
   WITH CHECK (public.get_user_role((SELECT auth.uid())) = 'ADMIN');
 
 DROP POLICY IF EXISTS "Public read ess_products" ON public.ess_products;
-
-COMMIT;
