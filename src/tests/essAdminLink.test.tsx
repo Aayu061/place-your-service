@@ -13,7 +13,7 @@ import { ThemeProvider } from '@/context/ThemeContext';
 import { AuthContext, AuthContextType } from '@/context/authContextDef';
 import { apiClient } from '@/services/api/client';
 import { intakeService } from '@/services/intakeService';
-import { config } from '@/config/env';
+import { config, normalizeEssAdminUrl } from '@/config/env';
 import type { UserRole } from '@/domain/types';
 
 const ESS_ADMIN_URL = 'https://extreme-sales-services.vercel.app/admin';
@@ -86,6 +86,15 @@ describe('ESS website admin link', () => {
   it('defaults to the ESS admin address with no tokens or query', () => {
     expect(config.essAdminUrl).toBe(ESS_ADMIN_URL);
     expect(config.essAdminUrl).not.toMatch(/[?#]/);
+  });
+
+  it('drops trailing slashes from a configured ESS admin address (no "//products")', () => {
+    expect(normalizeEssAdminUrl('https://ess.example/admin/')).toBe('https://ess.example/admin');
+    expect(normalizeEssAdminUrl(' https://ess.example/admin// ')).toBe('https://ess.example/admin');
+    expect(normalizeEssAdminUrl('https://ess.example/admin')).toBe('https://ess.example/admin');
+    expect(normalizeEssAdminUrl(undefined)).toBe(ESS_ADMIN_URL);
+    expect(normalizeEssAdminUrl('  /  ')).toBe(ESS_ADMIN_URL);
+    expect(`${normalizeEssAdminUrl('https://ess.example/admin/')}/products`).toBe('https://ess.example/admin/products');
   });
 
   it('sits directly below Extreme S&S Portal in ADMIN AREA, admin only', () => {

@@ -40,7 +40,12 @@ const defaultApiBaseUrl = import.meta.env.PROD
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || defaultApiBaseUrl;
 
 const DEFAULT_ESS_ADMIN_URL = 'https://extreme-sales-services.vercel.app/admin';
-const essAdminUrl = import.meta.env.VITE_ESS_ADMIN_URL || DEFAULT_ESS_ADMIN_URL;
+// No trailing slash, so links such as `${essAdminUrl}/products` never get a double slash.
+export function normalizeEssAdminUrl(raw: string | undefined): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  return trimmed || DEFAULT_ESS_ADMIN_URL;
+}
+const essAdminUrl = normalizeEssAdminUrl(import.meta.env.VITE_ESS_ADMIN_URL);
 
 // Detect if real Supabase credentials have been provided (vs placeholders)
 const isConfigured = Boolean(
