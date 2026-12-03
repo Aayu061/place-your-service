@@ -7,7 +7,7 @@ import { isBlockedProductCategory } from '../src/routes/essStorefront.routes.js'
 
 /**
  * Phase 0 security lock-down regression tests:
- * - storefront enquiry list / product writes need staff auth
+ * - storefront enquiry and product lists need staff auth (old public POST routes removed)
  * - the ESS integration key only works on its allow-listed endpoints
  * - the phone-only customer portal is paused
  * - public tracking needs the exact Request ID + matching mobile and leaks no contact data
@@ -28,33 +28,6 @@ describe('Phase 0 security lock-down', () => {
 
       expect(res.status).toBe(401);
       expect(from).not.toHaveBeenCalled();
-    });
-
-    it('POST /ess-products without login returns 401', async () => {
-      const from = vi.fn();
-      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue({ from } as any);
-
-      const res = await request(app)
-        .post('/api/v1/ess-products')
-        .send({ name: 'Hacked product', price: 1, category: 'new_ac' });
-
-      expect(res.status).toBe(401);
-      expect(from).not.toHaveBeenCalled();
-    });
-
-    it('GET /ess-products (public) excludes refurbished and spare-part categories', async () => {
-      const not = vi.fn().mockReturnThis();
-      const chain: any = {
-        select: vi.fn().mockReturnThis(),
-        not,
-        order: vi.fn().mockResolvedValue({ data: [], error: null }),
-      };
-      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue({ from: vi.fn(() => chain) } as any);
-
-      const res = await request(app).get('/api/v1/ess-products');
-
-      expect(res.status).toBe(200);
-      expect(not).toHaveBeenCalledWith('category', 'in', '(refurbished,used_ac,used,spare_parts,spare_part)');
     });
 
     it.each([

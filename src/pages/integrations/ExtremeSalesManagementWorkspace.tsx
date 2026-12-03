@@ -1,7 +1,7 @@
 // src/pages/integrations/ExtremeSalesManagementWorkspace.tsx
 // ═══════════════════════════════════════════════════════════════════════════
 // EXTREME SALES & SERVICES (ESS) CENTRALIZED MANAGEMENT HUB
-// Manage approved ESS bookings, storefront products & live AMC prices inside PYS
+// Approved ESS bookings, storefront products (view only) & live AMC prices inside PYS
 // ═══════════════════════════════════════════════════════════════════════════
 
 import React, { useEffect, useState, useCallback } from 'react';
@@ -11,7 +11,6 @@ import {
   Wrench,
   RefreshCw,
   ExternalLink,
-  Plus,
   CheckCircle2,
   ShieldCheck,
 } from 'lucide-react';
@@ -19,8 +18,6 @@ import { Card, CardHeader, CardTitle, CardBody } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Input } from '@/components/ui/Input';
-import { Modal } from '@/components/ui/Modal';
-import { useToast } from '@/components/ui/useToast';
 import { apiClient } from '@/services/api/client';
 import { ServiceRequest, ServiceStatus } from '@/domain/types';
 import { CatalogAmcPlansPanel } from './CatalogAmcPlansPanel';
@@ -60,7 +57,6 @@ function statusBadgeVariant(status: ServiceStatus): 'success' | 'warning' | 'neu
 }
 
 export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: string, params?: Record<string, string>) => void }> = ({ onNavigate }) => {
-  const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<'bookings' | 'products' | 'amc'>('bookings');
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -68,18 +64,6 @@ export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: str
   const [bookings, setBookings] = useState<ServiceRequest[]>([]);
   const [products, setProducts] = useState<EssProduct[]>([]);
   const [searchTerm, setSearchTerm] = useState<string>('');
-
-  // Product Add/Edit Modal
-  const [isProductModalOpen, setIsProductModalOpen] = useState<boolean>(false);
-  const [editingProduct, setEditingProduct] = useState<EssProduct | null>(null);
-  const [formName, setFormName] = useState<string>('');
-  const [formCategory, setFormCategory] = useState<string>('new_ac');
-  const [formPrice, setFormPrice] = useState<string>('0');
-  const [formStock, setFormStock] = useState<string>('10');
-  const [formBrand, setFormBrand] = useState<string>('');
-  const [formModel, setFormModel] = useState<string>('');
-  const [formImageUrl, setFormImageUrl] = useState<string>('');
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -109,68 +93,6 @@ export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: str
   useEffect(() => {
     void loadData();
   }, [loadData]);
-
-  const handleOpenAddProduct = () => {
-    setEditingProduct(null);
-    setFormName('');
-    setFormCategory('new_ac');
-    setFormPrice('0');
-    setFormStock('10');
-    setFormBrand('');
-    setFormModel('');
-    setFormImageUrl('https://images.unsplash.com/photo-1585338107529-13afc5f02586?auto=format&fit=crop&w=600&q=80');
-    setIsProductModalOpen(true);
-  };
-
-  const handleOpenEditProduct = (prod: EssProduct) => {
-    setEditingProduct(prod);
-    setFormName(prod.name);
-    setFormCategory(prod.category);
-    setFormPrice(String(prod.price));
-    setFormStock(String(prod.stock));
-    setFormBrand(prod.brand || '');
-    setFormModel(prod.model_number || '');
-    setFormImageUrl(prod.image_url || '');
-    setIsProductModalOpen(true);
-  };
-
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formName.trim()) {
-      showToast({ type: 'error', title: 'Name Required', message: 'Please enter a product name.' });
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      const payload = {
-        id: editingProduct?.id || `prod-${Date.now()}`,
-        name: formName.trim(),
-        category: formCategory,
-        price: parseFloat(formPrice) || 0,
-        price_display: `₹${(parseFloat(formPrice) || 0).toLocaleString('en-IN')}`,
-        stock: parseInt(formStock, 10) || 0,
-        in_stock: (parseInt(formStock, 10) || 0) > 0,
-        brand: formBrand.trim() || undefined,
-        model_number: formModel.trim() || undefined,
-        image_url: formImageUrl.trim() || undefined,
-      };
-
-      await apiClient.post('/ess-products', payload);
-      showToast({
-        type: 'success',
-        title: editingProduct ? 'Product Updated' : 'Product Created',
-        message: `${payload.name} has been published to Extreme Sales & Services storefront.`,
-      });
-      setIsProductModalOpen(false);
-      void loadData();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      showToast({ type: 'error', title: 'Save Failed', message: msg || 'Unable to save product.' });
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   const filteredBookings = bookings.filter(
     (b) =>
@@ -359,12 +281,21 @@ export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: str
             <div>
               <CardTitle>Storefront AC Product Catalog</CardTitle>
               <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: 'var(--text-xs)' }}>
-                Products displayed on <code>extreme-sales-services.vercel.app/products.html</code>. Managed directly in Supabase.
+                View only. Add and edit products in the ESS website admin.
               </p>
             </div>
-            <Button variant="primary" size="sm" leftIcon={<Plus size={14} />} onClick={handleOpenAddProduct}>
-              Add Product
-            </Button>
+            <a
+              data-testid="ess-products-admin-link"
+              href={`${config.essAdminUrl}/products`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-secondary btn-sm"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, textDecoration: 'none' }}
+            >
+              <ExternalLink size={14} aria-hidden="true" />
+              <span>Manage products in ESS admin</span>
+              <span style={VISUALLY_HIDDEN}>(opens in a new tab)</span>
+            </a>
           </CardHeader>
           <CardBody>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 'var(--space-4)' }}>
@@ -397,13 +328,8 @@ export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: str
                       {prod.brand || 'Brand'} · {prod.category}
                     </div>
                     <div style={{ fontWeight: 700, fontSize: 'var(--text-sm)', lineHeight: 1.3 }}>{prod.name}</div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 8 }}>
-                      <div style={{ fontSize: 'var(--text-base)', fontWeight: 800, color: 'var(--color-brand)' }}>
-                        {prod.price_display || `₹${prod.price.toLocaleString('en-IN')}`}
-                      </div>
-                      <Button variant="secondary" size="sm" onClick={() => handleOpenEditProduct(prod)}>
-                        Edit
-                      </Button>
+                    <div style={{ marginTop: 'auto', paddingTop: 8, fontSize: 'var(--text-base)', fontWeight: 800, color: 'var(--color-brand)' }}>
+                      {prod.price_display || `₹${prod.price.toLocaleString('en-IN')}`}
                     </div>
                   </div>
                 </div>
@@ -417,56 +343,6 @@ export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: str
       {activeTab === 'amc' && (
         <CatalogAmcPlansPanel onOpenInbox={onNavigate ? () => onNavigate('approval-inbox') : undefined} />
       )}
-
-      {/* PRODUCT ADD/EDIT MODAL */}
-      <Modal
-        isOpen={isProductModalOpen}
-        onClose={() => setIsProductModalOpen(false)}
-        title={editingProduct ? 'Edit Storefront Product' : 'Add Storefront Product'}
-      >
-        <form onSubmit={handleSaveProduct} style={{ padding: 'var(--space-4)', minWidth: 380, display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-          <h2 style={{ margin: 0, fontSize: 'var(--text-lg)', fontWeight: 700 }}>
-            {editingProduct ? 'Edit Storefront Product' : 'Add Storefront Product'}
-          </h2>
-
-          <div>
-            <label style={{ display: 'block', fontSize: 'var(--text-xs)', fontWeight: 600, marginBottom: 4 }}>Product Name</label>
-            <Input value={formName} onChange={(e) => setFormName(e.target.value)} required placeholder="e.g. Daikin 1.5 TR Split AC" />
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div>
-              <label style={{ display: 'block', fontSize: 'var(--text-xs)', fontWeight: 600, marginBottom: 4 }}>Price (₹)</label>
-              <Input type="number" value={formPrice} onChange={(e) => setFormPrice(e.target.value)} required />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: 'var(--text-xs)', fontWeight: 600, marginBottom: 4 }}>Stock Units</label>
-              <Input type="number" value={formStock} onChange={(e) => setFormStock(e.target.value)} required />
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-            <div>
-              <label style={{ display: 'block', fontSize: 'var(--text-xs)', fontWeight: 600, marginBottom: 4 }}>Brand</label>
-              <Input value={formBrand} onChange={(e) => setFormBrand(e.target.value)} placeholder="e.g. Daikin" />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: 'var(--text-xs)', fontWeight: 600, marginBottom: 4 }}>Model #</label>
-              <Input value={formModel} onChange={(e) => setFormModel(e.target.value)} placeholder="e.g. FTKM50" />
-            </div>
-          </div>
-
-          <div>
-            <label style={{ display: 'block', fontSize: 'var(--text-xs)', fontWeight: 600, marginBottom: 4 }}>Image URL</label>
-            <Input value={formImageUrl} onChange={(e) => setFormImageUrl(e.target.value)} placeholder="https://..." />
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
-            <Button variant="secondary" onClick={() => setIsProductModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" type="submit" isLoading={isSubmitting}>Save to Storefront</Button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 };
