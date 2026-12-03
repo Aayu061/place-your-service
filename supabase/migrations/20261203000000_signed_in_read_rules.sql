@@ -61,6 +61,69 @@ BEGIN
   END IF;
 END $$;
 
+-- The saved copy (just made, or kept from an earlier run) must be this database's access BEFORE the migration, or the
+-- rollback could not restore it. It is checked, never overwritten. Stop unless, for each of the four tables:
+--   a. the copy has exactly these four rows and an access list for each;
+--   b. anon and authenticated each have at least one saved entry (a copy taken after the migration has none);
+--   c. every saved anon/authenticated entry was granted by the role running this (the rollback can only re-grant those);
+--   d. every other entry (owner, service_role, PUBLIC, any other role) is identical to the table's access now: the
+--      migration never touches those, so any difference means the copy belongs to another state or database;
+--   e. anon/authenticated hold nothing now that the copy does not have (after the migration they hold nothing; on the
+--      first run, now == copy).
+DO $$
+DECLARE
+  t text;
+  saved_acl aclitem[];
+  now_acl aclitem[];
+  n bigint;
+BEGIN
+  IF (SELECT count(*) FROM public._rollback_acl_20261203) <> 4 THEN
+    RAISE EXCEPTION 'Saved access copy must hold exactly the four tables; nothing changed';
+  END IF;
+  FOREACH t IN ARRAY ARRAY['contact_enquiries', 'database_backups_log', 'system_error_logs', 'ess_products'] LOOP
+    SELECT s.acl::aclitem[] INTO saved_acl FROM public._rollback_acl_20261203 s WHERE s.table_name = t;
+    IF saved_acl IS NULL THEN
+      RAISE EXCEPTION 'Saved access copy for % is empty; cannot establish the pre-migration access; nothing changed', t;
+    END IF;
+    SELECT c.relacl INTO now_acl FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+      WHERE s.nspname = 'public' AND c.relname = t;
+
+    IF NOT EXISTS (SELECT 1 FROM aclexplode(saved_acl) a WHERE a.grantee <> 0 AND pg_get_userbyid(a.grantee) = 'anon')
+       OR NOT EXISTS (SELECT 1 FROM aclexplode(saved_acl) a WHERE a.grantee <> 0 AND pg_get_userbyid(a.grantee) = 'authenticated') THEN
+      RAISE EXCEPTION 'Saved access copy for % has no anon or no authenticated entry: it is not the pre-migration access; nothing changed', t;
+    END IF;
+
+    SELECT count(*) INTO n FROM aclexplode(saved_acl) a
+      WHERE a.grantee <> 0 AND pg_get_userbyid(a.grantee) IN ('anon', 'authenticated') AND pg_get_userbyid(a.grantor) <> current_user;
+    IF n > 0 THEN
+      RAISE EXCEPTION 'Saved access copy for % has % anon/authenticated entries granted by another role; the rollback could not restore them; nothing changed', t, n;
+    END IF;
+
+    WITH saved_other AS (
+      SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable FROM aclexplode(saved_acl) a
+      WHERE a.grantee = 0 OR pg_get_userbyid(a.grantee) NOT IN ('anon', 'authenticated')
+    ), now_other AS (
+      SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable FROM aclexplode(coalesce(now_acl, '{}')) a
+      WHERE a.grantee = 0 OR pg_get_userbyid(a.grantee) NOT IN ('anon', 'authenticated')
+    )
+    SELECT (SELECT count(*) FROM (SELECT * FROM saved_other EXCEPT SELECT * FROM now_other) x)
+         + (SELECT count(*) FROM (SELECT * FROM now_other EXCEPT SELECT * FROM saved_other) y) INTO n;
+    IF n > 0 THEN
+      RAISE EXCEPTION 'Saved access copy for % differs from the current access of the other roles in % entries: it does not match this database; nothing changed', t, n;
+    END IF;
+
+    SELECT count(*) INTO n FROM (
+      SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable FROM aclexplode(coalesce(now_acl, '{}')) a
+      WHERE a.grantee <> 0 AND pg_get_userbyid(a.grantee) IN ('anon', 'authenticated')
+      EXCEPT
+      SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable FROM aclexplode(saved_acl) a
+    ) z;
+    IF n > 0 THEN
+      RAISE EXCEPTION 'anon/authenticated hold % privilege(s) on % that the saved copy does not have: it is not the pre-migration access; nothing changed', n, t;
+    END IF;
+  END LOOP;
+END $$;
+
 REVOKE ALL ON TABLE public.contact_enquiries, public.database_backups_log, public.system_error_logs, public.ess_products
   FROM anon, authenticated;
 

@@ -1,5 +1,7 @@
 // Applies supabase/migrations/*.sql in filename order to the STAGING database only (STAGING_DATABASE_URL in server/.env).
-// Refuses to run against the live project. Usage: npm --prefix server run db:staging [-- --dry-run | --from <file.sql>]
+// Refuses to run against the live project. Usage: npm --prefix server run db:staging [-- --dry-run] [--from <file.sql>]
+// --from must be the exact file name of one migration (no path, no partial name); otherwise nothing is run.
+// Each file and its history row are applied in one transaction.
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
@@ -14,14 +16,21 @@ if (!url.includes(STAGING_REF) || url.includes(LIVE_REF)) {
 }
 
 const DIR = require('path').join(__dirname, '..', '..', 'supabase', 'migrations');
-const args = process.argv.slice(2);
-const fromIdx = args.indexOf('--from');
-const from = fromIdx >= 0 ? args[fromIdx + 1] : null;
-const dryRun = args.includes('--dry-run');
+const { parseArgs, selectFiles } = require('./staging-migrations-lib.cjs');
+
+// Decide the files before connecting: a missing, partial or repeated --from stops here, before any database statement.
+let dryRun;
+let files;
+try {
+  const parsed = parseArgs(process.argv.slice(2));
+  dryRun = parsed.dryRun;
+  files = selectFiles(fs.readdirSync(DIR), parsed.from);
+} catch (e) {
+  console.error(`Refusing to run: ${e.message}`);
+  process.exit(1);
+}
 
 (async () => {
-  let files = fs.readdirSync(DIR).filter((f) => f.endsWith('.sql')).sort();
-  if (from) files = files.slice(files.indexOf(from));
   const client = new Client({ connectionString: url, ssl: { rejectUnauthorized: false } });
   await client.connect();
   const who = await client.query('select current_database() db, current_user usr, version() v');
