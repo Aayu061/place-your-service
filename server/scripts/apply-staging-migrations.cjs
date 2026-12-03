@@ -1,6 +1,8 @@
 // Applies supabase/migrations/*.sql in filename order to the STAGING database only (STAGING_DATABASE_URL in server/.env).
-// Refuses to run against the live project. Usage: npm --prefix server run db:staging [-- --dry-run] [--from <file.sql>]
+// Refuses to run against the live project.
+// Usage: npm --prefix server run db:staging [-- --dry-run] [--from <file.sql>] [--expect-count <n>]
 // --from must be the exact file name of one migration (no path, no partial name); otherwise nothing is run.
+// --expect-count n: nothing is run unless exactly n files are selected (use 1 to apply only the --from file).
 // Each file and its history row are applied in one transaction.
 const fs = require('fs');
 const path = require('path');
@@ -18,13 +20,14 @@ if (!url.includes(STAGING_REF) || url.includes(LIVE_REF)) {
 const DIR = require('path').join(__dirname, '..', '..', 'supabase', 'migrations');
 const { parseArgs, selectFiles } = require('./staging-migrations-lib.cjs');
 
-// Decide the files before connecting: a missing, partial or repeated --from stops here, before any database statement.
+// Decide the files before connecting: a missing, partial or repeated --from, or a selection of the wrong size, stops
+// here, before any database statement.
 let dryRun;
 let files;
 try {
   const parsed = parseArgs(process.argv.slice(2));
   dryRun = parsed.dryRun;
-  files = selectFiles(fs.readdirSync(DIR), parsed.from);
+  files = selectFiles(fs.readdirSync(DIR), parsed.from, parsed.expectCount);
 } catch (e) {
   console.error(`Refusing to run: ${e.message}`);
   process.exit(1);

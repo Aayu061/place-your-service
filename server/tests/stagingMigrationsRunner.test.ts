@@ -35,8 +35,27 @@ describe('staging migrations runner: --from selection', () => {
     expect(() => parseArgs(['--from', 'a.sql', '--from', 'b.sql'])).toThrow(/more than once/);
     expect(() => parseArgs(['--from'])).toThrow(/needs a migration file name/);
     expect(() => parseArgs(['--from', '--dry-run'])).toThrow(/needs a migration file name/);
-    expect(parseArgs(['--dry-run', '--from', 'a.sql'])).toEqual({ from: 'a.sql', dryRun: true });
-    expect(parseArgs([])).toEqual({ from: null, dryRun: false });
+    expect(parseArgs(['--dry-run', '--from', 'a.sql'])).toEqual({ from: 'a.sql', expectCount: null, dryRun: true });
+    expect(parseArgs([])).toEqual({ from: null, expectCount: null, dryRun: false });
+  });
+
+  it('--expect-count: parsed as a whole number of at least 1, at most once', () => {
+    expect(parseArgs(['--from', 'a.sql', '--expect-count', '1'])).toEqual({ from: 'a.sql', expectCount: 1, dryRun: false });
+    for (const bad of ['0', '-1', '1.5', 'one', '01']) {
+      expect(() => parseArgs(['--expect-count', bad])).toThrow(/whole number of at least 1/);
+    }
+    expect(() => parseArgs(['--expect-count'])).toThrow(/needs a whole number/);
+    expect(() => parseArgs(['--expect-count', '1', '--expect-count', '1'])).toThrow(/more than once/);
+  });
+
+  it('--expect-count 1 with --from: passes only when the file is the last one (later migrations are never included)', () => {
+    expect(selectFiles(FILES, '20261203000000_signed_in_read_rules.sql', 1)).toEqual(['20261203000000_signed_in_read_rules.sql']);
+    expect(() => selectFiles(FILES, '20261129010000_keep_api_awake_singapore.sql', 1))
+      .toThrow(/--expect-count 1: the selection has 2 file\(s\): 20261129010000_keep_api_awake_singapore\.sql, 20261203000000_signed_in_read_rules\.sql/);
+    // A later migration added to the folder after the procedure was written: refused, not applied.
+    const later = [...FILES, '20261210000000_some_later_change.sql'];
+    expect(() => selectFiles(later, '20261203000000_signed_in_read_rules.sql', 1)).toThrow(/has 2 file\(s\)/);
+    expect(() => selectFiles(FILES, null, 1)).toThrow(/has 3 file\(s\)/);
   });
 
   it('the real migrations folder: the read-rules file is selected by its exact name', () => {
@@ -49,6 +68,14 @@ describe('staging migrations runner: --from selection', () => {
     const r = spawnSync(process.execPath, [RUNNER, '--dry-run', '--from', '20261203000000_typo.sql'], { env, encoding: 'utf8' });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/Refusing to run: --from 20261203000000_typo\.sql: no migration file has exactly this name/);
+    expect(r.stdout).not.toMatch(/connected:/);
+  });
+
+  it('the runner exits 1 before connecting when --expect-count does not match the selection', () => {
+    const env = { ...process.env, STAGING_DATABASE_URL: 'postgresql://u:p@127.0.0.1:1/eqhnaarawjbnjikajfpz', DOTENV_CONFIG_QUIET: 'true' };
+    const r = spawnSync(process.execPath, [RUNNER, '--dry-run', '--from', '20261129000000_bill_gst.sql', '--expect-count', '1'], { env, encoding: 'utf8' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/Refusing to run: --expect-count 1: the selection has \d+ file\(s\)/);
     expect(r.stdout).not.toMatch(/connected:/);
   });
 });
