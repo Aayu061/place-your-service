@@ -3,23 +3,35 @@
 -- Sections are appended task by task; the expected row count below grows with them.
 --   Section 1 (R1DB-01 .. R1DB-06): seller verification columns, enquiry hand-over columns, the website's per-form id,
 --   and the trigger trg_sellers_guard (no delete, no seller_code change, ESS stays ACTIVE, other updates still work).
+--   Section 2 (R1DB-10 .. R1DB-16): table ess_product_revisions: one open revision per product, finished rows (APPROVED, REJECTED,
+--   WITHDRAWN) can never be changed or deleted by any role, updated_at is kept, no API-role access, RLS on with no policy, no FK to ess_products.
 -- Every row the test creates is undone by the final ROLLBACK.
 --
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/marketplace_r1.staging.sql
 -- Output: rows (test, result PASS / FAIL). The runner fails on any FAIL or SKIP, or if the row count differs from the line below.
--- expect-rows: 6
+-- expect-rows: 13
 
 BEGIN;
 CREATE TEMP TABLE r (test text, result text);
 GRANT ALL ON r TO anon, authenticated, service_role;
 
 -- True if running p_sql raises an error with SQLSTATE p_state (and, if given, a message matching p_like).
+-- Isolated: whatever p_sql did (including a change that wrongly succeeded) is always rolled back, so a failing probe cannot
+-- change what later rows see. p_sql may start with SET LOCAL ROLE ...; (undone with the rest).
 CREATE FUNCTION pg_temp.raises(p_sql text, p_state text, p_like text DEFAULT '%') RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE v_ok boolean;
 BEGIN
-  EXECUTE p_sql;
-  RETURN false;
-EXCEPTION WHEN OTHERS THEN
-  RETURN SQLSTATE = p_state AND SQLERRM LIKE p_like;
+  BEGIN
+    BEGIN
+      EXECUTE p_sql;
+      v_ok := false;
+    EXCEPTION WHEN OTHERS THEN
+      v_ok := (SQLSTATE = p_state AND SQLERRM LIKE p_like);
+    END;
+    RAISE EXCEPTION 'probe done' USING ERRCODE = 'R1P01';
+  EXCEPTION WHEN SQLSTATE 'R1P01' THEN
+    RETURN v_ok;
+  END;
 END;
 $$;
 -- True if running p_sql raises no error.
@@ -39,6 +51,8 @@ DECLARE v text;
 BEGIN
   EXECUTE p_sql INTO v;
   RETURN v;
+EXCEPTION WHEN OTHERS THEN
+  RETURN NULL;  -- e.g. the table does not exist yet: the comparison then fails instead of the whole test stopping
 END;
 $$;
 
@@ -144,6 +158,155 @@ SELECT 'R1DB-06 anon and authenticated hold no privilege on sellers and web_inta
                   OR has_any_column_privilege(who, 'public.' || t, 'SELECT, INSERT, UPDATE, REFERENCES'))
              AND (SELECT bool_and(has_table_privilege('service_role', 'public.' || t, 'SELECT, INSERT, UPDATE, DELETE'))
                     FROM unnest(ARRAY['sellers', 'web_intake_items']) t)
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- ===== Section 2: ess_product_revisions (R1DB-10 .. R1DB-16)
+-- The actor for created_by / reviewed_by: an existing profile (profiles.id references auth.users, so one cannot be invented here).
+CREATE FUNCTION pg_temp.actor() RETURNS text LANGUAGE sql AS $$ SELECT id::text FROM public.profiles ORDER BY id LIMIT 1 $$;
+-- Text of an INSERT into ess_product_revisions (built here, run by pg_temp.works / pg_temp.raises).
+CREATE FUNCTION pg_temp.ins(p_product text, p_status text DEFAULT 'DRAFT', p_kind text DEFAULT 'NEW', p_author text DEFAULT 'STAFF',
+                            p_seller text DEFAULT '00000000-0000-0000-0000-0000000000a1', p_created_by text DEFAULT NULL,
+                            p_reason text DEFAULT NULL) RETURNS text LANGUAGE sql AS $$
+  SELECT format($f$INSERT INTO public.ess_product_revisions (product_id, seller_id, kind, payload, status, author_kind, created_by, review_reason)
+                   VALUES (%L, %L, %L, '{"name": "r1 test"}', %L, %L, %L, %L)$f$,
+                p_product, p_seller, p_kind, p_status, p_author, coalesce(p_created_by, pg_temp.actor()), p_reason)
+$$;
+
+-- R1DB-10: one open (DRAFT or SUBMITTED) revision per product; finished ones do not count
+INSERT INTO r
+SELECT 'R1DB-10 a second open revision for one product is refused; finished revisions do not block a new one',
+       CASE WHEN pg_temp.works(pg_temp.ins('r1-p10', 'DRAFT'))
+             AND pg_temp.raises(pg_temp.ins('r1-p10', 'DRAFT'), '23505', '%uq_revisions_one_open%')
+             AND pg_temp.raises(pg_temp.ins('r1-p10', 'SUBMITTED'), '23505', '%uq_revisions_one_open%')
+             AND pg_temp.works(pg_temp.ins('r1-p10b', 'SUBMITTED'))
+             AND pg_temp.raises(pg_temp.ins('r1-p10b', 'DRAFT'), '23505', '%uq_revisions_one_open%')
+             AND pg_temp.works(pg_temp.ins('r1-p10c', 'APPROVED'))
+             AND pg_temp.works(pg_temp.ins('r1-p10c', 'REJECTED'))
+             AND pg_temp.works(pg_temp.ins('r1-p10c', 'WITHDRAWN'))
+             AND pg_temp.works(pg_temp.ins('r1-p10c', 'DRAFT'))
+             AND pg_temp.raises(pg_temp.ins('r1-p10c', 'SUBMITTED'), '23505', '%uq_revisions_one_open%')
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET status = 'WITHDRAWN' WHERE product_id = 'r1-p10' AND status = 'DRAFT'$q$)
+             AND pg_temp.works(pg_temp.ins('r1-p10', 'DRAFT'))
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_product_revisions WHERE product_id = 'r1-p10'$q$) = '2'
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_product_revisions WHERE product_id = 'r1-p10c'$q$) = '4'
+             AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'uq_revisions_one_open'
+                           AND indexdef LIKE '%UNIQUE%(product_id)%' AND indexdef LIKE '%DRAFT%' AND indexdef LIKE '%SUBMITTED%')
+             AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ess_product_revisions'
+                           AND indexdef LIKE '%(seller_id, status)%')
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-11: a finished row (APPROVED, REJECTED, WITHDRAWN) can never be updated, by any role, and cannot be reopened
+INSERT INTO r
+SELECT 'R1DB-11 an APPROVED, REJECTED or WITHDRAWN revision cannot be updated or reopened, by the owner or by service_role',
+       CASE WHEN pg_temp.works(pg_temp.ins('r1-p11a', 'APPROVED'))
+             AND pg_temp.works(pg_temp.ins('r1-p11r', 'REJECTED'))
+             AND pg_temp.works(pg_temp.ins('r1-p11w', 'WITHDRAWN'))
+             -- this test runs as the table owner
+             AND (SELECT pg_get_userbyid(relowner) = current_user FROM pg_class WHERE oid = to_regclass('public.ess_product_revisions'))
+             AND pg_temp.raises($q$UPDATE public.ess_product_revisions SET review_reason = 'edit' WHERE product_id = 'r1-p11a'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$SET LOCAL ROLE service_role; UPDATE public.ess_product_revisions SET review_reason = 'edit' WHERE product_id = 'r1-p11a'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$UPDATE public.ess_product_revisions SET payload = '{}' WHERE product_id = 'r1-p11a'$q$, '23514', '%ess_product_revisions%')
+             -- reopening: finished -> DRAFT / SUBMITTED / another finished status
+             AND pg_temp.raises($q$UPDATE public.ess_product_revisions SET status = 'DRAFT' WHERE product_id = 'r1-p11a'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$SET LOCAL ROLE service_role; UPDATE public.ess_product_revisions SET status = 'DRAFT' WHERE product_id = 'r1-p11r'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$UPDATE public.ess_product_revisions SET status = 'SUBMITTED' WHERE product_id = 'r1-p11w'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$UPDATE public.ess_product_revisions SET status = 'APPROVED' WHERE product_id = 'r1-p11r'$q$, '23514', '%ess_product_revisions%')
+             -- an update that changes nothing is refused too
+             AND pg_temp.raises($q$UPDATE public.ess_product_revisions SET status = status WHERE product_id = 'r1-p11w'$q$, '23514', '%ess_product_revisions%')
+             -- every row still as it was
+             AND pg_temp.val($q$SELECT status || '/' || coalesce(review_reason, '-') FROM public.ess_product_revisions WHERE product_id = 'r1-p11a'$q$) = 'APPROVED/-'
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p11r'$q$) = 'REJECTED'
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p11w'$q$) = 'WITHDRAWN'
+             AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.ess_product_revisions') AND tgname = 'trg_revisions_finished_immutable' AND NOT tgisinternal)
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-12: a finished row cannot be deleted by any role; the table cannot be emptied; unfinished rows can be deleted
+INSERT INTO r
+SELECT 'R1DB-12 an APPROVED, REJECTED or WITHDRAWN revision cannot be deleted or truncated, by the owner or by service_role',
+       CASE WHEN pg_temp.works(pg_temp.ins('r1-p12r', 'REJECTED'))
+             AND pg_temp.works(pg_temp.ins('r1-p12a', 'APPROVED'))
+             AND pg_temp.works(pg_temp.ins('r1-p12w', 'WITHDRAWN'))
+             AND pg_temp.works(pg_temp.ins('r1-p12d', 'DRAFT'))
+             AND pg_temp.raises($q$DELETE FROM public.ess_product_revisions WHERE product_id = 'r1-p12r'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$SET LOCAL ROLE service_role; DELETE FROM public.ess_product_revisions WHERE product_id = 'r1-p12r'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$DELETE FROM public.ess_product_revisions WHERE product_id = 'r1-p12a'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$SET LOCAL ROLE service_role; DELETE FROM public.ess_product_revisions WHERE product_id = 'r1-p12w'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$DELETE FROM public.ess_product_revisions WHERE product_id LIKE 'r1-p12%'$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.raises($q$TRUNCATE public.ess_product_revisions$q$, '23514', '%ess_product_revisions%')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_product_revisions WHERE product_id LIKE 'r1-p12%'$q$) = '4'
+             AND pg_temp.works($q$DELETE FROM public.ess_product_revisions WHERE product_id = 'r1-p12d'$q$)
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_product_revisions WHERE product_id LIKE 'r1-p12%'$q$) = '3'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-13: the normal life of a revision works; column rules hold; updated_at moves on update
+INSERT INTO r
+SELECT 'R1DB-13 DRAFT -> SUBMITTED -> APPROVED and DRAFT -> WITHDRAWN work; updated_at is kept; column rules hold',
+       CASE WHEN pg_temp.works(format($f$INSERT INTO public.ess_product_revisions (product_id, seller_id, kind, payload, created_by, created_at, updated_at)
+                  VALUES ('r1-p13', '00000000-0000-0000-0000-0000000000a1', 'CHANGE', '{"price": 1}', %L, '2020-01-01', '2020-01-01')$f$, pg_temp.actor()))
+             AND pg_temp.val($q$SELECT status || '/' || author_kind FROM public.ess_product_revisions WHERE product_id = 'r1-p13'$q$) = 'DRAFT/STAFF'
+             AND pg_temp.val($q$SELECT updated_at < '2021-01-01' FROM public.ess_product_revisions WHERE product_id = 'r1-p13'$q$) = 'true'
+             AND pg_temp.works(format($f$UPDATE public.ess_product_revisions SET status = 'SUBMITTED', submitted_at = now(), submitted_by = %L WHERE product_id = 'r1-p13'$f$, pg_temp.actor()))
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p13'$q$) = 'SUBMITTED'
+             AND pg_temp.val($q$SELECT updated_at > '2021-01-01' FROM public.ess_product_revisions WHERE product_id = 'r1-p13'$q$) = 'true'
+             AND pg_temp.works(format($f$UPDATE public.ess_product_revisions SET status = 'APPROVED', before = '{"price": 0}', reviewed_at = now(), reviewed_by = %L, review_reason = 'ok' WHERE product_id = 'r1-p13'$f$, pg_temp.actor()))
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p13'$q$) = 'APPROVED'
+             AND pg_temp.works(pg_temp.ins('r1-p13w', 'DRAFT'))
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET status = 'WITHDRAWN' WHERE product_id = 'r1-p13w'$q$)
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p13w'$q$) = 'WITHDRAWN'
+             -- column rules
+             AND pg_temp.raises(pg_temp.ins('r1-p13x', 'BAD'), '23514')
+             AND pg_temp.raises(pg_temp.ins('r1-p13x', 'DRAFT', 'BAD'), '23514')
+             AND pg_temp.raises(pg_temp.ins('r1-p13x', 'DRAFT', 'NEW', 'BAD'), '23514')
+             AND pg_temp.works(pg_temp.ins('r1-p13s', 'DRAFT', 'NEW', 'SELLER'))
+             AND pg_temp.raises(pg_temp.ins('r1-p13x', 'DRAFT', 'NEW', 'STAFF', p_reason := repeat('x', 501)), '23514')
+             AND pg_temp.works(pg_temp.ins('r1-p13y', 'REJECTED', 'NEW', 'STAFF', p_reason := repeat('x', 500)))
+             AND pg_temp.raises(pg_temp.ins('r1-p13x', 'DRAFT', 'NEW', 'STAFF', p_seller := '00000000-0000-0000-0000-00000000ffff'), '23503')
+             AND pg_temp.raises(pg_temp.ins('r1-p13x', 'DRAFT', 'NEW', 'STAFF', p_created_by := '00000000-0000-0000-0000-00000000ffff'), '23503')
+             AND pg_temp.raises($q$INSERT INTO public.ess_product_revisions (product_id, seller_id, kind, payload, created_by)
+                                    VALUES ('r1-p13x', '00000000-0000-0000-0000-0000000000a1', 'NEW', NULL, (SELECT id FROM public.profiles LIMIT 1))$q$, '23502')
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-14: anon, authenticated and PUBLIC have no access to the table or the trigger functions; service_role has
+INSERT INTO r
+SELECT 'R1DB-14 anon, authenticated and PUBLIC hold no privilege on ess_product_revisions or its trigger functions; service_role keeps access',
+       CASE WHEN to_regclass('public.ess_product_revisions') IS NOT NULL
+             AND NOT EXISTS (
+              SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) who
+               WHERE has_table_privilege(who, 'public.ess_product_revisions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+                  OR has_any_column_privilege(who, 'public.ess_product_revisions', 'SELECT, INSERT, UPDATE, REFERENCES'))
+             AND NOT EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
+                              WHERE c.oid = to_regclass('public.ess_product_revisions') AND a.grantee = 0)
+             AND has_table_privilege('service_role', 'public.ess_product_revisions', 'SELECT, INSERT, UPDATE, DELETE')
+             AND (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname LIKE 'ess_product_revisions\_%') = 2
+             AND NOT EXISTS (
+                   SELECT 1 FROM pg_proc p, unnest(ARRAY['anon', 'authenticated']) who
+                    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'ess_product_revisions\_%'
+                      AND has_function_privilege(who, p.oid, 'EXECUTE'))
+             AND NOT EXISTS (
+                   SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'ess_product_revisions\_%' AND a.grantee = 0)
+             AND (SELECT bool_and(has_function_privilege('service_role', p.oid, 'EXECUTE')) FROM pg_proc p
+                   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'ess_product_revisions\_%')
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-15: row-level security is on and there is no policy
+INSERT INTO r
+SELECT 'R1DB-15 row-level security is on for ess_product_revisions and it has no policy',
+       CASE WHEN (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.ess_product_revisions'))
+             AND (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'ess_product_revisions') = 0
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-16: removing a product leaves its revisions (no foreign key to ess_products)
+INSERT INTO r
+SELECT 'R1DB-16 deleting an ess_products row leaves its revisions (no foreign key on product_id)',
+       CASE WHEN pg_temp.works($q$INSERT INTO public.ess_products (id, name) VALUES ('r1-p16', 'r1 test product')$q$)
+             AND pg_temp.works(pg_temp.ins('r1-p16', 'REJECTED'))
+             AND pg_temp.works(pg_temp.ins('r1-p16', 'DRAFT'))
+             AND pg_temp.works($q$DELETE FROM public.ess_products WHERE id = 'r1-p16'$q$)
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p16'$q$) = '0'
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_product_revisions WHERE product_id = 'r1-p16'$q$) = '2'
+             AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.ess_product_revisions') AND contype = 'f'
+                               AND confrelid = 'public.ess_products'::regclass)
        THEN 'PASS' ELSE 'FAIL' END;
 
 SELECT test, result FROM r ORDER BY test;
