@@ -38,7 +38,7 @@ ALTER TABLE public.web_intakes ADD CONSTRAINT web_intakes_client_request_pair_ch
 CREATE UNIQUE INDEX IF NOT EXISTS uq_web_intakes_client_request
   ON public.web_intakes (client_request_id) WHERE client_request_id IS NOT NULL;
 
--- 1d. Seller guard: no seller is ever deleted, seller_code never changes, the first-party seller (ESS) stays ACTIVE.
+-- 1d. Seller guard: no seller is ever deleted, seller_code and is_first_party never change, the first-party seller (ESS) stays ACTIVE.
 -- Every other update is allowed.
 CREATE OR REPLACE FUNCTION public.sellers_guard()
 RETURNS trigger
@@ -51,6 +51,9 @@ BEGIN
   END IF;
   IF NEW.seller_code IS DISTINCT FROM OLD.seller_code THEN
     RAISE EXCEPTION 'sellers_guard: seller_code cannot be changed' USING ERRCODE = '23514';
+  END IF;
+  IF NEW.is_first_party IS DISTINCT FROM OLD.is_first_party THEN
+    RAISE EXCEPTION 'sellers_guard: is_first_party cannot be changed' USING ERRCODE = '23514';
   END IF;
   IF OLD.is_first_party AND NEW.status IS DISTINCT FROM 'ACTIVE' THEN
     RAISE EXCEPTION 'sellers_guard: the first-party seller must stay ACTIVE' USING ERRCODE = '23514';

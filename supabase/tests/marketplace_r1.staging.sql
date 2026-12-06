@@ -98,10 +98,14 @@ SELECT 'R1DB-03 seller_code cannot be changed; updating other columns still work
 
 -- R1DB-04: ESS cannot leave ACTIVE; ESS other edits and status ACTIVE -> ACTIVE work; a non-ESS seller can be suspended
 INSERT INTO r
-SELECT 'R1DB-04 first-party seller cannot be suspended, but legitimate updates and other sellers still work',
+SELECT 'R1DB-04 first-party seller cannot be suspended or un-flagged (and no second one made), but legitimate updates and other sellers still work',
        CASE WHEN pg_temp.raises($q$UPDATE public.sellers SET status = 'SUSPENDED' WHERE is_first_party$q$, '23514', '%sellers_guard%')
              AND pg_temp.raises($q$UPDATE public.sellers SET status = 'REJECTED' WHERE is_first_party$q$, '23514', '%sellers_guard%')
              AND pg_temp.raises($q$UPDATE public.sellers SET status = 'PENDING_REVIEW' WHERE is_first_party$q$, '23514', '%sellers_guard%')
+             AND pg_temp.raises($q$UPDATE public.sellers SET is_first_party = false WHERE seller_code = 'ESS'$q$, '23514', '%sellers_guard%is_first_party%')
+             AND pg_temp.raises($q$UPDATE public.sellers SET is_first_party = true WHERE seller_code = 'R1TEST'$q$, '23514', '%sellers_guard%is_first_party%')
+             AND pg_temp.val($q$SELECT count(*) FROM public.sellers WHERE is_first_party AND seller_code = 'ESS' AND status = 'ACTIVE'$q$) = '1'
+             AND pg_temp.val($q$SELECT count(*) FROM public.sellers WHERE is_first_party$q$) = '1'
              AND pg_temp.works($q$UPDATE public.sellers SET status = 'ACTIVE', return_policy = 'r1 test policy' WHERE is_first_party$q$)
              AND pg_temp.works($q$UPDATE public.sellers SET verified_at = now(), reverify_due_on = current_date WHERE is_first_party$q$)
              AND pg_temp.works($q$UPDATE public.sellers SET status = 'SUSPENDED', status_reason = 'r1 test' WHERE seller_code = 'R1TEST'$q$)
