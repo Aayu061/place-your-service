@@ -343,3 +343,123 @@ REVOKE EXECUTE ON FUNCTION public.approve_ess_product_revision(uuid, uuid, times
 GRANT EXECUTE ON FUNCTION public.approve_ess_product_revision(uuid, uuid, timestamptz) TO service_role;
 REVOKE EXECUTE ON FUNCTION public.reject_ess_product_revision(uuid, uuid, text, timestamptz) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.reject_ess_product_revision(uuid, uuid, text, timestamptz) TO service_role;
+
+-- ============================================================================
+-- 4. Store a website enquiry and its lines in one transaction (submit_web_intake)
+-- ============================================================================
+-- Called by the API server (service_role) only, one call per enquiry. Everything happens in the caller's transaction (for the
+-- API: one request = one transaction), so an error at any step undoes the enquiry, every line and every outbox row the triggers
+-- queued (trg_web_intakes_received). There is no compensating delete.
+--   p_intake  the web_intakes insert row as intake.service.ts builds it (keys = its column names), plus client_request_id and
+--             request_fingerprint. tracking_code, id and the timestamps come from the column defaults. If p_intake carries
+--             client_request_id / request_fingerprint they must equal p_client_request_id / p_fingerprint (the parameters are what
+--             is stored).
+--   p_items   JSON array of web_intake_items rows (keys = its column names, without intake_id, which is set here). NULL or [] = no lines.
+-- Result:
+--   {"outcome": "NEW", "intakeNumber", "trackingCode", "status"}     stored now (also every call without p_client_request_id)
+--   {"outcome": "REPLAY", "intakeNumber", "trackingCode", "status"}  this client_request_id is already stored, same fingerprint
+--   {"outcome": "MISMATCH"}                                          this client_request_id is already stored, another fingerprint
+--                                                                    (no other key: nothing about the stored enquiry is revealed)
+-- Refusals: SQLSTATE P0001 'INVALID_PAYLOAD: ...' (not an object / array, a key that is not a column listed below, an id or
+-- fingerprint in p_intake that differs from the parameters). A value the tables refuse raises the table's own error.
+-- A second call with the same client_request_id while the first is still open waits on the unique index
+-- uq_web_intakes_client_request, then reads the committed row (REPLAY / MISMATCH), or inserts if the first rolled back.
+-- search_path is empty: every name is schema-qualified. The triggers it fires run with their own search_path.
+
+CREATE OR REPLACE FUNCTION public.submit_web_intake(p_intake jsonb, p_items jsonb, p_client_request_id uuid, p_fingerprint text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $function$
+DECLARE
+  -- intake.service.ts createFromEss: the web_intakes insert row (matched_customer_id and customer_id only for a signed-in customer)
+  c_intake_keys CONSTANT text[] := ARRAY[
+    'intake_number', 'kind', 'status', 'source_channel', 'external_reference_id', 'contact_name', 'contact_phone', 'contact_email',
+    'address_line', 'area', 'landmark', 'city', 'pincode', 'ac_type', 'ac_brand', 'ac_tonnage', 'ac_inverter', 'ac_age_years',
+    'ac_units', 'catalog_service_code', 'amc_plan_code', 'message', 'preferred_date', 'preferred_slot', 'consent_privacy',
+    'consent_marketing', 'privacy_notice_version', 'spam_score', 'client_ip_hash', 'matched_customer_id', 'customer_id',
+    'client_request_id', 'request_fingerprint'];
+  -- intake.service.ts BasketLineRow: the web_intake_items insert rows (intake_id is set here)
+  c_item_keys CONSTANT text[] := ARRAY[
+    'line_no', 'item_type', 'catalog_service_code', 'amc_plan_code', 'product_id', 'seller_id', 'item_name', 'quantity',
+    'ac_type', 'ac_tonnage', 'ac_brand', 'notes', 'price_snapshot'];
+  v_bad      text;
+  v_id       uuid;
+  v_number   text;
+  v_tracking text;
+  v_status   text;
+  v_fp       text;
+BEGIN
+  IF pg_catalog.jsonb_typeof(p_intake) IS DISTINCT FROM 'object' THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: the enquiry must be a JSON object' USING ERRCODE = 'P0001';
+  END IF;
+  SELECT pg_catalog.string_agg(k, ', ' ORDER BY k) INTO v_bad
+    FROM pg_catalog.jsonb_object_keys(p_intake) k WHERE k <> ALL (c_intake_keys);
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: not an enquiry field: %', v_bad USING ERRCODE = 'P0001';
+  END IF;
+  IF (p_intake ? 'client_request_id' AND (p_intake ->> 'client_request_id')::uuid IS DISTINCT FROM p_client_request_id)
+     OR (p_intake ? 'request_fingerprint' AND (p_intake ->> 'request_fingerprint') IS DISTINCT FROM p_fingerprint) THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: client_request_id / request_fingerprint in the enquiry differ from the parameters' USING ERRCODE = 'P0001';
+  END IF;
+  IF p_items IS NOT NULL AND pg_catalog.jsonb_typeof(p_items) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: the lines must be a JSON array' USING ERRCODE = 'P0001';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(p_items) e WHERE pg_catalog.jsonb_typeof(e) IS DISTINCT FROM 'object') THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: every line must be a JSON object' USING ERRCODE = 'P0001';
+  END IF;
+  SELECT pg_catalog.string_agg(DISTINCT k, ', ' ORDER BY k) INTO v_bad
+    FROM pg_catalog.jsonb_array_elements(p_items) e, pg_catalog.jsonb_object_keys(e) k WHERE k <> ALL (c_item_keys);
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: not an enquiry line field: %', v_bad USING ERRCODE = 'P0001';
+  END IF;
+
+  -- 1. The enquiry. Without p_client_request_id the partial unique index never applies, so this is a plain insert (step 4).
+  INSERT INTO public.web_intakes (
+    intake_number, kind, status, source_channel, external_reference_id, contact_name, contact_phone, contact_email,
+    address_line, area, landmark, city, pincode, ac_type, ac_brand, ac_tonnage, ac_inverter, ac_age_years,
+    ac_units, catalog_service_code, amc_plan_code, message, preferred_date, preferred_slot, consent_privacy,
+    consent_marketing, privacy_notice_version, spam_score, client_ip_hash, matched_customer_id, customer_id,
+    client_request_id, request_fingerprint)
+  SELECT
+    r.intake_number, r.kind, r.status, r.source_channel, r.external_reference_id, r.contact_name, r.contact_phone, r.contact_email,
+    r.address_line, r.area, r.landmark, r.city, r.pincode, r.ac_type, r.ac_brand, r.ac_tonnage, r.ac_inverter, r.ac_age_years,
+    r.ac_units, r.catalog_service_code, r.amc_plan_code, r.message, r.preferred_date, r.preferred_slot, r.consent_privacy,
+    r.consent_marketing, r.privacy_notice_version, r.spam_score, r.client_ip_hash, r.matched_customer_id, r.customer_id,
+    p_client_request_id, p_fingerprint
+  FROM pg_catalog.jsonb_populate_record(NULL::public.web_intakes, p_intake) r
+  ON CONFLICT (client_request_id) WHERE client_request_id IS NOT NULL DO NOTHING
+  RETURNING id, intake_number, tracking_code, status INTO v_id, v_number, v_tracking, v_status;
+
+  IF v_id IS NULL THEN
+    -- 3. This client_request_id is already stored (committed: ON CONFLICT waited for any open insert of it).
+    SELECT w.intake_number, w.tracking_code, w.status, w.request_fingerprint INTO v_number, v_tracking, v_status, v_fp
+      FROM public.web_intakes w WHERE w.client_request_id = p_client_request_id;
+    IF NOT FOUND THEN
+      -- The conflicting row was removed between the insert and this read: the caller may simply retry.
+      RAISE EXCEPTION 'submit_web_intake: the enquiry with this client_request_id changed while being read; retry'
+        USING ERRCODE = '40001';
+    END IF;
+    IF v_fp = p_fingerprint THEN
+      RETURN pg_catalog.jsonb_build_object('outcome', 'REPLAY', 'intakeNumber', v_number, 'trackingCode', v_tracking, 'status', v_status);
+    END IF;
+    RETURN pg_catalog.jsonb_build_object('outcome', 'MISMATCH');
+  END IF;
+
+  -- 2. The lines, in the same transaction. Any failure here raises and undoes the enquiry and its receipt outbox row with it.
+  INSERT INTO public.web_intake_items (
+    intake_id, line_no, item_type, catalog_service_code, amc_plan_code, product_id, seller_id, item_name, quantity,
+    ac_type, ac_tonnage, ac_brand, notes, price_snapshot)
+  SELECT v_id, x.line_no, x.item_type, x.catalog_service_code, x.amc_plan_code, x.product_id, x.seller_id, x.item_name, x.quantity,
+         x.ac_type, x.ac_tonnage, x.ac_brand, x.notes, x.price_snapshot
+    FROM pg_catalog.jsonb_to_recordset(p_items) AS x(
+           line_no integer, item_type text, catalog_service_code text, amc_plan_code text, product_id text, seller_id uuid,
+           item_name text, quantity integer, ac_type text, ac_tonnage numeric, ac_brand text, notes text, price_snapshot jsonb);
+
+  RETURN pg_catalog.jsonb_build_object('outcome', 'NEW', 'intakeNumber', v_number, 'trackingCode', v_tracking, 'status', v_status);
+END;
+$function$;
+
+REVOKE EXECUTE ON FUNCTION public.submit_web_intake(jsonb, jsonb, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.submit_web_intake(jsonb, jsonb, uuid, text) TO service_role;

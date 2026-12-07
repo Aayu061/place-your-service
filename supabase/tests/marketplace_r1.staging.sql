@@ -8,11 +8,14 @@
 --   Section 3 (R1DB-20 .. R1DB-29): approve_ess_product_revision / reject_ess_product_revision: the only way a revision reaches
 --   ess_products, in one transaction; every refusal code; nothing half-done on failure; one website refresh per approval;
 --   execute for service_role only. All calls are made as service_role.
+--   Section 4 (R1DB-30 .. R1DB-35): submit_web_intake: an enquiry and its lines are stored completely or not at all (a failing line
+--   leaves no enquiry, line or outbox row); the same client_request_id is a REPLAY (same fingerprint) or a bare MISMATCH (another
+--   fingerprint); without an id every call is NEW; execute for service_role only, SECURITY INVOKER, empty search_path.
 -- Every row the test creates is undone by the final ROLLBACK.
 --
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/marketplace_r1.staging.sql
 -- Output: rows (test, result PASS / FAIL). The runner fails on any FAIL or SKIP, or if the row count differs from the line below.
--- expect-rows: 23
+-- expect-rows: 29
 
 BEGIN;
 CREATE TEMP TABLE r (test text, result text);
@@ -597,6 +600,168 @@ SELECT 'R1DB-29 reject without a reason raises REASON_REQUIRED; with a reason th
              AND pg_temp.refused(pg_temp.rj('r1-p29', 'again'), 'NOT_SUBMITTED')
              AND pg_temp.refused(pg_temp.ap('r1-p29'), 'NOT_SUBMITTED')
              AND pg_temp.live('r1-p29') = current_setting('r1.l29', true)
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- ===== Section 4: submit_web_intake (R1DB-30 .. R1DB-35)
+-- An enquiry as the API server builds it (intake.service.ts createFromEss: the web_intakes insert row, plus client_request_id
+-- and request_fingerprint), and its lines (the web_intake_items rows, without intake_id). No email address: nothing can be sent.
+CREATE FUNCTION pg_temp.intake(p_number text, p_crid text, p_fp text, p_kind text DEFAULT 'BASKET') RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_build_object(
+    'intake_number', p_number, 'kind', p_kind, 'status', 'PENDING_REVIEW', 'source_channel', 'EXTREME_SALES_SERVICES',
+    'external_reference_id', NULL, 'contact_name', 'R1 submit test', 'contact_phone', '9999999990', 'contact_email', NULL,
+    'address_line', NULL, 'area', NULL, 'landmark', NULL, 'city', NULL, 'pincode', '400071',
+    'ac_type', NULL, 'ac_brand', NULL, 'ac_tonnage', NULL, 'ac_inverter', NULL, 'ac_age_years', NULL, 'ac_units', 1,
+    'catalog_service_code', NULL, 'amc_plan_code', NULL, 'message', 'R1 submit test', 'preferred_date', NULL, 'preferred_slot', NULL,
+    'consent_privacy', true, 'consent_marketing', false, 'privacy_notice_version', NULL, 'spam_score', 0, 'client_ip_hash', NULL,
+    'client_request_id', p_crid, 'request_fingerprint', p_fp)
+$$;
+-- Two lines; the second one's line_no can be set out of range (line_no BETWEEN 1 AND 50) to force a failure after the enquiry insert.
+CREATE FUNCTION pg_temp.lines(p_second_line_no integer DEFAULT 2) RETURNS jsonb LANGUAGE sql AS $$
+  SELECT jsonb_build_array(
+    jsonb_build_object('line_no', 1, 'item_type', 'PRODUCT', 'catalog_service_code', NULL, 'amc_plan_code', NULL, 'product_id', NULL,
+                       'seller_id', '00000000-0000-0000-0000-0000000000a3', 'item_name', 'R1 submit line one', 'quantity', 2,
+                       'ac_type', 'SPLIT', 'ac_tonnage', 1.5, 'ac_brand', NULL, 'notes', NULL,
+                       'price_snapshot', jsonb_build_object('total', 31490, 'label', 'R1')),
+    jsonb_build_object('line_no', p_second_line_no, 'item_type', 'PRODUCT', 'catalog_service_code', NULL, 'amc_plan_code', NULL, 'product_id', NULL,
+                       'seller_id', NULL, 'item_name', 'R1 submit line two', 'quantity', 1,
+                       'ac_type', NULL, 'ac_tonnage', NULL, 'ac_brand', NULL, 'notes', 'second', 'price_snapshot', NULL))
+$$;
+-- Text of a submit_web_intake call (built here, run by pg_temp.svc / pg_temp.raises).
+CREATE FUNCTION pg_temp.sub(p_intake jsonb, p_items jsonb, p_crid text, p_fp text) RETURNS text LANGUAGE sql AS $$
+  SELECT format($f$SELECT public.submit_web_intake(%L::jsonb, %L::jsonb, %L::uuid, %L)::text$f$, p_intake, p_items, p_crid, p_fp)
+$$;
+-- Enquiries, lines and WEB_INTAKE_RECEIVED outbox rows of the enquiries with this client_request_id, as 'enquiries/lines/outbox'.
+CREATE FUNCTION pg_temp.stored(p_crid text) RETURNS text LANGUAGE sql AS $$
+  SELECT pg_temp.val(format($f$SELECT (SELECT count(*) FROM public.web_intakes WHERE client_request_id = %1$L) || '/' ||
+                                      (SELECT count(*) FROM public.web_intake_items i JOIN public.web_intakes w ON w.id = i.intake_id
+                                        WHERE w.client_request_id = %1$L) || '/' ||
+                                      (SELECT count(*) FROM public.outbound_events e JOIN public.web_intakes w ON w.id = e.aggregate_id
+                                        WHERE w.client_request_id = %1$L AND e.event_type = 'WEB_INTAKE_RECEIVED')$f$, p_crid))
+$$;
+-- WEB_INTAKE_RECEIVED rows queued in this transaction (created_at = now(), the transaction start), and those of them whose enquiry
+-- does not exist (an orphan receipt event: what the old compensating delete could leave behind).
+CREATE FUNCTION pg_temp.receipts() RETURNS text LANGUAGE sql AS $$
+  SELECT pg_temp.val($q$SELECT count(*) || '/' || count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM public.web_intakes w WHERE w.id = e.aggregate_id))
+                          FROM public.outbound_events e WHERE e.event_type = 'WEB_INTAKE_RECEIVED' AND e.created_at = now()$q$)
+$$;
+-- A saved call result (set_config) as jsonb, and the sorted key list of a jsonb object; NULL instead of an error, so a bad value
+-- fails the row and the rest of the file still runs.
+CREATE FUNCTION pg_temp.res(p_name text) RETURNS jsonb LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN nullif(current_setting(p_name, true), '')::jsonb;
+EXCEPTION WHEN OTHERS THEN
+  RETURN NULL;
+END;
+$$;
+CREATE FUNCTION pg_temp.keys(p_json jsonb) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN (SELECT string_agg(k, ',' ORDER BY k) FROM jsonb_object_keys(p_json) k);
+EXCEPTION WHEN OTHERS THEN
+  RETURN NULL;
+END;
+$$;
+
+-- R1DB-30: NEW with 2 lines stores the enquiry, both lines and the receipt outbox row
+INSERT INTO r
+SELECT 'R1DB-30 submit_web_intake NEW with 2 lines stores 1 enquiry (id + fingerprint), 2 lines and its WEB_INTAKE_RECEIVED outbox row',
+       CASE WHEN set_config('r1.s30', coalesce(pg_temp.svc(pg_temp.sub(pg_temp.intake('R1-SUB-30', '00000000-0000-0000-0000-0000000000d1', repeat('a', 64)),
+                                                       pg_temp.lines(), '00000000-0000-0000-0000-0000000000d1', repeat('a', 64))), ''), true) <> ''
+             AND pg_temp.res('r1.s30') ->> 'outcome' = 'NEW'
+             AND pg_temp.keys(pg_temp.res('r1.s30')) = 'intakeNumber,outcome,status,trackingCode'
+             AND pg_temp.res('r1.s30') ->> 'intakeNumber' = 'R1-SUB-30'
+             AND pg_temp.res('r1.s30') ->> 'status' = 'PENDING_REVIEW'
+             AND pg_temp.res('r1.s30') ->> 'trackingCode' ~ '^ESS-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$'
+             AND pg_temp.stored('00000000-0000-0000-0000-0000000000d1') = '1/2/1'
+             AND pg_temp.val($q$SELECT concat_ws('|', intake_number, tracking_code, kind, contact_name, phone_normalized, pincode, ac_units, consent_privacy,
+                                                 consent_marketing, spam_score, request_fingerprint = repeat('a', 64))
+                                 FROM public.web_intakes WHERE client_request_id = '00000000-0000-0000-0000-0000000000d1'$q$)
+                 = concat_ws('|', 'R1-SUB-30', pg_temp.res('r1.s30') ->> 'trackingCode', 'BASKET', 'R1 submit test', '9999999990', '400071', '1',
+                             't', 'f', '0', 't')
+             AND pg_temp.val($q$SELECT string_agg(concat_ws('|', i.line_no, i.item_type, i.item_name, i.quantity, coalesce(i.seller_id::text, '-'),
+                                                            coalesce(i.ac_type, '-'), coalesce(i.ac_tonnage::text, '-'), coalesce(i.notes, '-'),
+                                                            coalesce(i.price_snapshot ->> 'total', '-'), i.line_status), ';' ORDER BY i.line_no)
+                                 FROM public.web_intake_items i JOIN public.web_intakes w ON w.id = i.intake_id
+                                WHERE w.client_request_id = '00000000-0000-0000-0000-0000000000d1'$q$)
+                 = '1|PRODUCT|R1 submit line one|2|00000000-0000-0000-0000-0000000000a3|SPLIT|1.50|-|31490|PENDING;'
+                   '2|PRODUCT|R1 submit line two|1|-|-|-|second|-|PENDING'
+             AND pg_temp.val($q$SELECT concat_ws('|', e.status, e.aggregate_type, e.payload ->> 'intakeId' = w.id::text)
+                                 FROM public.outbound_events e JOIN public.web_intakes w ON w.id = e.aggregate_id
+                                WHERE w.client_request_id = '00000000-0000-0000-0000-0000000000d1' AND e.event_type = 'WEB_INTAKE_RECEIVED'$q$)
+                 = 'PENDING|WEB_INTAKE|t'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-31: a failure after the enquiry insert (the 2nd line breaks line_no BETWEEN 1 AND 50) raises and leaves nothing behind
+INSERT INTO r
+SELECT 'R1DB-31 a line failing after the enquiry insert raises the line_no check; 0 enquiries, 0 lines, 0 outbox rows remain for that id',
+       CASE WHEN set_config('r1.o31', pg_temp.receipts(), true) LIKE '%/0'
+             AND pg_temp.raises('SET LOCAL ROLE service_role; '
+                                || pg_temp.sub(pg_temp.intake('R1-SUB-31', '00000000-0000-0000-0000-0000000000d2', repeat('a', 64)),
+                                               pg_temp.lines(51), '00000000-0000-0000-0000-0000000000d2', repeat('a', 64)),
+                                '23514', '%web_intake_items_line_no_check%')
+             AND pg_temp.stored('00000000-0000-0000-0000-0000000000d2') = '0/0/0'
+             AND pg_temp.val($q$SELECT count(*) FROM public.web_intakes WHERE intake_number = 'R1-SUB-31'$q$) = '0'
+             AND pg_temp.receipts() = current_setting('r1.o31')
+             -- the same call with a valid second line then works: the failed attempt left nothing that blocks the id
+             AND pg_temp.svc(pg_temp.sub(pg_temp.intake('R1-SUB-31', '00000000-0000-0000-0000-0000000000d2', repeat('a', 64)),
+                                         pg_temp.lines(), '00000000-0000-0000-0000-0000000000d2', repeat('a', 64)))::jsonb ->> 'outcome' = 'NEW'
+             AND pg_temp.stored('00000000-0000-0000-0000-0000000000d2') = '1/2/1'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-32: the same id and fingerprint again is a REPLAY of the first result, and stores nothing new
+INSERT INTO r
+SELECT 'R1DB-32 the same client_request_id and fingerprint again returns REPLAY with the first number, tracking code and status; still 1 enquiry, 2 lines',
+       CASE WHEN set_config('r1.s32', coalesce(pg_temp.svc(pg_temp.sub(pg_temp.intake('R1-SUB-32', '00000000-0000-0000-0000-0000000000d1', repeat('a', 64)),
+                                                       pg_temp.lines(), '00000000-0000-0000-0000-0000000000d1', repeat('a', 64))), ''), true) <> ''
+             AND pg_temp.res('r1.s32')
+                 = (pg_temp.res('r1.s30') - 'outcome') || '{"outcome": "REPLAY"}'::jsonb
+             AND pg_temp.keys(pg_temp.res('r1.s32')) = 'intakeNumber,outcome,status,trackingCode'
+             AND pg_temp.res('r1.s32') ->> 'intakeNumber' = 'R1-SUB-30'
+             AND pg_temp.stored('00000000-0000-0000-0000-0000000000d1') = '1/2/1'
+             AND pg_temp.val($q$SELECT count(*) FROM public.web_intakes WHERE intake_number = 'R1-SUB-32'$q$) = '0'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-33: the same id with another fingerprint is a MISMATCH that reveals nothing about the stored enquiry
+INSERT INTO r
+SELECT 'R1DB-33 the same client_request_id with another fingerprint returns exactly {"outcome":"MISMATCH"} (no other key); nothing changes',
+       CASE WHEN set_config('r1.s33', coalesce(pg_temp.svc(pg_temp.sub(pg_temp.intake('R1-SUB-33', '00000000-0000-0000-0000-0000000000d1', repeat('b', 64)),
+                                                       pg_temp.lines(), '00000000-0000-0000-0000-0000000000d1', repeat('b', 64))), ''), true) <> ''
+             AND pg_temp.keys(pg_temp.res('r1.s33')) = 'outcome'
+             AND pg_temp.res('r1.s33') = '{"outcome": "MISMATCH"}'::jsonb
+             AND pg_temp.stored('00000000-0000-0000-0000-0000000000d1') = '1/2/1'
+             AND pg_temp.val($q$SELECT (request_fingerprint = repeat('a', 64))::text FROM public.web_intakes
+                                 WHERE client_request_id = '00000000-0000-0000-0000-0000000000d1'$q$) = 'true'
+             AND pg_temp.val($q$SELECT count(*) FROM public.web_intakes WHERE intake_number = 'R1-SUB-33'$q$) = '0'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-34: without a client_request_id every call is a plain NEW (enquiry and lines in one go), as before
+INSERT INTO r
+SELECT 'R1DB-34 without client_request_id each call is NEW: enquiry (no id, no fingerprint), its lines and receipt; no lines also works',
+       CASE WHEN pg_temp.svc(pg_temp.sub(pg_temp.intake('R1-SUB-34', NULL, NULL), pg_temp.lines(), NULL, NULL))::jsonb ->> 'outcome' = 'NEW'
+             AND pg_temp.svc(pg_temp.sub(pg_temp.intake('R1-SUB-34B', NULL, NULL), pg_temp.lines(), NULL, NULL))::jsonb ->> 'outcome' = 'NEW'
+             AND pg_temp.svc(pg_temp.sub(pg_temp.intake('R1-SUB-34C', NULL, NULL, 'CONTACT'), '[]', NULL, NULL))::jsonb ->> 'outcome' = 'NEW'
+             AND pg_temp.val($q$SELECT string_agg(concat_ws('|', w.intake_number, w.client_request_id IS NULL, w.request_fingerprint IS NULL,
+                                                            (SELECT count(*) FROM public.web_intake_items i WHERE i.intake_id = w.id),
+                                                            (SELECT count(*) FROM public.outbound_events e
+                                                              WHERE e.aggregate_id = w.id AND e.event_type = 'WEB_INTAKE_RECEIVED')), ';' ORDER BY w.intake_number)
+                                 FROM public.web_intakes w WHERE w.intake_number LIKE 'R1-SUB-34%'$q$)
+                 = 'R1-SUB-34|t|t|2|1;R1-SUB-34B|t|t|2|1;R1-SUB-34C|t|t|0|1'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-35: only service_role may run it; it runs with the caller's rights and an empty search_path
+INSERT INTO r
+SELECT 'R1DB-35 anon, authenticated and PUBLIC cannot execute submit_web_intake; service_role can; SECURITY INVOKER, search_path ""',
+       CASE WHEN (SELECT count(*) FROM pg_proc p
+                   WHERE p.oid = to_regprocedure('public.submit_web_intake(jsonb, jsonb, uuid, text)')
+                     AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+                     AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                     AND has_function_privilege('service_role', p.oid, 'EXECUTE')
+                     AND NOT EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE a.grantee = 0)
+                     AND NOT p.prosecdef
+                     AND p.proconfig = ARRAY['search_path=""']
+                     AND p.prorettype = 'jsonb'::regtype) = 1
+             AND pg_temp.raises('SET LOCAL ROLE anon; ' || pg_temp.sub(pg_temp.intake('R1-SUB-35', NULL, NULL), pg_temp.lines(), NULL, NULL), '42501')
+             AND pg_temp.raises('SET LOCAL ROLE authenticated; ' || pg_temp.sub(pg_temp.intake('R1-SUB-35', NULL, NULL), pg_temp.lines(), NULL, NULL), '42501')
+             AND pg_temp.val($q$SELECT count(*) FROM public.web_intakes WHERE intake_number = 'R1-SUB-35'$q$) = '0'
        THEN 'PASS' ELSE 'FAIL' END;
 
 SELECT test, result FROM r ORDER BY test;

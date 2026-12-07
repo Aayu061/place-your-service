@@ -8,6 +8,9 @@
 
 BEGIN;
 
+-- 4. Store an enquiry and its lines in one transaction (the API server must be back on its earlier code first: PR 6 calls this)
+DROP FUNCTION IF EXISTS public.submit_web_intake(jsonb, jsonb, uuid, text);
+
 -- 3. Approve / reject functions
 DROP FUNCTION IF EXISTS public.approve_ess_product_revision(uuid, uuid, timestamptz);
 DROP FUNCTION IF EXISTS public.reject_ess_product_revision(uuid, uuid, text, timestamptz);
