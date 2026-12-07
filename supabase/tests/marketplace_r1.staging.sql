@@ -5,11 +5,14 @@
 --   and the trigger trg_sellers_guard (no delete, no seller_code change, ESS stays ACTIVE, other updates still work).
 --   Section 2 (R1DB-10 .. R1DB-16): table ess_product_revisions: one open revision per product, finished rows (APPROVED, REJECTED,
 --   WITHDRAWN) can never be changed or deleted by any role, updated_at is kept, no API-role access, RLS on with no policy, no FK to ess_products.
+--   Section 3 (R1DB-20 .. R1DB-29): approve_ess_product_revision / reject_ess_product_revision: the only way a revision reaches
+--   ess_products, in one transaction; every refusal code; nothing half-done on failure; one website refresh per approval;
+--   execute for service_role only. All calls are made as service_role.
 -- Every row the test creates is undone by the final ROLLBACK.
 --
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/marketplace_r1.staging.sql
 -- Output: rows (test, result PASS / FAIL). The runner fails on any FAIL or SKIP, or if the row count differs from the line below.
--- expect-rows: 13
+-- expect-rows: 23
 
 BEGIN;
 CREATE TEMP TABLE r (test text, result text);
@@ -307,6 +310,269 @@ SELECT 'R1DB-16 deleting an ess_products row leaves its revisions (no foreign ke
              AND pg_temp.val($q$SELECT count(*) FROM public.ess_product_revisions WHERE product_id = 'r1-p16'$q$) = '2'
              AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('public.ess_product_revisions') AND contype = 'f'
                                AND confrelid = 'public.ess_products'::regclass)
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- ===== Section 3: approve / reject a revision (R1DB-20 .. R1DB-29)
+-- Test sellers: one ACTIVE, one SUSPENDED. Test products are created with updated_at 2020-01-01 so that a later update in this
+-- same transaction (where now() does not move) still changes updated_at.
+INSERT INTO public.sellers (id, seller_code, legal_name, status)
+VALUES ('00000000-0000-0000-0000-0000000000a3', 'R1TEST3', 'R1 test seller 3', 'ACTIVE'),
+       ('00000000-0000-0000-0000-0000000000a4', 'R1TEST4', 'R1 test seller 4', 'SUSPENDED');
+INSERT INTO public.ess_products (id, name, seller_id, price, price_display, mrp, model_number, key_features, description, created_at, updated_at)
+SELECT id, 'r1 test product ' || id, '00000000-0000-0000-0000-0000000000a3', 31490, '₹31,490', 40000, 'M1', '{old1,old2}', 'as live',
+       '2020-01-01', '2020-01-01'
+  FROM unnest(ARRAY['r1-p20x', 'r1-p21', 'r1-p21m', 'r1-p21s', 'r1-p24', 'r1-p26', 'r1-p27', 'r1-p29']) id;
+
+-- A SUBMITTED (or p_status) revision; returns its id, or NULL if it could not be made.
+CREATE FUNCTION pg_temp.rev(p_product text, p_kind text, p_payload text, p_seller text DEFAULT '00000000-0000-0000-0000-0000000000a3',
+                            p_base text DEFAULT '2020-01-01', p_status text DEFAULT 'SUBMITTED') RETURNS text LANGUAGE plpgsql AS $$
+DECLARE v text;
+BEGIN
+  EXECUTE format($f$INSERT INTO public.ess_product_revisions (product_id, seller_id, kind, payload, status, base_updated_at, created_by, submitted_at, submitted_by)
+                    VALUES (%L, %L, %L, %L::jsonb, %L, %L, %L, now(), %L) RETURNING id::text$f$,
+                 p_product, p_seller, p_kind, p_payload, p_status, CASE WHEN p_kind = 'CHANGE' THEN p_base END, pg_temp.actor(), pg_temp.actor())
+    INTO v;
+  RETURN v;
+EXCEPTION WHEN OTHERS THEN
+  RETURN NULL;
+END;
+$$;
+-- The revision of a product (the open one first) and its updated_at, as exact text.
+CREATE FUNCTION pg_temp.rid(p_product text) RETURNS text LANGUAGE sql AS $$
+  SELECT pg_temp.val(format($f$SELECT id::text FROM public.ess_product_revisions WHERE product_id = %L
+                               ORDER BY (status IN ('DRAFT', 'SUBMITTED')) DESC, id LIMIT 1$f$, p_product))
+$$;
+CREATE FUNCTION pg_temp.ts(p_product text) RETURNS text LANGUAGE sql AS $$
+  SELECT pg_temp.val(format($f$SELECT updated_at::text FROM public.ess_product_revisions WHERE id = %L$f$, pg_temp.rid(p_product)))
+$$;
+-- Text of an approve / reject call for a product's revision (expected updated_at: the current one unless given).
+CREATE FUNCTION pg_temp.ap(p_product text, p_expected text DEFAULT NULL, p_use_current boolean DEFAULT true) RETURNS text LANGUAGE sql AS $$
+  SELECT format($f$SELECT public.approve_ess_product_revision(%L, %L, %L)::text$f$,
+                pg_temp.rid(p_product), pg_temp.actor(), CASE WHEN p_use_current THEN coalesce(p_expected, pg_temp.ts(p_product)) ELSE p_expected END)
+$$;
+CREATE FUNCTION pg_temp.rj(p_product text, p_reason text, p_expected text DEFAULT NULL) RETURNS text LANGUAGE sql AS $$
+  SELECT format($f$SELECT 'done' FROM public.reject_ess_product_revision(%L, %L, %L, %L)$f$,
+                pg_temp.rid(p_product), pg_temp.actor(), p_reason, coalesce(p_expected, pg_temp.ts(p_product)))
+$$;
+-- Runs p_sql as service_role and returns its value; NULL if it raised (then everything it did is rolled back).
+-- p_sql must not call pg_temp functions (build it before).
+CREATE FUNCTION pg_temp.svc(p_sql text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE v text;
+BEGIN
+  SET LOCAL ROLE service_role;
+  EXECUTE p_sql INTO v;
+  RESET ROLE;
+  RETURN v;
+EXCEPTION WHEN OTHERS THEN
+  RETURN NULL;  -- the failed block's rollback also undoes SET LOCAL ROLE
+END;
+$$;
+-- raises(), run as service_role. Codes are SQLSTATE P0001 with a message prefix 'CODE: '.
+CREATE FUNCTION pg_temp.refused(p_sql text, p_code text) RETURNS boolean LANGUAGE sql AS $$
+  SELECT pg_temp.raises('SET LOCAL ROLE service_role; ' || p_sql, 'P0001', p_code || ':%')
+$$;
+-- The live product as one text (to prove it did not change).
+CREATE FUNCTION pg_temp.live(p_product text) RETURNS text LANGUAGE sql AS $$
+  SELECT pg_temp.val(format($f$SELECT md5(to_jsonb(p)::text) FROM public.ess_products p WHERE id = %L$f$, p_product))
+$$;
+CREATE FUNCTION pg_temp.revstate(p_product text) RETURNS text LANGUAGE sql AS $$
+  SELECT pg_temp.val(format($f$SELECT status || '/' || coalesce(before::text, '-') || '/' || coalesce(reviewed_by::text, '-') || '/' || updated_at
+                               FROM public.ess_product_revisions WHERE id = %L$f$, pg_temp.rid(p_product)))
+$$;
+-- Website refresh rows queued in this transaction (the real trigger keys them by transaction id).
+CREATE FUNCTION pg_temp.outbox() RETURNS integer LANGUAGE sql AS $$
+  SELECT count(*)::int FROM public.outbound_events WHERE event_type = 'ESS_REVALIDATE' AND idempotency_key = 'ess-revalidate:products:' || txid_current()
+$$;
+
+-- R1DB-20: approve NEW creates the live product from the payload, for the revision's seller
+INSERT INTO r
+SELECT 'R1DB-20 approving a NEW revision creates the product (revision seller, published, stock 0, price_display) and records before = {}',
+       CASE WHEN pg_temp.rev('r1-p20', 'NEW', '{"name": "R1 test AC", "category": "new_ac", "brand": "Testbrand", "modelNumber": "T-1", "tonnage": "1.5",
+                  "starRating": "5", "price": 31490, "mrp": 35000, "isCustomQuote": false, "description": "d", "coolingCapacity": "5 kW",
+                  "powerConsumption": "1 kW", "refrigerant": "R32", "noiseLevel": "30 dB", "dimensions": "1x1", "keyFeatures": ["quiet", "fast"],
+                  "imageUrl": "https://example.com/a.jpg", "warranty": "1 year", "countryOfOrigin": "India", "spaceType": "bedroom", "idealFor": "rooms"}') IS NOT NULL
+             AND pg_temp.svc(pg_temp.ap('r1-p20'))::jsonb = '{"productId": "r1-p20", "kind": "NEW"}'
+             AND pg_temp.val($q$SELECT concat_ws('|', name, category, brand, model_number, tonnage, star_rating, price, mrp, is_custom_quote, description,
+                                  cooling_capacity, power_consumption, refrigerant, noise_level, dimensions, key_features, image_url, warranty,
+                                  country_of_origin, space_type, ideal_for)
+                                FROM public.ess_products WHERE id = 'r1-p20'$q$)
+                 = 'R1 test AC|new_ac|Testbrand|T-1|1.5|5|31490.00|35000.00|f|d|5 kW|1 kW|R32|30 dB|1x1|{quiet,fast}|https://example.com/a.jpg|1 year|India|bedroom|rooms'
+             AND pg_temp.val($q$SELECT concat_ws('|', seller_id, is_published, stock, in_stock, price_display) FROM public.ess_products WHERE id = 'r1-p20'$q$)
+                 = '00000000-0000-0000-0000-0000000000a3|t|0|f|₹31,490'
+             AND pg_temp.val(format($f$SELECT concat_ws('|', status, before, reviewed_by, reviewed_at IS NOT NULL) FROM public.ess_product_revisions WHERE id = %L$f$, pg_temp.rid('r1-p20')))
+                 = 'APPROVED|{}|' || pg_temp.actor() || '|t'
+             -- a missing key takes the column default; a NEW revision without a name is refused
+             AND pg_temp.rev('r1-p20b', 'NEW', '{"name": "R1 minimal"}') IS NOT NULL
+             AND pg_temp.svc(pg_temp.ap('r1-p20b'))::jsonb = '{"productId": "r1-p20b", "kind": "NEW"}'
+             AND pg_temp.val($q$SELECT concat_ws('|', category, price, key_features, space_type, coalesce(price_display, 'null'), is_published)
+                                FROM public.ess_products WHERE id = 'r1-p20b'$q$) = 'new_ac|0.00|{}|all|null|t'
+             AND pg_temp.rev('r1-p20c', 'NEW', '{"brand": "no name"}') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p20c'), 'INVALID_PAYLOAD')
+             -- NEW for an id that is already taken
+             AND pg_temp.rev('r1-p20x', 'NEW', '{"name": "taken"}') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p20x'), 'PRODUCT_EXISTS')
+             AND pg_temp.val($q$SELECT name FROM public.ess_products WHERE id = 'r1-p20x'$q$) = 'r1 test product r1-p20x'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-21: approve CHANGE writes exactly the payload columns and keeps the old values in before (camelCase, payload shape)
+INSERT INTO r
+SELECT 'R1DB-21 approving a CHANGE revision updates only the payload columns; before holds the old values of exactly those keys',
+       CASE WHEN pg_temp.rev('r1-p21', 'CHANGE', '{"price": 100000, "modelNumber": "M2", "keyFeatures": ["new1"]}') IS NOT NULL
+             AND pg_temp.svc(pg_temp.ap('r1-p21'))::jsonb = '{"productId": "r1-p21", "kind": "CHANGE"}'
+             AND pg_temp.val($q$SELECT concat_ws('|', price, price_display, model_number, key_features, mrp, name, description, seller_id, updated_at > '2021-01-01')
+                                FROM public.ess_products WHERE id = 'r1-p21'$q$)
+                 = '100000.00|₹1,00,000|M2|{new1}|40000.00|r1 test product r1-p21|as live|00000000-0000-0000-0000-0000000000a3|t'
+             AND pg_temp.val(format($f$SELECT (before->>'price')::numeric = 31490 AND before->>'modelNumber' = 'M1' AND before->'keyFeatures' = '["old1", "old2"]'
+                                              AND (SELECT count(*) FROM jsonb_object_keys(before)) = 3 AND status = 'APPROVED'
+                                         FROM public.ess_product_revisions WHERE id = %L$f$, pg_temp.rid('r1-p21'))) = 'true'
+             -- CHANGE for a product that was deleted
+             AND pg_temp.rev('r1-p21m', 'CHANGE', '{"price": 1}') IS NOT NULL
+             AND pg_temp.works($q$DELETE FROM public.ess_products WHERE id = 'r1-p21m'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p21m'), 'PRODUCT_MISSING')
+             -- CHANGE by a seller who does not own the product
+             AND pg_temp.rev('r1-p21s', 'CHANGE', '{"price": 1}', (SELECT id::text FROM public.sellers WHERE is_first_party)) IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p21s'), 'SELLER_MISMATCH')
+             AND pg_temp.val($q$SELECT price FROM public.ess_products WHERE id = 'r1-p21s'$q$) = '31490.00'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-22: a revision is approved once; a second call (or a DRAFT) is refused
+INSERT INTO r
+SELECT 'R1DB-22 approving the same revision twice: the second call raises NOT_SUBMITTED; a DRAFT cannot be approved',
+       CASE WHEN pg_temp.rev('r1-p22', 'NEW', '{"name": "R1 twice"}') IS NOT NULL
+             AND pg_temp.svc(pg_temp.ap('r1-p22')) IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p22'), 'NOT_SUBMITTED')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p22'$q$) = '1'
+             AND pg_temp.rev('r1-p22d', 'NEW', '{"name": "R1 draft"}', p_status := 'DRAFT') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p22d'), 'NOT_SUBMITTED')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p22d'$q$) = '0'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-23: the caller must name the revision's exact updated_at; any later edit makes an older value stale
+INSERT INTO r
+SELECT 'R1DB-23 a stale or missing p_expected_updated_at raises STALE_REVISION; every revision update moves updated_at',
+       CASE WHEN pg_temp.rev('r1-p23', 'NEW', '{"name": "R1 stale"}') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p23', (pg_temp.ts('r1-p23')::timestamptz - interval '1 microsecond')::text), 'STALE_REVISION')
+             AND pg_temp.refused(pg_temp.ap('r1-p23', NULL, false), 'STALE_REVISION')
+             -- an edit after the reviewer loaded it: the old value is stale (updated_at moves even inside one transaction)
+             AND pg_temp.val($q$SELECT 'saved' FROM (SELECT set_config('r1.t23', pg_temp.ts('r1-p23'), true)) x$q$) = 'saved'
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 stale 2"}' WHERE product_id = 'r1-p23'$q$)
+             AND pg_temp.ts('r1-p23') <> current_setting('r1.t23', true)
+             AND pg_temp.refused(pg_temp.ap('r1-p23', current_setting('r1.t23', true)), 'STALE_REVISION')
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p23'$q$) = 'SUBMITTED'
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p23'$q$) = '0'
+             -- the current value works
+             AND pg_temp.svc(pg_temp.ap('r1-p23'))::jsonb = '{"productId": "r1-p23", "kind": "NEW"}'
+             AND pg_temp.val($q$SELECT name FROM public.ess_products WHERE id = 'r1-p23'$q$) = 'R1 stale 2'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-24: the live product changed after the revision was drafted
+INSERT INTO r
+SELECT 'R1DB-24 live product updated after drafting: LIVE_CHANGED, the revision stays SUBMITTED and the live row is untouched',
+       CASE WHEN pg_temp.rev('r1-p24', 'CHANGE', '{"price": 1000}') IS NOT NULL
+             AND pg_temp.works($q$UPDATE public.ess_products SET description = 'edited directly' WHERE id = 'r1-p24'$q$)
+             AND pg_temp.val($q$SELECT 'saved' FROM (SELECT set_config('r1.l24', pg_temp.live('r1-p24'), true)) x$q$) = 'saved'
+             AND pg_temp.refused(pg_temp.ap('r1-p24'), 'LIVE_CHANGED')
+             AND pg_temp.live('r1-p24') = current_setting('r1.l24', true)
+             AND pg_temp.val($q$SELECT price FROM public.ess_products WHERE id = 'r1-p24'$q$) = '31490.00'
+             AND pg_temp.val($q$SELECT status || '/' || coalesce(before::text, '-') FROM public.ess_product_revisions WHERE product_id = 'r1-p24'$q$) = 'SUBMITTED/-'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-25: the seller is not ACTIVE
+INSERT INTO r
+SELECT 'R1DB-25 a revision of a SUSPENDED seller raises SELLER_NOT_ACTIVE and creates nothing',
+       CASE WHEN pg_temp.rev('r1-p25', 'NEW', '{"name": "R1 suspended"}', '00000000-0000-0000-0000-0000000000a4') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p25'), 'SELLER_NOT_ACTIVE')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p25'$q$) = '0'
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p25'$q$) = 'SUBMITTED'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-26: a failure part-way leaves nothing half-done; payload keys outside the 21 listing fields are refused
+INSERT INTO r
+SELECT 'R1DB-26 a failing approval leaves the product and the revision unchanged; unknown payload keys raise INVALID_PAYLOAD',
+       CASE WHEN pg_temp.rev('r1-p26', 'CHANGE', '{"price": 5000, "mrp": -1}') IS NOT NULL
+             AND pg_temp.val($q$SELECT 'saved' FROM (SELECT set_config('r1.l26', pg_temp.live('r1-p26'), true), set_config('r1.r26', pg_temp.revstate('r1-p26'), true)) x$q$) = 'saved'
+             AND pg_temp.svc(pg_temp.ap('r1-p26')) IS NULL
+             AND pg_temp.raises('SET LOCAL ROLE service_role; ' || pg_temp.ap('r1-p26'), '23514')
+             AND pg_temp.live('r1-p26') = current_setting('r1.l26', true)
+             AND pg_temp.revstate('r1-p26') = current_setting('r1.r26', true)
+             AND current_setting('r1.r26', true) LIKE 'SUBMITTED/-/-/%'
+             -- NEW: the value cannot be read as a price; no product is left behind
+             AND pg_temp.rev('r1-p26n', 'NEW', '{"name": "R1 bad price", "price": "not-a-number"}') IS NOT NULL
+             AND pg_temp.svc(pg_temp.ap('r1-p26n')) IS NULL
+             AND pg_temp.raises('SET LOCAL ROLE service_role; ' || pg_temp.ap('r1-p26n'), '22P02')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p26n'$q$) = '0'
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p26n'$q$) = 'SUBMITTED'
+             -- keys outside the listing fields (a column name, a non-listing field, a typo), a non-object, an empty change
+             AND pg_temp.rev('r1-p26k', 'NEW', '{"name": "R1 key", "seller_id": "00000000-0000-0000-0000-0000000000a4"}') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 key", "isPublished": false}' WHERE product_id = 'r1-p26k'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 key", "model_number": "x"}' WHERE product_id = 'r1-p26k'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '["name"]' WHERE product_id = 'r1-p26k'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p26k'$q$) = '0'
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{}' WHERE product_id = 'r1-p26'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p26'), 'INVALID_PAYLOAD')
+             -- a revision id that does not exist
+             AND pg_temp.refused(format($f$SELECT public.approve_ess_product_revision(gen_random_uuid(), %L, now())::text$f$, pg_temp.actor()), 'REVISION_NOT_FOUND')
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-27: each approval queues exactly one website refresh, through the real trigger; a refused one queues none
+INSERT INTO r
+SELECT 'R1DB-27 each approval adds exactly one ESS_REVALIDATE outbox row (trg_ess_products_revalidate); a refused approval adds none',
+       CASE WHEN pg_temp.rev('r1-p27', 'CHANGE', '{"price": 27000, "name": "R1 refresh"}') IS NOT NULL
+             AND pg_temp.rev('r1-p27n', 'NEW', '{"name": "R1 refresh new", "price": 1}') IS NOT NULL
+             AND pg_temp.rev('r1-p27x', 'NEW', '{"name": "R1 refused"}', '00000000-0000-0000-0000-0000000000a4') IS NOT NULL
+             -- this transaction's earlier refresh row is removed so each call can be counted (the real key is per transaction)
+             AND pg_temp.works($q$DELETE FROM public.outbound_events WHERE idempotency_key = 'ess-revalidate:products:' || txid_current()$q$)
+             AND pg_temp.outbox() = 0
+             AND pg_temp.svc(pg_temp.ap('r1-p27')) IS NOT NULL
+             AND pg_temp.outbox() = 1
+             AND pg_temp.val($q$SELECT payload->>'topic' FROM public.outbound_events WHERE idempotency_key = 'ess-revalidate:products:' || txid_current()$q$) = 'products'
+             AND pg_temp.works($q$DELETE FROM public.outbound_events WHERE idempotency_key = 'ess-revalidate:products:' || txid_current()$q$)
+             AND pg_temp.svc(pg_temp.ap('r1-p27n')) IS NOT NULL
+             AND pg_temp.outbox() = 1
+             AND pg_temp.works($q$DELETE FROM public.outbound_events WHERE idempotency_key = 'ess-revalidate:products:' || txid_current()$q$)
+             AND pg_temp.svc(pg_temp.ap('r1-p27x')) IS NULL
+             AND pg_temp.outbox() = 0
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-28: only service_role may run the two functions; they run with the caller's rights and a fixed search_path
+INSERT INTO r
+SELECT 'R1DB-28 anon, authenticated and PUBLIC cannot execute approve / reject; service_role can; SECURITY INVOKER, search_path = public',
+       CASE WHEN (SELECT count(*) FROM (VALUES (to_regprocedure('public.approve_ess_product_revision(uuid, uuid, timestamptz)')),
+                                               (to_regprocedure('public.reject_ess_product_revision(uuid, uuid, text, timestamptz)'))) f(oid)
+                   WHERE f.oid IS NOT NULL
+                     AND NOT has_function_privilege('anon', f.oid, 'EXECUTE')
+                     AND NOT has_function_privilege('authenticated', f.oid, 'EXECUTE')
+                     AND has_function_privilege('service_role', f.oid, 'EXECUTE')
+                     AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                                      WHERE p.oid = f.oid AND a.grantee = 0)
+                     AND (SELECT NOT prosecdef AND proconfig = ARRAY['search_path=public'] AND prorettype = CASE WHEN p.proname LIKE 'approve%' THEN 'jsonb'::regtype ELSE 'void'::regtype END
+                            FROM pg_proc p WHERE p.oid = f.oid)) = 2
+             AND pg_temp.rev('r1-p28', 'NEW', '{"name": "R1 anon"}') IS NOT NULL
+             AND pg_temp.raises('SET LOCAL ROLE anon; ' || pg_temp.ap('r1-p28'), '42501')
+             AND pg_temp.raises('SET LOCAL ROLE authenticated; ' || pg_temp.rj('r1-p28', 'no'), '42501')
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p28'$q$) = 'SUBMITTED'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- R1DB-29: reject needs a reason; it records the decision and leaves the live product alone
+INSERT INTO r
+SELECT 'R1DB-29 reject without a reason raises REASON_REQUIRED; with a reason the revision is REJECTED and the live product unchanged',
+       CASE WHEN pg_temp.rev('r1-p29', 'CHANGE', '{"price": 1}') IS NOT NULL
+             AND pg_temp.val($q$SELECT 'saved' FROM (SELECT set_config('r1.l29', pg_temp.live('r1-p29'), true)) x$q$) = 'saved'
+             AND pg_temp.refused(pg_temp.rj('r1-p29', NULL), 'REASON_REQUIRED')
+             AND pg_temp.refused(pg_temp.rj('r1-p29', '   '), 'REASON_REQUIRED')
+             AND pg_temp.refused(pg_temp.rj('r1-p29', 'Photo is blurry', (pg_temp.ts('r1-p29')::timestamptz - interval '1 microsecond')::text), 'STALE_REVISION')
+             AND pg_temp.svc(pg_temp.rj('r1-p29', 'Photo is blurry')) = 'done'
+             AND pg_temp.val(format($f$SELECT concat_ws('|', status, review_reason, reviewed_by, reviewed_at IS NOT NULL, coalesce(before::text, '-'))
+                                         FROM public.ess_product_revisions WHERE id = %L$f$, pg_temp.rid('r1-p29')))
+                 = 'REJECTED|Photo is blurry|' || pg_temp.actor() || '|t|-'
+             AND pg_temp.live('r1-p29') = current_setting('r1.l29', true)
+             AND pg_temp.refused(pg_temp.rj('r1-p29', 'again'), 'NOT_SUBMITTED')
+             AND pg_temp.refused(pg_temp.ap('r1-p29'), 'NOT_SUBMITTED')
+             AND pg_temp.live('r1-p29') = current_setting('r1.l29', true)
        THEN 'PASS' ELSE 'FAIL' END;
 
 SELECT test, result FROM r ORDER BY test;

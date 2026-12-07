@@ -8,6 +8,10 @@
 
 BEGIN;
 
+-- 3. Approve / reject functions
+DROP FUNCTION IF EXISTS public.approve_ess_product_revision(uuid, uuid, timestamptz);
+DROP FUNCTION IF EXISTS public.reject_ess_product_revision(uuid, uuid, text, timestamptz);
+
 -- 2. Listing revisions table
 -- (nested IF: the table is only looked at when it exists, so a second run after the table is gone does not fail)
 DO $$
