@@ -71,7 +71,7 @@ VALUES ('00000000-0000-0000-0000-0000000000b1', 'CONTACT', 'r1 test', '999999999
 INSERT INTO public.web_intake_items (id, intake_id, line_no, item_type, item_name)
 VALUES ('00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000b1', 1, 'PRODUCT', 'r1 test item');
 
--- R1DB-01: new columns exist with the stated types
+-- R1DB-01: new columns exist with the stated types; the seller guard trigger exists; sellers_guard is service_role-only
 INSERT INTO r
 SELECT 'R1DB-01 new seller, enquiry-line and enquiry columns exist with the stated types',
        CASE WHEN (SELECT count(*) FROM (VALUES
@@ -97,6 +97,14 @@ SELECT 'R1DB-01 new seller, enquiry-line and enquiry columns exist with the stat
         AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.sellers'::regclass AND contype = 'f' AND confrelid = 'public.profiles'::regclass)
         AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.sellers'::regclass AND tgname = 'trg_sellers_guard' AND NOT tgisinternal)
         AND (SELECT proconfig = ARRAY['search_path=""'] FROM pg_proc WHERE oid = to_regprocedure('public.sellers_guard()'))
+        -- sellers_guard: only service_role may execute it (anon, authenticated and PUBLIC hold nothing; live's default ACL
+        -- would otherwise grant anon and authenticated EXECUTE when the function is created)
+        AND to_regprocedure('public.sellers_guard()') IS NOT NULL
+        AND NOT has_function_privilege('anon', 'public.sellers_guard()', 'EXECUTE')
+        AND NOT has_function_privilege('authenticated', 'public.sellers_guard()', 'EXECUTE')
+        AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                         WHERE p.oid = to_regprocedure('public.sellers_guard()') AND a.grantee = 0)
+        AND has_function_privilege('service_role', 'public.sellers_guard()', 'EXECUTE')
        THEN 'PASS' ELSE 'FAIL' END;
 
 -- R1DB-02: no seller can be deleted (ESS, or any other)
