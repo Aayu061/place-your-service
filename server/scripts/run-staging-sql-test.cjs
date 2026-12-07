@@ -8,11 +8,10 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const { Client } = require('pg');
 const { checkTestFile, evaluate } = require('./staging-sql-test-lib.cjs');
+const { isStagingUrl } = require('./staging-guard.cjs');
 
-const STAGING_REF = 'eqhnaarawjbnjikajfpz';
-const LIVE_REF = 'jvccvdxfilzlncbgiplk';
 const url = process.env.STAGING_DATABASE_URL || '';
-if (!url.includes(STAGING_REF) || url.includes(LIVE_REF)) {
+if (!isStagingUrl(url)) {
   console.error('Refusing to run: STAGING_DATABASE_URL is missing or does not point at the staging project.');
   process.exit(1);
 }
