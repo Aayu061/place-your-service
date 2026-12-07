@@ -118,7 +118,7 @@ describe('staging guard (shared with run-staging-sql-test.cjs)', () => {
   });
 
   it('connection options carry the three timeouts, and a mismatch is detected', () => {
-    expect(m.connectionOptions()).toBe('-c statement_timeout=30s -c lock_timeout=20s -c idle_in_transaction_session_timeout=60s');
+    expect(m.connectionOptions()).toBe('-c statement_timeout=30s -c lock_timeout=20s -c idle_in_transaction_session_timeout=1min');
     expect(m.settingsMismatches({ ...m.SESSION_SETTINGS })).toEqual([]);
     expect(m.settingsMismatches({ ...m.SESSION_SETTINGS, lock_timeout: '0' })).toEqual(['lock_timeout']);
     expect(m.settingsMismatches({})).toEqual(Object.keys(m.SESSION_SETTINGS));

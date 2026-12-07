@@ -131,7 +131,8 @@ function guardUrl(url) {
 }
 
 // Settings every connection must carry. Sent as startup options (-c ...) so they hold for the whole connection, then verified with SHOW.
-const SESSION_SETTINGS = { statement_timeout: '30s', lock_timeout: '20s', idle_in_transaction_session_timeout: '60s' };
+// Each value is written the way SHOW prints it (PostgreSQL prints 60s as "1min"), because the check compares text exactly.
+const SESSION_SETTINGS = { statement_timeout: '30s', lock_timeout: '20s', idle_in_transaction_session_timeout: '1min' };
 
 function connectionOptions(settings = SESSION_SETTINGS) {
   return Object.entries(settings).map(([k, v]) => `-c ${k}=${v}`).join(' ');
@@ -845,7 +846,7 @@ function formatRecoveryPlan(plan) {
 module.exports = {
   REVIEWED_CONSUMER_SHA256, bodySha256, MARKER_NAME, TEST_PHONE, TEST_PHONE_ALT, INTAKE_KEYS, ITEM_KEYS, OUTBOX_CONSUMERS, OUTBOX_INSERT_ONLY, VISIBILITY_MESSAGE,
   OUTBOX_DIFFERS_MESSAGE, DEFAULT_EVIDENCE_DIR, SQL, Abort,
-  parseArgs, resolveEvidenceDir, guardUrl, urlPort, POOLER_PORT, SESSION_SETTINGS, connectionOptions, settingsMismatches, fingerprintOf, buildItems, buildSubmission,
+  parseArgs, resolveEvidenceDir, guardUrl, urlPort, POOLER_PORT, SESSION_SETTINGS, connectionOptions, settingsMismatches, verifySessionSettings, fingerprintOf, buildItems, buildSubmission,
   sanitizeJournalEntry, journalPath, createJournal, readJournals,
   checkOutboxCode, lockVisibilityVerdict, pollForLockWait, checkOutboxUnclaimed, outboxEqual, sameResult,
   evaluateControlCase, evaluateCase, evaluateAcrossAll,
