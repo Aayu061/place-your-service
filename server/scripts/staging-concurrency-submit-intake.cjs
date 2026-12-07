@@ -108,11 +108,42 @@ function resolveEvidenceDir(opts, env) {
 }
 
 // Throws unless the URL is the staging project (same rule as run-staging-sql-test.cjs).
+// Supabase's transaction-mode pooler listens on 6543. It hands each statement to any server connection, so a session-level SET,
+// a session advisory lock or a plain BEGIN across calls would not hold, and the race this script shows would be meaningless.
+const POOLER_PORT = '6543';
+
+// Pure. Returns the port of a postgres URL as text ('' when none is written). Never echoes the URL.
+function urlPort(url) {
+  try { return new URL(url).port; } catch { throw new Error('Refusing to run: STAGING_DATABASE_URL cannot be parsed as a URL.'); }
+}
+
 function guardUrl(url) {
   if (!isStagingUrl(url)) {
     throw new Error('Refusing to run: STAGING_DATABASE_URL is missing or does not point at the staging project.');
   }
+  if (urlPort(url) === POOLER_PORT) {
+    throw new Error('Refusing to run: STAGING_DATABASE_URL uses port 6543 (the transaction-mode pooler). Session settings, locks and open transactions do not hold through it. Use the direct connection or the session pooler on port 5432.');
+  }
   return url;
+}
+
+// Settings every connection must carry. Sent as startup options (-c ...) so they hold for the whole connection, then verified with SHOW.
+const SESSION_SETTINGS = { statement_timeout: '30s', lock_timeout: '20s', idle_in_transaction_session_timeout: '60s' };
+
+function connectionOptions(settings = SESSION_SETTINGS) {
+  return Object.entries(settings).map(([k, v]) => `-c ${k}=${v}`).join(' ');
+}
+
+// Pure. `actual` = { name: value as SHOW returned it }. Returns the names that differ from the wanted values.
+function settingsMismatches(actual, settings = SESSION_SETTINGS) {
+  return Object.keys(settings).filter((k) => actual[k] !== settings[k]);
+}
+
+async function verifySessionSettings(c, name) {
+  const actual = {};
+  for (const k of Object.keys(SESSION_SETTINGS)) actual[k] = (await c.query(`SHOW ${k}`)).rows[0][k];
+  const bad = settingsMismatches(actual);
+  if (bad.length) throw new Abort(`connection ${name} does not carry the required session settings (${bad.join(', ')}): stopping`);
 }
 
 function sortedKeys(value) {
@@ -803,7 +834,7 @@ function formatRecoveryPlan(plan) {
 module.exports = {
   REVIEWED_CONSUMER_SHA256, bodySha256, MARKER_NAME, TEST_PHONE, TEST_PHONE_ALT, INTAKE_KEYS, ITEM_KEYS, OUTBOX_CONSUMERS, OUTBOX_INSERT_ONLY, VISIBILITY_MESSAGE,
   OUTBOX_DIFFERS_MESSAGE, DEFAULT_EVIDENCE_DIR, SQL, Abort,
-  parseArgs, resolveEvidenceDir, guardUrl, fingerprintOf, buildItems, buildSubmission,
+  parseArgs, resolveEvidenceDir, guardUrl, urlPort, POOLER_PORT, SESSION_SETTINGS, connectionOptions, settingsMismatches, fingerprintOf, buildItems, buildSubmission,
   sanitizeJournalEntry, journalPath, createJournal, readJournals,
   checkOutboxCode, lockVisibilityVerdict, pollForLockWait, checkOutboxUnclaimed, outboxEqual, sameResult,
   evaluateControlCase, evaluateCase, evaluateAcrossAll,
@@ -916,12 +947,12 @@ async function lockVisibilityPreflight({ A, B, C }) {
 
 async function connect(url, name) {
   const { Client } = require('pg');
-  const c = new Client({ connectionString: url, ssl: { rejectUnauthorized: false }, application_name: `r1-concurrency-${name}` });
+  const c = new Client({ connectionString: url, ssl: { rejectUnauthorized: false }, application_name: `r1-concurrency-${name}`, options: connectionOptions() });
   await c.connect();
   // A crashed run cannot hold locks or an open transaction for long; READ COMMITTED is checked, not assumed.
-  await c.query("SET statement_timeout = '30s'");
-  await c.query("SET lock_timeout = '20s'");
-  await c.query("SET idle_in_transaction_session_timeout = '60s'");
+  // The settings are asked for twice (startup options, then SET) and then read back: a pooler that drops either is caught here.
+  for (const [k, v] of Object.entries(SESSION_SETTINGS)) await c.query(`SET ${k} = '${v}'`);
+  try { await verifySessionSettings(c, name); } catch (e) { await c.end().catch(() => {}); throw e; }
   const iso = (await c.query('SHOW transaction_isolation')).rows[0].transaction_isolation;
   if (iso !== 'read committed') throw new Abort(`connection ${name} is not READ COMMITTED`);
   return c;
@@ -1033,10 +1064,11 @@ async function mainRecover(url, opts, dir) {
   const header = [`=== concurrency recovery ${opts.apply ? 'APPLY' : 'DRY RUN'} ${new Date().toISOString()}`];
   let ok = false;
   const { Client } = require('pg');
-  const db = new Client({ connectionString: url, ssl: { rejectUnauthorized: false }, application_name: 'r1-concurrency-recover' });
+  const db = new Client({ connectionString: url, ssl: { rejectUnauthorized: false }, application_name: 'r1-concurrency-recover', options: connectionOptions() });
   try {
     await db.connect();
-    await db.query("SET statement_timeout = '30s'");
+    for (const [k, v] of Object.entries(SESSION_SETTINGS)) await db.query(`SET ${k} = '${v}'`);
+    await verifySessionSettings(db, 'recover');
     const journal = readJournals(dir);
     emit(`RECOVERY journals=${journal.files.length} journal_enquiry_ids=${journal.intakeIds.size}`);
     const plan = await recoveryScan(db, journal);

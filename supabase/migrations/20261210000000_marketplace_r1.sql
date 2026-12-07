@@ -162,7 +162,7 @@ GRANT EXECUTE ON FUNCTION public.ess_product_revisions_touch() TO service_role;
 --   REVISION_NOT_FOUND  no revision with this id
 --   NOT_SUBMITTED       the revision is not SUBMITTED (e.g. already approved, rejected, withdrawn, or still a draft)
 --   STALE_REVISION      the revision's updated_at is not exactly p_expected_updated_at (it changed since the reviewer loaded it)
---   INVALID_PAYLOAD     payload is not an object, is empty, breaks the price rules (see below), has a key that is not one of the 21 listing fields, or NEW has no name
+--   INVALID_PAYLOAD     no actor (p_actor is NULL), payload is not an object, is empty, breaks the price rules (see below), has a key that is not one of the 21 listing fields, or NEW has no name
 --   SELLER_NOT_ACTIVE   the revision's seller is not ACTIVE
 --   PRODUCT_EXISTS      NEW, and a product with this id already exists
 --   PRODUCT_MISSING     CHANGE, and the product no longer exists
@@ -196,6 +196,9 @@ DECLARE
   v_before jsonb := '{}'::jsonb;
   v_cname  text;
 BEGIN
+  IF p_actor IS NULL THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: actor required' USING ERRCODE = 'P0001';
+  END IF;
   -- Lock the revision first, then (CHANGE) the live product, then check. A second approval waits here and then sees APPROVED.
   SELECT * INTO v_rev FROM public.ess_product_revisions WHERE id = p_revision FOR UPDATE;
   IF NOT FOUND THEN
@@ -319,6 +322,9 @@ AS $function$
 DECLARE
   v_rev public.ess_product_revisions%ROWTYPE;
 BEGIN
+  IF p_actor IS NULL THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: actor required' USING ERRCODE = 'P0001';
+  END IF;
   SELECT * INTO v_rev FROM public.ess_product_revisions WHERE id = p_revision FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'REVISION_NOT_FOUND: revision % does not exist', p_revision USING ERRCODE = 'P0001';

@@ -155,15 +155,15 @@ SELECT 'R1DB-05 close_reason, quoted_via, close_note, client_request_id and requ
              AND pg_temp.raises($q$UPDATE public.sellers SET created_from_intake_id = '00000000-0000-0000-0000-0000000000b1' WHERE is_first_party$q$, '23505')
        THEN 'PASS' ELSE 'FAIL' END;
 
--- R1DB-06: the API roles hold no privilege on sellers and web_intake_items; service_role keeps access
+-- R1DB-06: the API roles hold no privilege on sellers, web_intakes and web_intake_items; service_role keeps access
 INSERT INTO r
-SELECT 'R1DB-06 anon and authenticated hold no privilege on sellers and web_intake_items; service_role keeps access',
+SELECT 'R1DB-06 anon and authenticated hold no privilege on sellers, web_intakes and web_intake_items; service_role keeps access',
        CASE WHEN NOT EXISTS (
-              SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) who, unnest(ARRAY['sellers', 'web_intake_items']) t
+              SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) who, unnest(ARRAY['sellers', 'web_intakes', 'web_intake_items']) t
                WHERE has_table_privilege(who, 'public.' || t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
                   OR has_any_column_privilege(who, 'public.' || t, 'SELECT, INSERT, UPDATE, REFERENCES'))
              AND (SELECT bool_and(has_table_privilege('service_role', 'public.' || t, 'SELECT, INSERT, UPDATE, DELETE'))
-                    FROM unnest(ARRAY['sellers', 'web_intake_items']) t)
+                    FROM unnest(ARRAY['sellers', 'web_intakes', 'web_intake_items']) t)
        THEN 'PASS' ELSE 'FAIL' END;
 
 -- ===== Section 2: ess_product_revisions (R1DB-10 .. R1DB-16)
@@ -581,6 +581,10 @@ SELECT 'R1DB-28 anon, authenticated and PUBLIC cannot execute approve / reject; 
              AND pg_temp.rev('r1-p28', 'NEW', '{"name": "R1 anon"}') IS NOT NULL
              AND pg_temp.raises('SET LOCAL ROLE anon; ' || pg_temp.ap('r1-p28'), '42501')
              AND pg_temp.raises('SET LOCAL ROLE authenticated; ' || pg_temp.rj('r1-p28', 'no'), '42501')
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p28'$q$) = 'SUBMITTED'
+             -- a NULL actor is refused (a finished revision must name its reviewer): approve leaves it SUBMITTED, reject raises too
+             AND pg_temp.refused(format($f$SELECT public.approve_ess_product_revision(%L, NULL, %L)$f$, pg_temp.rid('r1-p28'), pg_temp.ts('r1-p28')), 'INVALID_PAYLOAD')
+             AND pg_temp.refused(format($f$SELECT public.reject_ess_product_revision(%L, NULL, 'no', %L)$f$, pg_temp.rid('r1-p28'), pg_temp.ts('r1-p28')), 'INVALID_PAYLOAD')
              AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p28'$q$) = 'SUBMITTED'
        THEN 'PASS' ELSE 'FAIL' END;
 

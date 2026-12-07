@@ -36,6 +36,25 @@ describe('staging guard (shared with run-staging-sql-test.cjs)', () => {
     expect(() => m.guardUrl('')).toThrow(/Refusing to run/);
   });
 
+  it('guardUrl refuses the transaction-mode pooler port 6543 before any connection, and accepts 5432 or no port', () => {
+    const at = (port: string) => `postgresql://postgres.${guard.STAGING_REF}:x@aws-0.pooler.supabase.com${port}/postgres`;
+    expect(() => m.guardUrl(at(':6543'))).toThrow(/port 6543/);
+    expect(() => m.guardUrl(at(':6543'))).not.toThrow(/x@/); // the message never echoes the URL
+    expect(m.guardUrl(at(':5432'))).toBe(at(':5432'));
+    expect(m.guardUrl(at(''))).toBe(at(''));
+    expect(m.urlPort(at(':6543'))).toBe(m.POOLER_PORT);
+  });
+
+  it('connection options carry the three timeouts, and a mismatch is detected', () => {
+    expect(m.connectionOptions()).toBe('-c statement_timeout=30s -c lock_timeout=20s -c idle_in_transaction_session_timeout=60s');
+    expect(m.settingsMismatches({ ...m.SESSION_SETTINGS })).toEqual([]);
+    expect(m.settingsMismatches({ ...m.SESSION_SETTINGS, lock_timeout: '0' })).toEqual(['lock_timeout']);
+    expect(m.settingsMismatches({})).toEqual(Object.keys(m.SESSION_SETTINGS));
+    const src = fs.readFileSync(SCRIPT_FILE, 'utf8');
+    expect(src).toContain('options: connectionOptions()');
+    expect(src).toContain('verifySessionSettings(c, name)');
+  });
+
   it('both scripts use the shared guard; the new script holds no project ref', () => {
     const runner = fs.readFileSync(RUNNER_FILE, 'utf8');
     expect(runner).toContain("require('./staging-guard.cjs')");
