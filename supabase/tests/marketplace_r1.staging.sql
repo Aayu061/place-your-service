@@ -96,6 +96,7 @@ SELECT 'R1DB-01 new seller, enquiry-line and enquiry columns exist with the stat
         AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.sellers'::regclass AND contype = 'f' AND confrelid = 'public.web_intakes'::regclass)
         AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.sellers'::regclass AND contype = 'f' AND confrelid = 'public.profiles'::regclass)
         AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.sellers'::regclass AND tgname = 'trg_sellers_guard' AND NOT tgisinternal)
+        AND (SELECT proconfig = ARRAY['search_path=""'] FROM pg_proc WHERE oid = to_regprocedure('public.sellers_guard()'))
        THEN 'PASS' ELSE 'FAIL' END;
 
 -- R1DB-02: no seller can be deleted (ESS, or any other)
@@ -292,6 +293,9 @@ SELECT 'R1DB-14 anon, authenticated and PUBLIC hold no privilege on ess_product_
                    SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                     WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'ess_product_revisions\_%' AND a.grantee = 0)
              AND (SELECT bool_and(has_function_privilege('service_role', p.oid, 'EXECUTE')) FROM pg_proc p
+                   WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'ess_product_revisions\_%')
+             -- both trigger functions run with an empty search_path
+             AND (SELECT bool_and(p.proconfig = ARRAY['search_path=""']) FROM pg_proc p
                    WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'ess_product_revisions\_%')
        THEN 'PASS' ELSE 'FAIL' END;
 
@@ -565,9 +569,9 @@ SELECT 'R1DB-27 each approval adds exactly one ESS_REVALIDATE outbox row (trg_es
              AND pg_temp.outbox() = 0
        THEN 'PASS' ELSE 'FAIL' END;
 
--- R1DB-28: only service_role may run the two functions; they run with the caller's rights and a fixed search_path
+-- R1DB-28: only service_role may run the two functions; they run with the caller's rights and an empty search_path
 INSERT INTO r
-SELECT 'R1DB-28 anon, authenticated and PUBLIC cannot execute approve / reject; service_role can; SECURITY INVOKER, search_path = public',
+SELECT 'R1DB-28 anon, authenticated and PUBLIC cannot execute approve / reject; service_role can; SECURITY INVOKER, search_path ""',
        CASE WHEN (SELECT count(*) FROM (VALUES (to_regprocedure('public.approve_ess_product_revision(uuid, uuid, timestamptz)')),
                                                (to_regprocedure('public.reject_ess_product_revision(uuid, uuid, text, timestamptz)'))) f(oid)
                    WHERE f.oid IS NOT NULL
@@ -576,7 +580,7 @@ SELECT 'R1DB-28 anon, authenticated and PUBLIC cannot execute approve / reject; 
                      AND has_function_privilege('service_role', f.oid, 'EXECUTE')
                      AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                                       WHERE p.oid = f.oid AND a.grantee = 0)
-                     AND (SELECT NOT prosecdef AND proconfig = ARRAY['search_path=public'] AND prorettype = CASE WHEN p.proname LIKE 'approve%' THEN 'jsonb'::regtype ELSE 'void'::regtype END
+                     AND (SELECT NOT prosecdef AND proconfig = ARRAY['search_path=""'] AND prorettype = CASE WHEN p.proname LIKE 'approve%' THEN 'jsonb'::regtype ELSE 'void'::regtype END
                             FROM pg_proc p WHERE p.oid = f.oid)) = 2
              AND pg_temp.rev('r1-p28', 'NEW', '{"name": "R1 anon"}') IS NOT NULL
              AND pg_temp.raises('SET LOCAL ROLE anon; ' || pg_temp.ap('r1-p28'), '42501')

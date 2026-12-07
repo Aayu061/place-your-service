@@ -1,7 +1,7 @@
 -- S14 R1 marketplace database changes (PR 1). Sections are appended task by task; every section is safe to run twice.
 -- Rollback: supabase/rollback/20261210_marketplace_r1_rollback.sql (undoes the sections in reverse order).
 -- Tests:    supabase/tests/marketplace_r1.staging.sql
--- New tables: RLS on, no policies, REVOKE ALL from anon and authenticated. New functions: EXECUTE for service_role only.
+-- New tables: RLS on, no policies, REVOKE ALL from anon and authenticated. New functions: SECURITY INVOKER, empty search_path (every table name is schema-qualified), EXECUTE for service_role only.
 
 -- ============================================================================
 -- 1. Seller verification columns, enquiry hand-over columns, the website's per-form id, the seller guard
@@ -43,7 +43,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_web_intakes_client_request
 CREATE OR REPLACE FUNCTION public.sellers_guard()
 RETURNS trigger
 LANGUAGE plpgsql
-SET search_path TO 'public', 'pg_temp'
+SET search_path TO ''
 AS $function$
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -106,7 +106,7 @@ CREATE INDEX IF NOT EXISTS idx_revisions_seller_status
 CREATE OR REPLACE FUNCTION public.ess_product_revisions_finished_immutable()
 RETURNS trigger
 LANGUAGE plpgsql
-SET search_path TO 'public', 'pg_temp'
+SET search_path TO ''
 AS $function$
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN
@@ -125,7 +125,7 @@ $function$;
 CREATE OR REPLACE FUNCTION public.ess_product_revisions_touch()
 RETURNS trigger
 LANGUAGE plpgsql
-SET search_path TO 'public', 'pg_temp'
+SET search_path TO ''
 AS $function$
 BEGIN
   -- clock_timestamp(), not now(): every update gets a new value, even two updates in one transaction. The approve and
@@ -177,7 +177,7 @@ CREATE OR REPLACE FUNCTION public.approve_ess_product_revision(p_revision uuid, 
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = public
+SET search_path TO ''
 AS $function$
 DECLARE
   -- The 21 listing fields: payload key -> ess_products column (as PRODUCT_COLUMNS in server/src/services/essAdmin.service.ts;
@@ -317,7 +317,7 @@ CREATE OR REPLACE FUNCTION public.reject_ess_product_revision(p_revision uuid, p
 RETURNS void
 LANGUAGE plpgsql
 SECURITY INVOKER
-SET search_path = public
+SET search_path TO ''
 AS $function$
 DECLARE
   v_rev public.ess_product_revisions%ROWTYPE;
