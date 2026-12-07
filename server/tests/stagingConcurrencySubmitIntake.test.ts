@@ -18,16 +18,85 @@ const HASH = 'a'.repeat(64);
 
 // ---------------------------------------------------------------------------------------------------------------------
 describe('staging guard (shared with run-staging-sql-test.cjs)', () => {
-  const staging = `postgresql://postgres.${guard.STAGING_REF}:x@aws-0.pooler.supabase.com:5432/postgres`;
-  const live = `postgresql://postgres.${guard.LIVE_REF}:x@aws-0.pooler.supabase.com:5432/postgres`;
+  const S = guard.STAGING_REF;
+  const L = guard.LIVE_REF;
+  const POOLER = 'aws-0-ap-south-1.pooler.supabase.com';
+  const staging = `postgresql://postgres.${S}:x@${POOLER}:5432/postgres`;
+  const stagingDirect = `postgresql://postgres:x@db.${S}.supabase.co:5432/postgres`;
+  const live = `postgresql://postgres.${L}:x@${POOLER}:5432/postgres`;
+  const liveDirect = `postgresql://postgres:x@db.${L}.supabase.co:5432/postgres`;
 
-  it('accepts only a URL with the staging ref and without the live ref', () => {
+  it('accepts the staging pooler (project named by the user) and the staging direct host', () => {
+    expect(guard.checkStagingUrl(staging)).toEqual({ ok: true, kind: 'pooler', port: '5432' });
+    expect(guard.checkStagingUrl(`postgresql://postgres.${S}:x@${POOLER}/postgres`)).toEqual({ ok: true, kind: 'pooler', port: '5432' });
+    expect(guard.checkStagingUrl(`postgres://postgres.${S}:x@aws-1-us-east-1.pooler.supabase.com:6543/postgres`)).toEqual({ ok: true, kind: 'pooler', port: '6543' });
+    expect(guard.checkStagingUrl(stagingDirect)).toEqual({ ok: true, kind: 'direct', port: '5432' });
     expect(guard.isStagingUrl(staging)).toBe(true);
+  });
+
+  it('refuses live URLs, and any URL that names the live ref anywhere', () => {
     expect(guard.isStagingUrl(live)).toBe(false);
-    expect(guard.isStagingUrl(`${staging}?x=${guard.LIVE_REF}`)).toBe(false);
-    expect(guard.isStagingUrl('')).toBe(false);
-    expect(guard.isStagingUrl(undefined)).toBe(false);
-    expect(guard.isStagingUrl('postgresql://localhost/postgres')).toBe(false);
+    expect(guard.isStagingUrl(liveDirect)).toBe(false);
+    expect(guard.isStagingUrl(`${staging}?x=${L}`)).toBe(false);
+    expect(guard.isStagingUrl(`postgresql://postgres.${S}:${L}@${POOLER}:5432/postgres`)).toBe(false);
+    expect(guard.isStagingUrl(`postgresql://postgres.${S}:x@${POOLER}:5432/${L}`)).toBe(false);
+  });
+
+  it('refuses the staging ref placed in the password, query, path, fragment or host of another database', () => {
+    const others = [
+      `postgresql://postgres:${S}@db.${L}.supabase.co:5432/postgres`, // live direct, staging ref as password
+      `postgresql://postgres.x:${S}@${POOLER}:5432/postgres`, // pooler, staging ref only in the password
+      `postgresql://postgres:${S}@evil.example.com:5432/postgres`, // unrelated host, password
+      `postgresql://postgres@evil.example.com:5432/postgres?ref=${S}`, // query
+      `postgresql://postgres@evil.example.com:5432/${S}`, // path (database name)
+      `postgresql://postgres@evil.example.com:5432/postgres#${S}`, // fragment
+      `postgresql://postgres.${S}:x@evil.example.com:5432/postgres`, // staging pooler user on an unrelated host
+      `postgresql://postgres:x@db.${S}.supabase.co.evil.example.com:5432/postgres`, // look-alike host
+      `postgresql://postgres:x@${S}.evil.example.com:5432/postgres`, // ref as a subdomain
+      `postgresql://postgres.${S}:x@aws-0-ap-south-1.pooler.supabase.com.evil.example:5432/postgres`, // look-alike pooler
+      `postgresql://postgres:x@localhost:5432/${S}`,
+    ];
+    for (const u of others) expect({ u, ok: guard.isStagingUrl(u) }).toEqual({ u, ok: false });
+  });
+
+  it('refuses query parameters pg would use to redirect the connection (host, port, user), and any other query', () => {
+    expect(guard.checkStagingUrl(`${staging}?host=evil.example.com`)).toMatchObject({ ok: false, reason: expect.stringMatching(/query/) });
+    expect(guard.checkStagingUrl(`${staging}?port=6543`).ok).toBe(false);
+    expect(guard.checkStagingUrl(`${staging}?user=postgres.${L}`).ok).toBe(false);
+    expect(guard.checkStagingUrl(`${staging}?sslmode=require`).ok).toBe(false);
+    expect(guard.checkStagingUrl(`${stagingDirect}?host=evil.example.com`).ok).toBe(false);
+  });
+
+  it('refuses the wrong user or port for the recognised hosts', () => {
+    expect(guard.isStagingUrl(`postgresql://postgres:x@${POOLER}:5432/postgres`)).toBe(false); // pooler needs postgres.<ref>
+    expect(guard.isStagingUrl(`postgresql://other.${S}:x@${POOLER}:5432/postgres`)).toBe(false);
+    expect(guard.isStagingUrl(`postgresql://postgres.${S}:x@db.${S}.supabase.co:5432/postgres`)).toBe(false); // direct needs postgres
+    expect(guard.isStagingUrl(`postgresql://postgres:x@db.${S}.supabase.co:6543/postgres`)).toBe(false);
+    expect(guard.isStagingUrl(`postgresql://postgres.${S}:x@${POOLER}:1234/postgres`)).toBe(false);
+  });
+
+  it('refuses missing, malformed and non-postgres URLs', () => {
+    for (const u of ['', '   ', undefined, null, 42, 'not a url', `http://postgres.${S}:x@${POOLER}:5432/postgres`,
+      `postgresql://postgres.${S}:%E0%A4%A@${POOLER}:5432/postgres`, 'postgresql://localhost/postgres']) {
+      expect(guard.isStagingUrl(u as any)).toBe(false);
+    }
+  });
+
+  it('refusal reasons never contain any part of the URL', () => {
+    const secret = 'Sup3rS3cretPw';
+    const urls = [
+      `postgresql://postgres:${secret}@evil.example.com:5432/postgres`,
+      `postgresql://postgres.${S}:${secret}@${POOLER}:5432/postgres?host=evil.example.com`,
+      `postgresql://postgres:${secret}@db.${L}.supabase.co:5432/postgres`,
+      `postgresql://postgres.${S}:${secret}@${POOLER}:1234/postgres`,
+    ];
+    for (const u of urls) {
+      const r = guard.checkStagingUrl(u);
+      expect(r.ok).toBe(false);
+      for (const part of [secret, 'evil', S, L, POOLER, 'postgres:']) expect(r.reason).not.toContain(part);
+      expect(() => m.guardUrl(u)).toThrow(/Refusing to run/);
+      try { m.guardUrl(u); } catch (e: any) { for (const part of [secret, 'evil', S, L]) expect(e.message).not.toContain(part); }
+    }
   });
 
   it('guardUrl throws the same refusal message as the SQL test runner', () => {
@@ -37,12 +106,15 @@ describe('staging guard (shared with run-staging-sql-test.cjs)', () => {
   });
 
   it('guardUrl refuses the transaction-mode pooler port 6543 before any connection, and accepts 5432 or no port', () => {
-    const at = (port: string) => `postgresql://postgres.${guard.STAGING_REF}:x@aws-0.pooler.supabase.com${port}/postgres`;
+    const at = (port: string) => `postgresql://postgres.${guard.STAGING_REF}:x@${POOLER}${port}/postgres`;
     expect(() => m.guardUrl(at(':6543'))).toThrow(/port 6543/);
     expect(() => m.guardUrl(at(':6543'))).not.toThrow(/x@/); // the message never echoes the URL
     expect(m.guardUrl(at(':5432'))).toBe(at(':5432'));
     expect(m.guardUrl(at(''))).toBe(at(''));
+    expect(m.guardUrl(stagingDirect)).toBe(stagingDirect);
     expect(m.urlPort(at(':6543'))).toBe(m.POOLER_PORT);
+    // 6543 smuggled in through a query parameter (pg would use it) is refused too, before the port check is even reached
+    expect(() => m.guardUrl(`${at(':5432')}?port=6543`)).toThrow(/Refusing to run/);
   });
 
   it('connection options carry the three timeouts, and a mismatch is detected', () => {
@@ -58,7 +130,9 @@ describe('staging guard (shared with run-staging-sql-test.cjs)', () => {
   it('both scripts use the shared guard; the new script holds no project ref', () => {
     const runner = fs.readFileSync(RUNNER_FILE, 'utf8');
     expect(runner).toContain("require('./staging-guard.cjs')");
-    expect(runner).toContain('if (!isStagingUrl(url))');
+    expect(runner).toContain('const urlCheck = checkStagingUrl(url);');
+    expect(runner).toContain('if (!urlCheck.ok)');
+    expect(fs.readFileSync(SCRIPT_FILE, 'utf8')).not.toMatch(/isStagingUrl\(/); // the script uses checkStagingUrl (its port)
     const script = fs.readFileSync(SCRIPT_FILE, 'utf8');
     expect(script).not.toContain(guard.STAGING_REF);
     expect(script).not.toContain(guard.LIVE_REF);
@@ -160,17 +234,26 @@ describe('payloads', () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-describe('journal (ids only, appendFileSync per line)', () => {
+describe('journal (ids only, one fsync-ed line per entry)', () => {
   let dir: string;
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r1-journal-')); });
   afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
-  it('writes one flushed JSON line per entry with ids only', () => {
+  // A real fs that records the calls in order.
+  const recordingFs = (ops: string[], calls: string[], failFsync = false) => ({
+    openSync: (f: string, flag: string) => { ops.push(`open:${flag}`); return fs.openSync(f, flag); },
+    writeSync: (fd: number, s: string) => { ops.push('write'); calls.push(s); return fs.writeSync(fd, s); },
+    fsyncSync: (fd: number) => { ops.push('fsync'); if (failFsync) throw new Error('EIO: fsync failed'); return fs.fsyncSync(fd); },
+    closeSync: (fd: number) => { ops.push('close'); return fs.closeSync(fd); },
+  });
+
+  it('writes one JSON line per entry with ids only, and fsyncs it before append returns', () => {
     const calls: string[] = [];
-    const fakeFs = { appendFileSync: (f: string, s: string) => { calls.push(s); fs.appendFileSync(f, s); } };
-    const j = m.createJournal(dir, RUN, fakeFs);
+    const ops: string[] = [];
+    const j = m.createJournal(dir, RUN, recordingFs(ops, calls));
     j.append({ case: 1, role: 'A', phase: 'begin', clientRequestId: uuid(1) });
     j.append({ case: 1, role: 'A', phase: 'pre-commit', clientRequestId: uuid(1), intakeIds: [uuid(2)] });
+    expect(ops).toEqual(['open:a', 'write', 'fsync', 'close', 'open:a', 'write', 'fsync', 'close']);
     expect(calls).toHaveLength(2);
     expect(calls.every((c) => c.endsWith('\n') && c.split('\n').length === 2)).toBe(true);
     const text = fs.readFileSync(j.file, 'utf8');
@@ -178,6 +261,18 @@ describe('journal (ids only, appendFileSync per line)', () => {
     expect(JSON.parse(text.split('\n')[1])).toEqual({ runId: RUN, case: 1, role: 'A', phase: 'pre-commit', clientRequestId: uuid(1), intakeIds: [uuid(2)] });
     expect(text).not.toContain(m.TEST_PHONE);
     expect(text).not.toContain(m.MARKER_NAME);
+  });
+
+  it('a failed fsync throws (so the caller never reaches COMMIT) and still closes the file', () => {
+    const ops: string[] = [];
+    const j = m.createJournal(dir, RUN, recordingFs(ops, [], true));
+    expect(() => j.append({ case: 1, role: 'A', phase: 'pre-commit', clientRequestId: uuid(1), intakeIds: [uuid(2)] })).toThrow(/fsync failed/);
+    expect(ops).toEqual(['open:a', 'write', 'fsync', 'close']);
+    // in the script, the pre-commit append comes before COMMIT inside commitWithJournal
+    const src = fs.readFileSync(SCRIPT_FILE, 'utf8');
+    const body = src.slice(src.indexOf('async function prepareCommit'), src.indexOf('async function runControlCase'));
+    expect(body.indexOf("phase: 'pre-commit'")).toBeGreaterThan(0);
+    expect(body.indexOf("phase: 'pre-commit'")).toBeLessThan(body.indexOf("db.query('COMMIT')"));
   });
 
   it('refuses any name, phone, number or tracking code, and anything that is not an id', () => {

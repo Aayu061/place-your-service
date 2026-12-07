@@ -23,7 +23,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { isStagingUrl } = require('./staging-guard.cjs');
+const { checkStagingUrl } = require('./staging-guard.cjs');
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Constants
@@ -117,11 +117,14 @@ function urlPort(url) {
   try { return new URL(url).port; } catch { throw new Error('Refusing to run: STAGING_DATABASE_URL cannot be parsed as a URL.'); }
 }
 
+// The port tested is the one the shared guard validated, i.e. the port pg will really use (the guard refuses query strings
+// such as ?port=, and checks that pg's own parser reads the same port as the URL).
 function guardUrl(url) {
-  if (!isStagingUrl(url)) {
-    throw new Error('Refusing to run: STAGING_DATABASE_URL is missing or does not point at the staging project.');
+  const check = checkStagingUrl(url);
+  if (!check.ok) {
+    throw new Error(`Refusing to run: STAGING_DATABASE_URL is missing or does not point at the staging project (${check.reason}).`);
   }
-  if (urlPort(url) === POOLER_PORT) {
+  if (check.port === POOLER_PORT || urlPort(url) === POOLER_PORT) {
     throw new Error('Refusing to run: STAGING_DATABASE_URL uses port 6543 (the transaction-mode pooler). Session settings, locks and open transactions do not hold through it. Use the direct connection or the session pooler on port 5432.');
   }
   return url;
@@ -189,7 +192,7 @@ function buildSubmission({ intakeNumber, clientRequestId, phone = TEST_PHONE, it
   return { intake, items, clientRequestId, fingerprint };
 }
 
-// --- Journal (Safeguard 3): ids only, one JSON line per entry, flushed with appendFileSync before each COMMIT ----------
+// --- Journal (Safeguard 3): ids only, one JSON line per entry, written and fsync'ed before each COMMIT ----------
 const JOURNAL_KEYS = ['runId', 'case', 'role', 'phase', 'clientRequestId', 'intakeIds'];
 const JOURNAL_PHASES = ['begin', 'pre-commit', 'committed'];
 
@@ -220,9 +223,17 @@ function createJournal(dir, runId, fsImpl = fs) {
   const file = journalPath(dir, runId);
   return {
     file,
+    // Durable: the line is written and fsync'ed (file data to the disk, not only to the OS cache) before append returns, so it
+    // is on disk before the caller's COMMIT. Any write or fsync error throws, and the caller then does not COMMIT.
     append(entry) {
       const clean = sanitizeJournalEntry({ ...entry, runId });
-      fsImpl.appendFileSync(file, JSON.stringify(clean) + '\n'); // synchronous: on disk before the caller's COMMIT
+      const fd = fsImpl.openSync(file, 'a');
+      try {
+        fsImpl.writeSync(fd, JSON.stringify(clean) + '\n');
+        fsImpl.fsyncSync(fd);
+      } finally {
+        fsImpl.closeSync(fd);
+      }
       return clean;
     },
   };

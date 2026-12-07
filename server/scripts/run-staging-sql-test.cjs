@@ -8,11 +8,13 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const { Client } = require('pg');
 const { checkTestFile, evaluate } = require('./staging-sql-test-lib.cjs');
-const { isStagingUrl } = require('./staging-guard.cjs');
+const { checkStagingUrl } = require('./staging-guard.cjs');
 
 const url = process.env.STAGING_DATABASE_URL || '';
-if (!isStagingUrl(url)) {
-  console.error('Refusing to run: STAGING_DATABASE_URL is missing or does not point at the staging project.');
+const urlCheck = checkStagingUrl(url);
+if (!urlCheck.ok) {
+  // urlCheck.reason is a fixed text: it never contains the URL, user, password or host.
+  console.error(`Refusing to run: STAGING_DATABASE_URL is missing or does not point at the staging project (${urlCheck.reason}).`);
   process.exit(1);
 }
 
