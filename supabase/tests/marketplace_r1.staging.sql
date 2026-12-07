@@ -402,7 +402,7 @@ SELECT 'R1DB-20 approving a NEW revision creates the product (revision seller, p
              AND pg_temp.val(format($f$SELECT concat_ws('|', status, before, reviewed_by, reviewed_at IS NOT NULL) FROM public.ess_product_revisions WHERE id = %L$f$, pg_temp.rid('r1-p20')))
                  = 'APPROVED|{}|' || pg_temp.actor() || '|t'
              -- a missing key takes the column default; a NEW revision without a name is refused
-             AND pg_temp.rev('r1-p20b', 'NEW', '{"name": "R1 minimal"}') IS NOT NULL
+             AND pg_temp.rev('r1-p20b', 'NEW', '{"name": "R1 minimal", "isCustomQuote": true}') IS NOT NULL
              AND pg_temp.svc(pg_temp.ap('r1-p20b'))::jsonb = '{"productId": "r1-p20b", "kind": "NEW"}'
              AND pg_temp.val($q$SELECT concat_ws('|', category, price, key_features, space_type, coalesce(price_display, 'null'), is_published)
                                 FROM public.ess_products WHERE id = 'r1-p20b'$q$) = 'new_ac|0.00|{}|all|null|t'
@@ -417,13 +417,13 @@ SELECT 'R1DB-20 approving a NEW revision creates the product (revision seller, p
 -- R1DB-21: approve CHANGE writes exactly the payload columns and keeps the old values in before (camelCase, payload shape)
 INSERT INTO r
 SELECT 'R1DB-21 approving a CHANGE revision updates only the payload columns; before holds the old values of exactly those keys',
-       CASE WHEN pg_temp.rev('r1-p21', 'CHANGE', '{"price": 100000, "modelNumber": "M2", "keyFeatures": ["new1"]}') IS NOT NULL
+       CASE WHEN pg_temp.rev('r1-p21', 'CHANGE', '{"price": 100000, "mrp": 200000, "modelNumber": "M2", "keyFeatures": ["new1"]}') IS NOT NULL
              AND pg_temp.svc(pg_temp.ap('r1-p21'))::jsonb = '{"productId": "r1-p21", "kind": "CHANGE"}'
              AND pg_temp.val($q$SELECT concat_ws('|', price, price_display, model_number, key_features, mrp, name, description, seller_id, updated_at > '2021-01-01')
                                 FROM public.ess_products WHERE id = 'r1-p21'$q$)
-                 = '100000.00|₹1,00,000|M2|{new1}|40000.00|r1 test product r1-p21|as live|00000000-0000-0000-0000-0000000000a3|t'
-             AND pg_temp.val(format($f$SELECT (before->>'price')::numeric = 31490 AND before->>'modelNumber' = 'M1' AND before->'keyFeatures' = '["old1", "old2"]'
-                                              AND (SELECT count(*) FROM jsonb_object_keys(before)) = 3 AND status = 'APPROVED'
+                 = '100000.00|₹1,00,000|M2|{new1}|200000.00|r1 test product r1-p21|as live|00000000-0000-0000-0000-0000000000a3|t'
+             AND pg_temp.val(format($f$SELECT (before->>'price')::numeric = 31490 AND before->>'modelNumber' = 'M1' AND (before->>'mrp')::numeric = 40000 AND before->'keyFeatures' = '["old1", "old2"]'
+                                              AND (SELECT count(*) FROM jsonb_object_keys(before)) = 4 AND status = 'APPROVED'
                                          FROM public.ess_product_revisions WHERE id = %L$f$, pg_temp.rid('r1-p21'))) = 'true'
              -- CHANGE for a product that was deleted
              AND pg_temp.rev('r1-p21m', 'CHANGE', '{"price": 1}') IS NOT NULL
@@ -438,7 +438,7 @@ SELECT 'R1DB-21 approving a CHANGE revision updates only the payload columns; be
 -- R1DB-22: a revision is approved once; a second call (or a DRAFT) is refused
 INSERT INTO r
 SELECT 'R1DB-22 approving the same revision twice: the second call raises NOT_SUBMITTED; a DRAFT cannot be approved',
-       CASE WHEN pg_temp.rev('r1-p22', 'NEW', '{"name": "R1 twice"}') IS NOT NULL
+       CASE WHEN pg_temp.rev('r1-p22', 'NEW', '{"name": "R1 twice", "price": 100}') IS NOT NULL
              AND pg_temp.svc(pg_temp.ap('r1-p22')) IS NOT NULL
              AND pg_temp.refused(pg_temp.ap('r1-p22'), 'NOT_SUBMITTED')
              AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p22'$q$) = '1'
@@ -450,12 +450,12 @@ SELECT 'R1DB-22 approving the same revision twice: the second call raises NOT_SU
 -- R1DB-23: the caller must name the revision's exact updated_at; any later edit makes an older value stale
 INSERT INTO r
 SELECT 'R1DB-23 a stale or missing p_expected_updated_at raises STALE_REVISION; every revision update moves updated_at',
-       CASE WHEN pg_temp.rev('r1-p23', 'NEW', '{"name": "R1 stale"}') IS NOT NULL
+       CASE WHEN pg_temp.rev('r1-p23', 'NEW', '{"name": "R1 stale", "price": 100}') IS NOT NULL
              AND pg_temp.refused(pg_temp.ap('r1-p23', (pg_temp.ts('r1-p23')::timestamptz - interval '1 microsecond')::text), 'STALE_REVISION')
              AND pg_temp.refused(pg_temp.ap('r1-p23', NULL, false), 'STALE_REVISION')
              -- an edit after the reviewer loaded it: the old value is stale (updated_at moves even inside one transaction)
              AND pg_temp.val($q$SELECT 'saved' FROM (SELECT set_config('r1.t23', pg_temp.ts('r1-p23'), true)) x$q$) = 'saved'
-             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 stale 2"}' WHERE product_id = 'r1-p23'$q$)
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 stale 2", "price": 100}' WHERE product_id = 'r1-p23'$q$)
              AND pg_temp.ts('r1-p23') <> current_setting('r1.t23', true)
              AND pg_temp.refused(pg_temp.ap('r1-p23', current_setting('r1.t23', true)), 'STALE_REVISION')
              AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p23'$q$) = 'SUBMITTED'
@@ -503,17 +503,41 @@ SELECT 'R1DB-26 a failing approval leaves the product and the revision unchanged
              AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p26n'$q$) = '0'
              AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p26n'$q$) = 'SUBMITTED'
              -- keys outside the listing fields (a column name, a non-listing field, a typo), a non-object, an empty change
-             AND pg_temp.rev('r1-p26k', 'NEW', '{"name": "R1 key", "seller_id": "00000000-0000-0000-0000-0000000000a4"}') IS NOT NULL
+             AND pg_temp.rev('r1-p26k', 'NEW', '{"name": "R1 key", "price": 1, "seller_id": "00000000-0000-0000-0000-0000000000a4"}') IS NOT NULL
              AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
-             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 key", "isPublished": false}' WHERE product_id = 'r1-p26k'$q$)
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 key", "price": 1, "isPublished": false}' WHERE product_id = 'r1-p26k'$q$)
              AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
-             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 key", "model_number": "x"}' WHERE product_id = 'r1-p26k'$q$)
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 key", "price": 1, "model_number": "x"}' WHERE product_id = 'r1-p26k'$q$)
              AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
              AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '["name"]' WHERE product_id = 'r1-p26k'$q$)
              AND pg_temp.refused(pg_temp.ap('r1-p26k'), 'INVALID_PAYLOAD')
              AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p26k'$q$) = '0'
              AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{}' WHERE product_id = 'r1-p26'$q$)
              AND pg_temp.refused(pg_temp.ap('r1-p26'), 'INVALID_PAYLOAD')
+             -- money rule on the resulting row: CHANGE price above the live mrp (40000) is refused, nothing changes
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"price": 40000.01}' WHERE product_id = 'r1-p26'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p26'), 'INVALID_PAYLOAD')
+             AND pg_temp.live('r1-p26') = current_setting('r1.l26', true)
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p26'$q$) = 'SUBMITTED'
+             -- NEW without a price (not a custom quote) would publish at 0: refused, no product left, revision still SUBMITTED
+             AND pg_temp.rev('r1-p26m', 'NEW', '{"name": "R1 no price"}') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p26m'), 'INVALID_PAYLOAD')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p26m'$q$) = '0'
+             AND pg_temp.val($q$SELECT status FROM public.ess_product_revisions WHERE product_id = 'r1-p26m'$q$) = 'SUBMITTED'
+             -- above 10000000 refused; 10000000 allowed; 0 refused unless custom quote; negative refused
+             AND pg_temp.rev('r1-p26h', 'NEW', '{"name": "R1 too dear", "price": 10000000.01}') IS NOT NULL
+             AND pg_temp.refused(pg_temp.ap('r1-p26h'), 'INVALID_PAYLOAD')
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 zero", "price": 0}' WHERE product_id = 'r1-p26h'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p26h'), 'INVALID_PAYLOAD')
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 neg", "price": -5, "isCustomQuote": true}' WHERE product_id = 'r1-p26h'$q$)
+             AND pg_temp.refused(pg_temp.ap('r1-p26h'), 'INVALID_PAYLOAD')
+             AND pg_temp.val($q$SELECT count(*) FROM public.ess_products WHERE id = 'r1-p26h'$q$) = '0'
+             AND pg_temp.works($q$UPDATE public.ess_product_revisions SET payload = '{"name": "R1 max", "price": 10000000}' WHERE product_id = 'r1-p26h'$q$)
+             AND pg_temp.svc(pg_temp.ap('r1-p26h'))::jsonb = '{"productId": "r1-p26h", "kind": "NEW"}'
+             -- NEW custom quote without a price (price on request) is approved
+             AND pg_temp.rev('r1-p26c', 'NEW', '{"name": "R1 on request", "isCustomQuote": true}') IS NOT NULL
+             AND pg_temp.svc(pg_temp.ap('r1-p26c'))::jsonb = '{"productId": "r1-p26c", "kind": "NEW"}'
+             AND pg_temp.val($q$SELECT is_custom_quote::text FROM public.ess_products WHERE id = 'r1-p26c'$q$) = 'true'
              -- a revision id that does not exist
              AND pg_temp.refused(format($f$SELECT public.approve_ess_product_revision(gen_random_uuid(), %L, now())::text$f$, pg_temp.actor()), 'REVISION_NOT_FOUND')
        THEN 'PASS' ELSE 'FAIL' END;

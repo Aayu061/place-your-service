@@ -162,7 +162,7 @@ GRANT EXECUTE ON FUNCTION public.ess_product_revisions_touch() TO service_role;
 --   REVISION_NOT_FOUND  no revision with this id
 --   NOT_SUBMITTED       the revision is not SUBMITTED (e.g. already approved, rejected, withdrawn, or still a draft)
 --   STALE_REVISION      the revision's updated_at is not exactly p_expected_updated_at (it changed since the reviewer loaded it)
---   INVALID_PAYLOAD     payload is not an object, is empty, has a key that is not one of the 21 listing fields, or NEW has no name
+--   INVALID_PAYLOAD     payload is not an object, is empty, breaks the price rules (see below), has a key that is not one of the 21 listing fields, or NEW has no name
 --   SELLER_NOT_ACTIVE   the revision's seller is not ACTIVE
 --   PRODUCT_EXISTS      NEW, and a product with this id already exists
 --   PRODUCT_MISSING     CHANGE, and the product no longer exists
@@ -291,6 +291,16 @@ BEGIN
     space_type        = CASE WHEN v_p ? 'spaceType'        THEN v_p ->> 'spaceType'                ELSE space_type END,
     ideal_for         = CASE WHEN v_p ? 'idealFor'         THEN v_p ->> 'idealFor'                 ELSE ideal_for END
   WHERE id = v_rev.product_id;
+
+  -- Money rule on the RESULTING row (NEW: defaults plus payload; CHANGE: live values merged with the payload). No CHECK exists
+  -- on ess_products, and approving is what publishes the listing. price <= 10000000; price > 0 unless is_custom_quote (price
+  -- on request: 0 allowed); and when mrp is set and price > 0, price <= mrp. A refusal undoes the whole call.
+  SELECT * INTO v_live FROM public.ess_products WHERE id = v_rev.product_id;
+  IF v_live.price IS NULL OR v_live.price > 10000000 OR v_live.price < 0
+     OR (v_live.price = 0 AND NOT coalesce(v_live.is_custom_quote, false))
+     OR (v_live.mrp IS NOT NULL AND v_live.price > 0 AND v_live.price > v_live.mrp) THEN
+    RAISE EXCEPTION 'INVALID_PAYLOAD: price must be above 0 (0 only for a custom quote), at most 10000000, and not above the mrp' USING ERRCODE = 'P0001';
+  END IF;
 
   UPDATE public.ess_product_revisions
      SET status = 'APPROVED', before = v_before, reviewed_at = now(), reviewed_by = p_actor
