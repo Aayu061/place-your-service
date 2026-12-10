@@ -839,3 +839,113 @@ describe('seller AC enquiries (ESS admin)', () => {
     expect(db.web_intake_items[0].line_status).toBe('CANCELLED');
   });
 });
+
+/* ================================================================== S14 F1: marketplace switch */
+describe('marketplace switch (MARKETPLACE_ENABLED)', () => {
+  const OUT1_SELLER = {
+    seller_code: 'OUT1', legal_name: 'Outside Dealer Pvt Ltd', trade_name: 'Outside Dealer', gstin: '27AAAAA0000A1Z5',
+    address: 'Thane', phone: '+91 9000000001', email: 'dealer@example.com', grievance_officer_name: 'G Officer',
+    grievance_officer_email: 'grievance@example.com', grievance_officer_phone: null, return_policy: '7 days', is_first_party: false, status: 'ACTIVE',
+  };
+  const original = process.env.MARKETPLACE_ENABLED;
+  const setSwitch = (v: string | undefined) => {
+    if (v === undefined) delete process.env.MARKETPLACE_ENABLED;
+    else process.env.MARKETPLACE_ENABLED = v;
+  };
+  const enquiry = (productId: string, kind: 'PRODUCT_ENQUIRY' | 'BASKET' = 'PRODUCT_ENQUIRY') =>
+    signed(
+      'post',
+      '/api/v1/ess/intakes',
+      {
+        kind,
+        externalReferenceId: `mkt-${++counter}`,
+        contact: { name: 'Priya Shah', phone: '+91 98200 11122' },
+        consent: { privacy: true },
+        items: [{ type: 'PRODUCT', productId }],
+      },
+      { 'Idempotency-Key': `mkt-key-${counter}-abcdefgh` },
+    );
+
+  beforeEach(() => {
+    db.sellers.push({ id: 'seller-out1', ...OUT1_SELLER });
+    db.ess_products.push({
+      id: 'out1-ac', name: 'Dealer 1.5T Split', category: 'new_ac', price: 39000, mrp: 45000, in_stock: true, is_published: true,
+      seller_id: 'seller-out1', display_order: 2, seller: OUT1_SELLER,
+    });
+  });
+  afterEach(() => setSwitch(original));
+
+  it('F1-03 switch off (unset or not exactly "true"): an outside seller\'s product is not listed and does not open', async () => {
+    for (const v of [undefined, 'false', '1', 'yes', '']) {
+      setSwitch(v);
+      const list = await signed('get', '/api/v1/ess/products');
+      expect(list.status).toBe(200);
+      expect(list.body.data.products.map((p: any) => p.id)).toEqual(['lg-15']);
+      expect((await signed('get', '/api/v1/ess/products/out1-ac')).status).toBe(404);
+    }
+  });
+
+  it('F1-04 switch off: a basket or enquiry with it → 422 "This AC is no longer available", nothing stored', async () => {
+    setSwitch(undefined);
+    for (const kind of ['BASKET', 'PRODUCT_ENQUIRY'] as const) {
+      const res = await enquiry('out1-ac', kind);
+      expect(res.status).toBe(422);
+      expect(res.body.error.details).toEqual([expect.objectContaining({ field: 'items.0.productId', message: 'This AC is no longer available' })]);
+    }
+    expect(db.web_intakes).toHaveLength(0);
+    expect(db.web_intake_items).toHaveLength(0);
+  });
+
+  it('F1-05 switch on: listed with its seller, opens, and an enquiry is accepted with seller_id = OUT1', async () => {
+    setSwitch(' TRUE ');
+    const list = await signed('get', '/api/v1/ess/products');
+    expect(list.body.data.products.map((p: any) => p.id)).toEqual(['lg-15', 'out1-ac']);
+    const one = await signed('get', '/api/v1/ess/products/out1-ac');
+    expect(one.status).toBe(200);
+    expect(one.body.data).toMatchObject({ id: 'out1-ac', price: 39000, seller: { code: 'OUT1', isFirstParty: false } });
+    const res = await enquiry('out1-ac');
+    expect(res.status).toBe(201);
+    expect(db.web_intake_items).toEqual([
+      expect.objectContaining({ item_type: 'PRODUCT', product_id: 'out1-ac', seller_id: 'seller-out1', item_name: 'Dealer 1.5T Split' }),
+    ]);
+  });
+
+  it('F1-05 switch on still hides an outside product that is unpublished or whose seller is not ACTIVE', async () => {
+    setSwitch('true');
+    db.ess_products.push(
+      { id: 'out1-hidden', name: 'Hidden', category: 'new_ac', price: 1, in_stock: true, is_published: false, seller_id: 'seller-out1', seller: OUT1_SELLER },
+      { id: 'out2-susp', name: 'Suspended', category: 'new_ac', price: 1, in_stock: true, is_published: true, seller_id: 'seller-out2', seller: { ...OUT1_SELLER, seller_code: 'OUT2', status: 'SUSPENDED' } },
+    );
+    const list = await signed('get', '/api/v1/ess/products');
+    expect(list.body.data.products.map((p: any) => p.id)).toEqual(['lg-15', 'out1-ac']);
+    expect((await signed('get', '/api/v1/ess/products/out1-hidden')).status).toBe(404);
+    expect((await signed('get', '/api/v1/ess/products/out2-susp')).status).toBe(404);
+    expect((await enquiry('out2-susp')).status).toBe(422);
+  });
+
+  it('F1-06 an ESS product gives an identical response with the switch on and off', async () => {
+    const snapshot = async (v: string | undefined) => {
+      setSwitch(v);
+      const list = await signed('get', '/api/v1/ess/products');
+      const one = await signed('get', '/api/v1/ess/products/lg-15');
+      const res = await enquiry('lg-15');
+      const line = db.web_intake_items.at(-1)!;
+      const { intake_id: _i, id: _id, ...lineShape } = line;
+      return {
+        listed: list.body.data.products.find((p: any) => p.id === 'lg-15'),
+        oneStatus: one.status,
+        one: one.body.data,
+        enquiryStatus: res.status,
+        line: lineShape,
+      };
+    };
+    const off = await snapshot(undefined);
+    const on = await snapshot('true');
+    expect(off.oneStatus).toBe(200);
+    expect(off.enquiryStatus).toBe(201);
+    expect(on).toEqual(off);
+    expect(JSON.stringify(on.one)).toBe(JSON.stringify(off.one));
+    // Unpublished ESS products stay hidden either way.
+    expect((await signed('get', '/api/v1/ess/products/hidden')).status).toBe(404);
+  });
+});

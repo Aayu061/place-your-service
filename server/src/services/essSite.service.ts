@@ -10,6 +10,7 @@ import {
 } from '../domain/customerStatus.js';
 import { firstNameOnly } from './notifications/customerEmailTemplates.js';
 import type { PriceSnapshot } from './basketPricing.js';
+import { isMarketplaceEnabled, isSellable } from './marketplace/sellable.js';
 
 /**
  * Read-only data the ESS website needs (signed /api/v1/ess routes): products with seller
@@ -96,9 +97,10 @@ export function mapSeller(s: any): EssSellerDisclosure {
   };
 }
 
-export function mapProduct(row: any): EssProductDto | null {
+/** Null unless the product is sellable (S14 F1: one rule, `isSellable`, behind MARKETPLACE_ENABLED). */
+export function mapProduct(row: any, marketplaceOn: boolean): EssProductDto | null {
   const seller = one(row.seller) as any;
-  if (!seller || seller.status !== 'ACTIVE' || row.is_published === false) return null;
+  if (!isSellable(row, seller, marketplaceOn)) return null;
   const price = numOrNull(row.price);
   return {
     id: row.id,
@@ -204,13 +206,14 @@ class EssSiteService {
       .order('display_order', { ascending: true })
       .order('name', { ascending: true });
     if (error) throw new Error(`Failed to load products: ${error.message}`);
-    return (data ?? []).map(mapProduct).filter((p): p is EssProductDto => p !== null);
+    const marketplaceOn = isMarketplaceEnabled();
+    return (data ?? []).map((row) => mapProduct(row, marketplaceOn)).filter((p): p is EssProductDto => p !== null);
   }
 
   async getProduct(id: string): Promise<EssProductDto> {
     const { data, error } = await getSupabaseClient().from('ess_products').select(PRODUCT_SELECT).eq('id', id).maybeSingle();
     if (error) throw new Error(`Failed to load product: ${error.message}`);
-    const product = data ? mapProduct(data) : null;
+    const product = data ? mapProduct(data, isMarketplaceEnabled()) : null;
     if (!product) throw new NotFoundError('Product not found');
     return product;
   }
