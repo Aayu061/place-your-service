@@ -1,5 +1,14 @@
 -- Undo 20261210000000_marketplace_r1.sql. Sections are undone in reverse order (the last section first).
--- Safe to run twice. Dropping a column drops its data, its check and its unique/foreign-key constraint.
+-- This repo file on its own is idempotent: a second run finds nothing to drop and changes nothing. (The generated LIVE
+-- paste file wraps it in a guard that deliberately REFUSES a second run, "R1 is not applied", and changes nothing.)
+-- Dropping a column drops its data, its check and its unique/foreign-key constraint.
+--
+-- LOCKS. Right after BEGIN, before the data guard, the four tables whose data the guard checks are locked ACCESS
+-- EXCLUSIVE, always in this order: sellers, web_intakes, web_intake_items, ess_product_revisions (parents first).
+-- The locks are held until COMMIT or ROLLBACK, so no other session can read or write those tables between the guard
+-- and the DROPs. A writer that is already in progress is waited for, and its committed data is then seen by the guard.
+-- lock_timeout (10s, this transaction only) bounds every wait: if a lock cannot be had in time, the statement fails,
+-- the whole transaction is rolled back, and nothing changes. Run it again when the database is quieter.
 
 -- REFUSALS. The guard below stops with an error (and changes nothing) if this rollback would destroy ANY data:
 --   (a) any row in public.ess_product_revisions, whatever its status (DRAFT, SUBMITTED, APPROVED, REJECTED, WITHDRAWN):
@@ -29,7 +38,21 @@ BEGIN;
 -- SET LOCAL marketplace.force_rollback = 'on';
 -- SET LOCAL marketplace.force_rollback_backup = '<name of the checked backup>';
 
--- Guard (checked before anything is dropped). Each table / column is only looked at when it exists, so a second run does not fail.
+-- Locks (see LOCKS above). A table that no longer exists (second run) is skipped.
+SET LOCAL lock_timeout = '10s';
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['public.sellers', 'public.web_intakes', 'public.web_intake_items', 'public.ess_product_revisions']
+  LOOP
+    IF to_regclass(t) IS NOT NULL THEN
+      EXECUTE format('LOCK TABLE %s IN ACCESS EXCLUSIVE MODE', t);
+    END IF;
+  END LOOP;
+END $$;
+
+-- Guard (checked before anything is dropped, with the locks above held). Each table / column is only looked at when it exists, so a second run does not fail.
 DO $$
 DECLARE
   forced boolean := coalesce(current_setting('marketplace.force_rollback', true), '') = 'on';
