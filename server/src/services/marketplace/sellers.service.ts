@@ -199,7 +199,7 @@ class SellersService {
       updates.reverify_due_on = cur.status === 'ACTIVE' ? getIstTodayIso() : null;
     }
 
-    const saved = await this.save(id, cur.status as string, updates, 'update the seller');
+    const saved = await this.save(cur, updates, 'update the seller');
     await logActivity({
       actorProfileId: actor.profileId,
       action: 'ESS_SELLER_UPDATED',
@@ -229,12 +229,13 @@ class SellersService {
     };
     const { data, error } = await getSupabaseClient()
       .from('sellers')
-      .update({ verification, verified_at: now, verified_by: actor.profileId, reverify_due_on: reverifyDueOn })
+      .update({ verification, verified_at: now, verified_by: actor.profileId, reverify_due_on: reverifyDueOn, updated_at: now })
       .eq('id', id)
+      .eq('updated_at', cur.updated_at as string)
       .select(COLUMNS)
       .maybeSingle();
     if (error) failDb(error, 'record the verification');
-    if (!data) throw new NotFoundError('Seller not found');
+    if (!data) throw new AppError(409, 'RETRYABLE_CONFLICT', 'The seller was changed by someone else. Reload and try again.');
     await logActivity({
       actorProfileId: actor.profileId,
       action: 'ESS_SELLER_VERIFIED',
@@ -267,7 +268,7 @@ class SellersService {
       }
     }
 
-    const saved = await this.save(id, from, { status: to, status_reason: cleanReason }, 'change the seller\'s status');
+    const saved = await this.save(cur, { status: to, status_reason: cleanReason }, 'change the seller\'s status');
     await logActivity({
       actorProfileId: actor.profileId,
       action: 'ESS_SELLER_STATUS_CHANGED',
@@ -296,13 +297,18 @@ class SellersService {
     return row;
   }
 
-  /** Writes only if the status is still what the caller checked, so two admins cannot step on each other. */
-  private async save(id: string, expectedStatus: string, updates: Record<string, unknown>, action: string): Promise<SellerRecord> {
+  /**
+   * Writes only if the row is still exactly as it was read (status and updated_at), so a change that landed after
+   * the checks cannot be overwritten or bypassed. `updated_at` is passed back as read (never through Date).
+   * No row matched: retryable 409, and the caller logs nothing.
+   */
+  private async save(cur: SellerRecord, updates: Record<string, unknown>, action: string): Promise<SellerRecord> {
     const { data, error } = await getSupabaseClient()
       .from('sellers')
-      .update(updates)
-      .eq('id', id)
-      .eq('status', expectedStatus)
+      .update({ ...updates, updated_at: new Date().toISOString() })
+      .eq('id', cur.id as string)
+      .eq('status', cur.status as string)
+      .eq('updated_at', cur.updated_at as string)
       .select(COLUMNS)
       .maybeSingle();
     if (error) failDb(error, action);

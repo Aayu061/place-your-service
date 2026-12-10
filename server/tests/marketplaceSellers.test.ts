@@ -183,7 +183,7 @@ function query(table: string) {
             return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "sellers_created_from_intake_id_key"' } };
           }
         }
-        const row = table === 'sellers' ? { id: randomUUID(), created_at: '2026-12-10T00:00:00Z', ...it } : { id: `${table}-${rows().length + 1}`, ...it };
+        const row = table === 'sellers' ? { id: randomUUID(), created_at: '2026-12-10T00:00:00Z', updated_at: '2026-12-10T00:00:00.111222+00:00', ...it } : { id: `${table}-${rows().length + 1}`, ...it };
         rows().push(row);
         out.push(row);
       }
@@ -195,7 +195,8 @@ function query(table: string) {
       matched.forEach((r) => Object.assign(r, payload));
       return { data: matched, error: null };
     }
-    return { data: matched, error: null };
+    // A read returns copies, like the database: the service must not see later changes to the stored row.
+    return { data: table === 'sellers' ? matched.map((r) => structuredClone(r)) : matched, error: null };
   };
   const b: any = {
     select: () => b,
@@ -225,7 +226,7 @@ const ESS_ROW = {
   id: ESS_ID, seller_code: 'ESS', legal_name: 'Extreme Sales & Services', trade_name: 'Extreme Sales & Services', gstin: '27ANTPP9778J1ZO',
   address: 'Chembur, Mumbai', phone: '+91 7977805245', email: 'extremess0121@gmail.com', grievance_officer_name: null,
   grievance_officer_email: 'extremess0121@gmail.com', grievance_officer_phone: null, return_policy: null, is_first_party: true,
-  status: 'ACTIVE', verification: null,
+  status: 'ACTIVE', verification: null, updated_at: '2026-12-01T00:00:00.123456+00:00',
 };
 const OUT_GSTIN = '27AAAAA0000A1Z5';
 const outRow = (over: Row = {}): Row => ({
@@ -233,7 +234,7 @@ const outRow = (over: Row = {}): Row => ({
   address: 'Thane', phone: '+91 9000000001', email: 'dealer@example.com', grievance_officer_name: 'G Officer',
   grievance_officer_email: 'grievance@example.com', grievance_officer_phone: null, return_policy: '7 days', is_first_party: false,
   status: 'ACTIVE', status_reason: null, agreement_accepted_on: '2026-12-01', verified_at: '2026-12-02T00:00:00Z', verified_by: 'admin-user',
-  verification: { checkedOn: '2026-12-02' }, reverify_due_on: '2027-12-02', created_from_intake_id: null, ...over,
+  verification: { checkedOn: '2026-12-02' }, reverify_due_on: '2027-12-02', created_from_intake_id: null, updated_at: '2026-12-05T10:00:00.654321+00:00', ...over,
 });
 
 function installDb() {
@@ -636,5 +637,86 @@ describe('database errors map to the right answer', () => {
     expect(res.body.error.code).toBe('RETRYABLE_CONFLICT');
     expect(s.status).toBe('REJECTED');
     expect(actions('ESS_SELLER_STATUS_CHANGED')).toHaveLength(0);
+  });
+
+  /** Lets `change` run on the seller row just before the service's guarded write, as a concurrent request would. */
+  const raceOnWrite = (s: Row, change: (s: Row) => void) => {
+    const base = getSupabaseClient() as any;
+    let fired = false;
+    vi.mocked(getSupabaseClient).mockReturnValue({
+      ...base,
+      from: (t: string) => {
+        const b = base.from(t);
+        if (t === 'sellers') {
+          const origUpdate = b.update;
+          b.update = (p: any) => {
+            if (!fired) {
+              fired = true;
+              change(s);
+              s.updated_at = '2026-12-10T05:00:00.999999+00:00'; // the concurrent write moved it
+            }
+            return origUpdate(p);
+          };
+        }
+        return b;
+      },
+    } as any);
+  };
+
+  it('activation loses to a PATCH that cleared the verification after the row was loaded -> 409, stays PENDING_REVIEW, no activity', async () => {
+    const s = outRow({ status: 'PENDING_REVIEW' });
+    db.sellers.push(s);
+    raceOnWrite(s, (r) => Object.assign(r, { legal_name: 'Renamed Pvt Ltd', verification: null, verified_at: null, verified_by: null }));
+    const res = await asAdmin('post', `${BASE}/${s.id}/status`, { to: 'ACTIVE' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('RETRYABLE_CONFLICT');
+    expect(s.status).toBe('PENDING_REVIEW');
+    expect(actions('ESS_SELLER_STATUS_CHANGED')).toHaveLength(0);
+  });
+
+  it('activation loses to a PATCH that blanked a required field after the load -> 409', async () => {
+    const s = outRow({ status: 'PENDING_REVIEW' });
+    db.sellers.push(s);
+    raceOnWrite(s, (r) => Object.assign(r, { phone: null }));
+    expect((await asAdmin('post', `${BASE}/${s.id}/status`, { to: 'ACTIVE' })).status).toBe(409);
+    expect(s.status).toBe('PENDING_REVIEW');
+  });
+
+  it('recording a verification loses to an identity change after the load -> 409, verification not written, no activity', async () => {
+    const s = outRow({ status: 'PENDING_REVIEW', verification: null, verified_at: null, verified_by: null, reverify_due_on: null });
+    db.sellers.push(s);
+    raceOnWrite(s, (r) => Object.assign(r, { legal_name: 'Renamed Pvt Ltd' }));
+    const res = await asAdmin('post', `${BASE}/${s.id}/verification`, verificationBody);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('RETRYABLE_CONFLICT');
+    expect(s.verification).toBeNull();
+    expect(s.verified_by).toBeNull();
+    expect(actions('ESS_SELLER_VERIFIED')).toHaveLength(0);
+  });
+
+  it('a PATCH loses to a concurrent change of the same row -> 409, no activity', async () => {
+    const s = outRow({ status: 'PENDING_REVIEW' });
+    db.sellers.push(s);
+    raceOnWrite(s, (r) => Object.assign(r, { email: 'other@example.com' }));
+    expect((await asStaff('patch', `${BASE}/${s.id}`, { phone: '+91 9444444444' })).status).toBe(409);
+    expect(s.phone).toBe('+91 9000000001');
+    expect(actions('ESS_SELLER_UPDATED')).toHaveLength(0);
+  });
+
+  it('every successful write sets updated_at to a new value', async () => {
+    const s = outRow({ status: 'PENDING_REVIEW', verification: null, verified_at: null });
+    db.sellers.push(s);
+    let before = s.updated_at;
+    await asAdmin('post', `${BASE}/${s.id}/verification`, verificationBody);
+    expect(s.updated_at).not.toBe(before);
+    before = s.updated_at;
+    await new Promise((r) => setTimeout(r, 5));
+    await asAdmin('patch', `${BASE}/${s.id}`, { returnPolicy: '30 days' });
+    expect(s.updated_at).not.toBe(before);
+    before = s.updated_at;
+    await new Promise((r) => setTimeout(r, 5));
+    await asAdmin('post', `${BASE}/${s.id}/status`, { to: 'ACTIVE' });
+    expect(s.status).toBe('ACTIVE');
+    expect(s.updated_at).not.toBe(before);
   });
 });
