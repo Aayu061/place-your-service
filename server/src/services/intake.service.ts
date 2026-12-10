@@ -8,6 +8,7 @@ import { customerService } from './customer.service.js';
 import { scheduleService } from './schedule.service.js';
 import { catalogService } from './catalog.service.js';
 import { amcPriceFor, PriceSnapshot, productPriceFor, servicePriceFor } from './basketPricing.js';
+import { isMarketplaceEnabled, isSellable } from './marketplace/sellable.js';
 import {
   ApproveIntakeInput,
   CreateIntakeInput,
@@ -353,11 +354,13 @@ class IntakeService {
     if (productIds.length > 0) {
       const { data, error } = await getSupabaseClient()
         .from('ess_products')
-        .select('id, name, price, is_published, seller_id, seller:sellers!ess_products_seller_id_fkey(id, status)')
+        .select('id, name, price, is_published, seller_id, seller:sellers!ess_products_seller_id_fkey(id, status, is_first_party)')
         .in('id', productIds);
       if (error) throw new Error(`Product lookup failed: ${error.message}`);
       for (const p of data ?? []) products.set((p as any).id, p);
     }
+    // Read once per request: the same switch decision for every line of this basket.
+    const marketplaceOn = isMarketplaceEnabled();
 
     const issues: Array<{ field: string; message: string; code: string }> = [];
     const rows: BasketLineRow[] = [];
@@ -401,7 +404,8 @@ class IntakeService {
       } else {
         const prod = products.get(it.productId!);
         const seller = prod ? (one(prod.seller) as any) : null;
-        if (!prod || prod.is_published === false || (seller && seller.status !== 'ACTIVE')) {
+        // S14 F1: the same rule as the product list (essSite mapProduct); outside sellers need MARKETPLACE_ENABLED.
+        if (!prod || !isSellable(prod, seller, marketplaceOn)) {
           issues.push({ field: `items.${idx}.productId`, message: 'This AC is no longer available', code: 'custom' });
           return;
         }
