@@ -105,6 +105,10 @@ describe('re-verification', () => {
     expect(isReverifyOverdue({ reverify_due_on: '2026-12-10' }, '2026-12-10')).toBe(false);
     expect(isReverifyOverdue({ reverify_due_on: '2026-12-10' }, '2026-12-11')).toBe(true);
     expect(isReverifyOverdue({ reverify_due_on: null }, '2030-01-01')).toBe(false);
+    // no verification left (identity edit): overdue on the due day itself
+    expect(isReverifyOverdue({ reverify_due_on: '2026-12-10', verification: null }, '2026-12-10')).toBe(true);
+    expect(isReverifyOverdue({ reverify_due_on: '2026-12-10', verification: null }, '2026-12-09')).toBe(false);
+    expect(isReverifyOverdue({ reverify_due_on: '2026-12-10', verification: { checkedOn: 'x' } }, '2026-12-10')).toBe(false);
   });
   it('twelve months later, 29 Feb clamps to 28 Feb', () => {
     expect(addTwelveMonths('2026-12-10')).toBe('2027-12-10');
@@ -429,12 +433,22 @@ describe('F2 seller routes', () => {
     expect(res.status).toBe(200);
     const today = getIstTodayIso();
     expect(active).toMatchObject({ legal_name: 'Renamed Dealer Pvt Ltd', verification: null, verified_at: null, verified_by: null, reverify_due_on: today, status: 'ACTIVE' });
-    expect(res.body.data).toMatchObject({ verification: null, reverifyDueOn: today, status: 'ACTIVE' });
+    expect(res.body.data).toMatchObject({ verification: null, reverifyDueOn: today, status: 'ACTIVE', reverifyOverdue: true });
     expect(actions('ESS_SELLER_UPDATED')[0].details).toEqual({ fields: ['legalName'], reason: 'IDENTITY_CHANGED' });
     // a non-identity edit leaves the re-check date alone
     const other = await asAdmin('patch', `${BASE}/${active.id}`, { returnPolicy: '10 days' });
     expect(other.status).toBe(200);
     expect(active.reverify_due_on).toBe(today);
+  });
+
+  it('F2-16 identity edit on a SUSPENDED seller -> re-check due today and overdue the same day', async () => {
+    const sus = outRow({ status: 'SUSPENDED' });
+    db.sellers.push(sus);
+    const res = await asAdmin('patch', `${BASE}/${sus.id}`, { gstin: '27ddddd3333d1z5' });
+    expect(res.status).toBe(200);
+    const today = getIstTodayIso();
+    expect(sus).toMatchObject({ verification: null, reverify_due_on: today, status: 'SUSPENDED' });
+    expect(res.body.data).toMatchObject({ verification: null, reverifyDueOn: today, reverifyOverdue: true });
   });
 
   it('F2-16 gstin and address changes also reset; an unchanged value does not', async () => {

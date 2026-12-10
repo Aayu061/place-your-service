@@ -191,12 +191,12 @@ class SellersService {
     }
 
     const identityChanged =
-      !firstParty && IDENTITY_FIELDS.some((f) => changed.includes(f)) && (cur.status === 'ACTIVE' || cur.verification != null);
+      !firstParty && IDENTITY_FIELDS.some((f) => changed.includes(f)) && (cur.status === 'ACTIVE' || cur.status === 'SUSPENDED' || cur.verification != null);
     if (identityChanged) {
       updates.verification = null;
       updates.verified_at = null;
       updates.verified_by = null;
-      updates.reverify_due_on = cur.status === 'ACTIVE' ? getIstTodayIso() : null;
+      updates.reverify_due_on = cur.status === 'ACTIVE' || cur.status === 'SUSPENDED' ? getIstTodayIso() : null;
     }
 
     const saved = await this.save(cur, updates, 'update the seller');

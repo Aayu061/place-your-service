@@ -88,9 +88,13 @@ export function missingForActivation(s: SellerRecord, today: string = getIstToda
   return missing;
 }
 
-/** Re-check is overdue the day after `reverify_due_on`. Overdue sellers are flagged, never auto-suspended. */
+/**
+ * Re-check is overdue the day after `reverify_due_on`. A seller whose verification was cleared (identity edit)
+ * is overdue from the due day itself. Overdue sellers are flagged, never auto-suspended.
+ */
 export function isReverifyOverdue(s: SellerRecord, today: string): boolean {
-  return isIsoDate(s.reverify_due_on) && today > s.reverify_due_on;
+  if (!isIsoDate(s.reverify_due_on)) return false;
+  return today > s.reverify_due_on || (s.verification === null && today >= s.reverify_due_on);
 }
 
 /** `date` plus 12 months (YYYY-MM-DD). 29 Feb becomes 28 Feb in a non-leap year. */
