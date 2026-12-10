@@ -118,7 +118,7 @@ describe('staging guard (shared with run-staging-sql-test.cjs)', () => {
   });
 
   it('connection options carry the three timeouts, and a mismatch is detected', () => {
-    expect(m.connectionOptions()).toBe('-c statement_timeout=30s -c lock_timeout=20s -c idle_in_transaction_session_timeout=60s');
+    expect(m.connectionOptions()).toBe('-c statement_timeout=30s -c lock_timeout=20s -c idle_in_transaction_session_timeout=1min');
     expect(m.settingsMismatches({ ...m.SESSION_SETTINGS })).toEqual([]);
     expect(m.settingsMismatches({ ...m.SESSION_SETTINGS, lock_timeout: '0' })).toEqual(['lock_timeout']);
     expect(m.settingsMismatches({})).toEqual(Object.keys(m.SESSION_SETTINGS));
@@ -483,13 +483,34 @@ describe('Safeguard 1 proof and case verdicts', () => {
     expect(m.evaluateCase(2, { ...obs, enquiries: [{ is_a: true, is_b: false, fp_is_a: false }] }, expected).pass).toBe(false);
   });
 
-  it('cases 3 and 4: B NEW, nothing from A remains', () => {
+  it('case 3: B waited, B NEW, nothing from A remains', () => {
     const obs = { ...base, a: A, b: { ...A, intakeNumber: 'WEB-2', outcome: 'NEW' }, enquiries: [{ is_a: false, is_b: true, fp_is_a: true }], aRemnants: { enquiries: 0, lines: 0, outbox: 0 } };
     expect(m.evaluateCase(3, obs, expected).pass).toBe(true);
     expect(m.evaluateCase(3, { ...obs, aRemnants: { enquiries: 0, lines: 0, outbox: 1 } }, expected).pass).toBe(false);
-    expect(m.evaluateCase(4, { ...obs, a: { error: '23514' } }, expected).pass).toBe(true);
-    expect(m.evaluateCase(4, obs, expected).pass).toBe(false); // A did not raise
-    expect(m.evaluateCase(4, { ...obs, a: { error: '23514' }, enquiries: [{ is_a: true, is_b: false, fp_is_a: true }] }, expected).pass).toBe(false);
+    expect(m.evaluateCase(3, { ...obs, waited: false }, expected).pass).toBe(false);
+  });
+
+  it('case 4: a failed attempt never blocks a retry (B must NOT wait; A still open and aborted when B finished)', () => {
+    const obs = { ...base, waited: false, aOpenAborted: true, a: { error: '23514' }, b: { ...A, intakeNumber: 'WEB-2', outcome: 'NEW' },
+      enquiries: [{ is_a: false, is_b: true, fp_is_a: false }], aRemnants: { enquiries: 0, lines: 0, outbox: 0 } };
+    expect(m.evaluateCase(4, obs, expected)).toEqual({ pass: true, problems: [], same: null });
+    expect(m.evaluateCase(4, { ...obs, waited: true }, expected).problems).toContain('B waited on the failed A');
+    expect(m.evaluateCase(4, { ...obs, waited: null }, expected).pass).toBe(false);
+    expect(m.evaluateCase(4, { ...obs, aOpenAborted: false }, expected).problems).toContain('A was not still open (aborted) when B finished');
+    expect(m.evaluateCase(4, { ...obs, a: A }, expected).problems).toContain('A did not raise');
+    expect(m.evaluateCase(4, { ...obs, b: { error: '40001' } }, expected).problems).toContain('B not NEW');
+    expect(m.evaluateCase(4, { ...obs, enquiries: [{ is_a: true, is_b: false, fp_is_a: true }] }, expected).pass).toBe(false);
+    expect(m.evaluateCase(4, { ...obs, aRemnants: { enquiries: 1, lines: 0, outbox: 0 } }, expected).pass).toBe(false);
+  });
+
+  it('CASES: 1-3 and 5 unchanged; case 4 is the failed-attempt-never-blocks case', () => {
+    expect(m.CASES).toEqual([
+      { n: 1, aEnds: 'COMMIT', b: { itemsVariant: 'standard' } },
+      { n: 2, aEnds: 'COMMIT', b: { itemsVariant: 'other', phone: m.TEST_PHONE_ALT } },
+      { n: 3, aEnds: 'ROLLBACK', b: { itemsVariant: 'standard' } },
+      { n: 4, aEnds: 'ROLLBACK', aFailsBNoWait: true, a: { itemsVariant: 'failing' }, b: { itemsVariant: 'standard' } },
+      { n: 5, aEnds: 'COMMIT', bAfterACommit: true, b: { itemsVariant: 'standard' } },
+    ]);
   });
 
   it('case 5: no wait (poll skipped), B REPLAY equal to A', () => {
@@ -841,5 +862,91 @@ describe('race orchestration with fake clients (ordering only; the real race nee
     expect(log).toContain('A:ROLLBACK');
     expect(log).toContain('B:ROLLBACK');
     expect(log.indexOf('B:ROLLBACK')).toBeGreaterThan(log.indexOf('A:ROLLBACK'));
+  });
+
+  // Case 4: A's call fails inside A's open transaction; B is sent while A is still open (aborted) and must finish
+  // without waiting; only then does A roll back and B commit.
+  function setup4({ bBlocksUntilA, aState = 'idle in transaction (aborted)' }: { bBlocksUntilA: boolean; aState?: string }) {
+    const log: string[] = [];
+    let release: () => void = () => {};
+    const aEnded = new Promise<void>((r) => { release = r; });
+    const client = (name: string, h: (sql: string) => unknown) => ({
+      async query(sql: string) {
+        const label = sql === m.SQL.submit ? 'submit' : sql === m.SQL.activity ? 'activity' : sql.split(/\s/)[0];
+        if (label !== 'activity' && label !== 'SELECT') log.push(`${name}:${label}`);
+        const r = await h(sql);
+        if (label === 'submit') log.push(`${name}:submit-returned`);
+        return { rows: (r as { rows?: unknown[] })?.rows || [], rowCount: (r as { rowCount?: number })?.rowCount ?? 0 };
+      },
+    });
+    const B_RES = { outcome: 'NEW', intakeNumber: 'R1CT-00000000-4B', trackingCode: 'ESS-CCCC-DDDD', status: 'PENDING_REVIEW' };
+    const A = client('A', (sql) => {
+      if (sql.includes('pg_backend_pid')) return { rows: [{ pid: 41 }] };
+      if (sql === m.SQL.submit) throw Object.assign(new Error('new row violates check constraint'), { code: '23514' });
+      if (sql === 'ROLLBACK') release();
+      return undefined;
+    });
+    const B = client('B', async (sql) => {
+      if (sql.includes('pg_backend_pid')) return { rows: [{ pid: 42 }] };
+      if (sql === m.SQL.submit) { if (bBlocksUntilA) await aEnded; return { rows: [{ r: B_RES }] }; }
+      if (sql === m.SQL.ownIntakeIds) return { rows: [{ id: uuid(2) }] };
+      if (sql === m.SQL.lineIds) return { rows: [{ id: uuid(21) }, { id: uuid(22) }] };
+      if (sql === m.SQL.defer) return { rowCount: 1 };
+      if (sql === m.SQL.xactRows) return { rows: [goodX] };
+      return undefined;
+    });
+    const C = client('C', (sql) => {
+      if (sql === m.SQL.activity) { log.push('C:sampled-A'); return { rows: [{ state: aState, wait_event_type: 'Client', wait_event: 'ClientRead', hidden: false }] }; }
+      if (sql === m.SQL.caseEnquiries) return { rows: [{ id: uuid(2), is_a: false, is_b: true, fp_is_a: false }] };
+      if (sql === m.SQL.lineIds) return { rows: [{ id: uuid(21) }, { id: uuid(22) }] };
+      if (sql === m.SQL.outboxRows) return { rows: [{ status: 'PENDING', attempt_count: 0, deferred: true }] };
+      if (sql === m.SQL.sideRows) return { rows: [{ attempts: 0, email_deliveries: 0, email_attempts: 0 }] };
+      if (sql === m.SQL.outboxByType) return { rows: [{ event_type: 'WEB_INTAKE_RECEIVED', n: 1 }] };
+      if (sql === m.SQL.remnants) return { rows: [{ enquiries: 0, lines: 0, outbox: 0 }] };
+      return undefined;
+    });
+    const out: string[] = [];
+    const ctx = {
+      A, B, C, runId: RUN, secrets: new Set<string>(), emit: (l: string) => out.push(m.redact(l, ctx.secrets)),
+      runCrids: [] as string[], knownIds: new Set(), createdIds: new Set(), createdLineIds: new Set(),
+      expectedOutbox: { WEB_INTAKE_RECEIVED: 1 }, journal: m.createJournal(dir, RUN), noWaitTimeoutMs: 50,
+    };
+    return { ctx, log, out };
+  }
+
+  it('case 4: B finishes while A is still open and aborted, then A rolls back and B commits; PASS', async () => {
+    const { ctx, log, out } = setup4({ bBlocksUntilA: false });
+    const pass = await m.runRaceCase(ctx, m.CASES[3]);
+    expect(out).toEqual(['CASE 4 PASS a=ERROR(23514) b=NEW waited=false enquiries=1 lines=2 outbox=WEB_INTAKE_RECEIVED:1 outbox_unclaimed=true']);
+    expect(pass).toBe(true);
+    const at = (s: string) => log.indexOf(s);
+    expect(at('B:submit')).toBeGreaterThan(at('A:submit'));
+    expect(at('B:submit-returned')).toBeLessThan(at('A:ROLLBACK')); // B did not need A to end
+    expect(at('C:sampled-A')).toBeGreaterThan(at('B:submit-returned'));
+    expect(at('C:sampled-A')).toBeLessThan(at('A:ROLLBACK'));
+    expect(at('B:COMMIT')).toBeGreaterThan(at('A:ROLLBACK'));
+    expect(log).not.toContain('A:COMMIT');
+    const journal = fs.readFileSync(ctx.journal.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(journal.map((e) => `${e.role}:${e.phase}`)).toEqual(['A:begin', 'B:begin', 'B:pre-commit', 'B:committed']);
+  });
+
+  it('case 4: B blocked by the failed A -> FAIL, both roll back, nothing is committed', async () => {
+    const { ctx, log, out } = setup4({ bBlocksUntilA: true });
+    const pass = await m.runRaceCase(ctx, m.CASES[3]);
+    expect(pass).toBe(false);
+    expect(out[0]).toMatch(/^CASE 4 FAIL .*waited=true.*problems=B waited on the failed A/);
+    expect(log).not.toContain('A:COMMIT');
+    expect(log).not.toContain('B:COMMIT');
+    expect(log).toContain('A:ROLLBACK');
+    expect(log).toContain('B:ROLLBACK');
+  });
+
+  it('case 4: A not seen open and aborted when B finished (e.g. invisible) -> FAIL, nothing is committed', async () => {
+    const { ctx, log, out } = setup4({ bBlocksUntilA: false, aState: 'idle' });
+    const pass = await m.runRaceCase(ctx, m.CASES[3]);
+    expect(pass).toBe(false);
+    expect(out[0]).toMatch(/^CASE 4 FAIL .*A was not still open \(aborted\) when B finished/);
+    expect(log).not.toContain('B:COMMIT');
+    expect(log).toContain('B:ROLLBACK');
   });
 });

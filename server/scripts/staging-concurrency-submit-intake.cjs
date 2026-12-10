@@ -36,6 +36,8 @@ const TEST_PHONE_ALT = '+91 00000 00002';
 const DEFER_SQL_INTERVAL = "interval '30 days'";
 const MIN_DEFER_SQL_INTERVAL = "interval '29 days'";
 const POLL_TIMEOUT_MS = 5000;
+// Case 4: how long B may take while the failed A is still open before it counts as waiting on A.
+const NO_WAIT_TIMEOUT_MS = 5000;
 const POLL_INTERVAL_MS = 100;
 const VISIBILITY_MESSAGE = 'Cannot observe lock waits with this role';
 const OUTBOX_DIFFERS_MESSAGE = 'outbox code on staging differs from the reviewed code';
@@ -131,7 +133,8 @@ function guardUrl(url) {
 }
 
 // Settings every connection must carry. Sent as startup options (-c ...) so they hold for the whole connection, then verified with SHOW.
-const SESSION_SETTINGS = { statement_timeout: '30s', lock_timeout: '20s', idle_in_transaction_session_timeout: '60s' };
+// Each value is written the way SHOW prints it (PostgreSQL prints 60s as "1min"), because the check compares text exactly.
+const SESSION_SETTINGS = { statement_timeout: '30s', lock_timeout: '20s', idle_in_transaction_session_timeout: '1min' };
 
 function connectionOptions(settings = SESSION_SETTINGS) {
   return Object.entries(settings).map(([k, v]) => `-c ${k}=${v}`).join(' ');
@@ -392,6 +395,7 @@ function evaluateCase(caseNo, obs, expectedOutbox) {
   need(outboxEqual(obs.outbox, expectedOutbox), `outbox ${outboxText(obs.outbox)} != expected ${outboxText(expectedOutbox)}`);
   need(obs.unclaimed && obs.unclaimed.ok, `outbox not unclaimed: ${((obs.unclaimed && obs.unclaimed.problems) || []).join('; ')}`);
   if (caseNo === 5) need(obs.waited === null, 'case 5 must not wait');
+  else if (caseNo === 4) need(obs.waited === false, 'B waited on the failed A');
   else need(obs.waited === true, 'B was not seen waiting');
   let same = null;
   switch (caseNo) {
@@ -415,6 +419,7 @@ function evaluateCase(caseNo, obs, expectedOutbox) {
       break;
     case 4:
       need(Boolean(obs.a && obs.a.error), 'A did not raise');
+      need(obs.aOpenAborted === true, 'A was not still open (aborted) when B finished');
       need(isNew(obs.b), 'B not NEW');
       need(one && one.is_b && !one.is_a, 'stored enquiry is not B\'s');
       need(obs.aRemnants && obs.aRemnants.enquiries === 0 && obs.aRemnants.lines === 0 && obs.aRemnants.outbox === 0, 'something from A remains');
@@ -845,7 +850,7 @@ function formatRecoveryPlan(plan) {
 module.exports = {
   REVIEWED_CONSUMER_SHA256, bodySha256, MARKER_NAME, TEST_PHONE, TEST_PHONE_ALT, INTAKE_KEYS, ITEM_KEYS, OUTBOX_CONSUMERS, OUTBOX_INSERT_ONLY, VISIBILITY_MESSAGE,
   OUTBOX_DIFFERS_MESSAGE, DEFAULT_EVIDENCE_DIR, SQL, Abort,
-  parseArgs, resolveEvidenceDir, guardUrl, urlPort, POOLER_PORT, SESSION_SETTINGS, connectionOptions, settingsMismatches, fingerprintOf, buildItems, buildSubmission,
+  parseArgs, resolveEvidenceDir, guardUrl, urlPort, POOLER_PORT, SESSION_SETTINGS, connectionOptions, settingsMismatches, verifySessionSettings, fingerprintOf, buildItems, buildSubmission,
   sanitizeJournalEntry, journalPath, createJournal, readJournals,
   checkOutboxCode, lockVisibilityVerdict, pollForLockWait, checkOutboxUnclaimed, outboxEqual, sameResult,
   evaluateControlCase, evaluateCase, evaluateAcrossAll,
@@ -863,7 +868,9 @@ const CASES = [
   { n: 1, aEnds: 'COMMIT', b: { itemsVariant: 'standard' } },
   { n: 2, aEnds: 'COMMIT', b: { itemsVariant: 'other', phone: TEST_PHONE_ALT } },
   { n: 3, aEnds: 'ROLLBACK', b: { itemsVariant: 'standard' } },
-  { n: 4, aEnds: 'ROLLBACK', a: { itemsVariant: 'failing' }, b: { itemsVariant: 'standard' } },
+  // Case 4: a failed attempt never blocks a retry. PostgreSQL aborts A's transaction (and drops its locks) when A's
+  // call raises, so B must finish WITHOUT waiting while A is still open in the aborted state; then A rolls back.
+  { n: 4, aEnds: 'ROLLBACK', aFailsBNoWait: true, a: { itemsVariant: 'failing' }, b: { itemsVariant: 'standard' } },
   { n: 5, aEnds: 'COMMIT', bAfterACommit: true, b: { itemsVariant: 'standard' } },
 ];
 
@@ -882,6 +889,8 @@ async function runRaceCase(ctx, spec) {
   ctx.journal.append({ case: n, role: 'A', phase: 'begin', clientRequestId: crid });
   ctx.journal.append({ case: n, role: 'B', phase: 'begin', clientRequestId: crid });
   try {
+    // Case 4 needs A's pid to see A's state later; A cannot run queries once its transaction is aborted.
+    const aPid = spec.aFailsBNoWait ? (await A.query('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0].pid : null;
     await A.query('BEGIN'); aOpen = true;
     try { obs.a = await callSubmit(A, aSub); } catch (e) { obs.a = { error: e.code || 'ERROR' }; }
     if (obs.a && obs.a.trackingCode) ctx.secrets.add(obs.a.trackingCode);
@@ -891,6 +900,24 @@ async function runRaceCase(ctx, spec) {
       await B.query('BEGIN'); bOpen = true;
       obs.b = await callSubmit(B, bSub);
       obs.waited = null; // the poll is skipped: B is sent after A committed
+    } else if (spec.aFailsBNoWait) {
+      // A's call has raised; A stays open in the aborted state. B must finish on its own, before A ends.
+      if (!(obs.a && obs.a.error)) throw new Abort('A did not raise');
+      await B.query('BEGIN'); bOpen = true;
+      bPending = callSubmit(B, bSub).then((r) => ({ r }), (e) => ({ e }));
+      let timer;
+      const timeout = new Promise((r) => { timer = setTimeout(() => r(null), ctx.noWaitTimeoutMs ?? NO_WAIT_TIMEOUT_MS); });
+      const br = await Promise.race([bPending, timeout]);
+      clearTimeout(timer);
+      if (br === null) { obs.waited = true; throw new Abort('B waited on the failed A'); }
+      bPending = null;
+      obs.waited = false;
+      obs.b = br.e ? { error: br.e.code || 'ERROR' } : br.r;
+      // C confirms A was still open and aborted at that moment (fail-closed: no row, hidden or another state = false).
+      const aSample = (await C.query(SQL.activity, [aPid])).rows[0];
+      obs.aOpenAborted = Boolean(aSample && aSample.hidden !== true && aSample.state === 'idle in transaction (aborted)');
+      if (!obs.aOpenAborted) throw new Abort('A was not still open (aborted) when B finished');
+      await A.query('ROLLBACK'); aOpen = false;
     } else {
       await B.query('BEGIN'); bOpen = true;
       const bPid = (await B.query('SELECT pg_catalog.pg_backend_pid() AS pid')).rows[0].pid;
