@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essAdminService } from '../src/services/essAdmin.service.js';
 import { essSiteService } from '../src/services/essSite.service.js';
+import { sellersService } from '../src/services/marketplace/sellers.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
@@ -48,6 +49,8 @@ function query(table: string) {
     if (table === 'web_intake_items') {
       (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.seller_id));
     }
+    // A sellers row is seller-owned by its own id.
+    if (table === 'sellers') (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.id));
     if (op === 'update') matched.forEach((r) => Object.assign(r, payload));
     return { data: matched, error: null };
   };
@@ -149,7 +152,25 @@ const MATRIX: MatrixRow[] = [
       await (essAdminService.closeEnquiry as any)(actor, lineOf(targetSellerId).id, 'SOLD', smuggled);
     },
   },
-  // Later tasks append here: sellersService.list/get/history (Task 5a), listingsService.listRevisions/getRevision/
+  {
+    op: 'sellersService.list',
+    kind: 'list',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, requestedSellerId }) {
+      const out = await sellersService.list(scope, requestedSellerId);
+      return out.map((v) => v.id);
+    },
+  },
+  {
+    op: 'sellersService.get',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      // a seller id smuggled into the call's extra argument must not matter; the scope decides
+      await (sellersService.get as any)(scope, targetSellerId, smuggled);
+    },
+  },
+  // Later tasks append here: sellersService.list/get are registered above (Task 5a); listingsService.listRevisions/getRevision/
   // editDraft/submit/withdraw/setStock/setPublished (Task 6), enquiry handover (Task 10).
 ];
 
@@ -176,7 +197,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { essAdminService, essSiteService };
+const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover)/;
 
@@ -234,6 +255,22 @@ describe('seller scope matrix', () => {
 
   it('implicit rows name the task that moves them to SellerScope', () => {
     for (const r of MATRIX.filter((m) => m.scoping === 'IMPLICIT_FIRST_PARTY')) expect(r.until, r.op).toMatch(/^Task \d+/);
+  });
+});
+
+describe('sellersService with the staff scope (ALL)', () => {
+  const ALL: SellerScope = { kind: 'ALL' };
+  it('sees every seller; a requested id only narrows', async () => {
+    expect((await sellersService.list(ALL)).map((v) => v.id).sort()).toEqual(['S', 'X']);
+    expect((await sellersService.list(ALL, 'X')).map((v) => v.id)).toEqual(['X']);
+    expect((await sellersService.get(ALL, 'X')).id).toBe('X');
+  });
+  it('a SELLER scope never reads another seller, even when asked by id', async () => {
+    expect((await sellersService.list(SCOPE_S, 'X')).length).toBe(0);
+    expect((await sellersService.list(SCOPE_S)).map((v) => v.id)).toEqual(['S']);
+    await expect(sellersService.get(SCOPE_S, 'X')).rejects.toBeInstanceOf(NotFoundError);
+    expect(touched.read.every((id) => id === 'S')).toBe(true);
+    expect(touched.written).toEqual([]);
   });
 });
 
