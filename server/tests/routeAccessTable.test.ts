@@ -15,6 +15,7 @@ vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
  * checks the four refusals that must hold whatever the route does.
  *
  *  staff = ESS Staff or ESS Admin (PYS Admin counts as ESS Admin); admin = ESS Admin only.
+ *  Listings (S14 F3): staff draft, edit, submit, withdraw and change stock / take down; admin approves, rejects and orders.
  *  PATCH /sellers/:id is `staff` at the route: the service answers 403 unless the seller is PENDING_REVIEW or the
  *  caller is ESS Admin (marketplaceSellers.test.ts, F2-09).
  */
@@ -23,10 +24,8 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'GET /overview': 'staff',
   'GET /leads': 'staff',
   'GET /products': 'staff',
-  'POST /products': 'staff',
   'GET /product-photos': 'staff',
   'POST /product-photos/upload-link': 'staff',
-  'PATCH /products/:id': 'staff',
   'GET /content': 'staff',
   'GET /content/:key': 'staff',
   'PUT /content/:key': 'staff',
@@ -48,6 +47,20 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'PATCH /sellers/:id': 'staff',
   'POST /sellers/:id/verification': 'admin',
   'POST /sellers/:id/status': 'admin',
+  'GET /listings': 'staff',
+  'GET /listings/:id': 'staff',
+  'POST /listings': 'staff',
+  'PATCH /listings/:id': 'staff',
+  'POST /listings/:id/submit': 'staff',
+  'POST /listings/:id/withdraw': 'staff',
+  'POST /listings/:id/approve': 'admin',
+  'POST /listings/:id/reject': 'admin',
+  'POST /products/:id/revisions': 'staff',
+  'GET /products/:id/history': 'staff',
+  'PUT /products/:id/stock': 'staff',
+  'POST /products/:id/take-down': 'staff',
+  'POST /products/:id/put-back': 'staff',
+  'PUT /products/:id/display-order': 'admin',
 };
 
 /* ------------------------------------------------------------------ walk the Express 4 router */

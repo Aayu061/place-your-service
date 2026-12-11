@@ -9,8 +9,6 @@ import { outboxService } from './outbox.service.js';
 import type { EssActor, EssRole } from '../middleware/essActor.js';
 import {
   businessIdentitySchema,
-  ProductInput,
-  ProductPatch,
 } from '../validators/ess.validator.js';
 
 /**
@@ -39,43 +37,6 @@ export interface EnquiryLine {
 }
 /** Only ESS Admin may change these blocks (legal and business facts). */
 const ADMIN_ONLY_CONTENT = /^(business\.|legal\.)/;
-
-const PRODUCT_COLUMNS: Array<[keyof ProductInput, string]> = [
-  ['name', 'name'],
-  ['category', 'category'],
-  ['brand', 'brand'],
-  ['modelNumber', 'model_number'],
-  ['tonnage', 'tonnage'],
-  ['starRating', 'star_rating'],
-  ['price', 'price'],
-  ['mrp', 'mrp'],
-  ['stock', 'stock'],
-  ['isCustomQuote', 'is_custom_quote'],
-  ['description', 'description'],
-  ['coolingCapacity', 'cooling_capacity'],
-  ['powerConsumption', 'power_consumption'],
-  ['refrigerant', 'refrigerant'],
-  ['noiseLevel', 'noise_level'],
-  ['dimensions', 'dimensions'],
-  ['warranty', 'warranty'],
-  ['keyFeatures', 'key_features'],
-  ['imageUrl', 'image_url'],
-  ['spaceType', 'space_type'],
-  ['idealFor', 'ideal_for'],
-  ['countryOfOrigin', 'country_of_origin'],
-  ['isPublished', 'is_published'],
-  ['displayOrder', 'display_order'],
-];
-
-function productRow(input: Partial<ProductInput>): Record<string, unknown> {
-  const row: Record<string, unknown> = {};
-  for (const [k, col] of PRODUCT_COLUMNS) if (input[k] !== undefined) row[col] = input[k];
-  if (input.stock !== undefined) row.in_stock = input.stock > 0;
-  if (input.price !== undefined) {
-    row.price_display = input.price == null ? null : `₹${Number(input.price).toLocaleString('en-IN')}`;
-  }
-  return row;
-}
 
 export function slugify(name: string): string {
   return (
@@ -171,62 +132,21 @@ class EssAdminService {
 
   /* ---------------------------------------------------------------- products */
 
-  async listProducts(): Promise<EssAdminProduct[]> {
+  async listProducts(): Promise<Array<EssAdminProduct & { pendingRevision: { id: string; status: string } | null }>> {
     const { data, error } = await getSupabaseClient()
       .from('ess_products')
       .select(ADMIN_PRODUCT_SELECT)
       .order('display_order', { ascending: true })
       .order('name', { ascending: true });
     if (error) throw new Error(`Failed to load products: ${error.message}`);
-    return (data ?? []).map(mapAdminProduct);
-  }
-
-  async createProduct(input: ProductInput, actor: EssActor): Promise<EssAdminProduct> {
-    const supabase = getSupabaseClient();
-    const id = input.id ?? `${slugify(input.name)}-${randomBytes(3).toString('hex')}`;
-    // Phase 2: ESS lists its own ACs only; marketplace sellers arrive in Phase 4.
-    const { data: seller, error: sellerErr } = await supabase.from('sellers').select('id').eq('is_first_party', true).single();
-    if (sellerErr || !seller) throw new Error('First-party seller (ESS) is missing');
-    const { data, error } = await supabase
-      .from('ess_products')
-      .insert({ ...productRow(input), id, seller_id: (seller as any).id, stock: input.stock ?? 0, in_stock: (input.stock ?? 0) > 0 })
-      .select(ADMIN_PRODUCT_SELECT)
-      .single();
-    if (error) dbFail('add the product', error);
-    await logActivity({
-      actorProfileId: actor.profileId,
-      action: 'ESS_PRODUCT_CREATED',
-      entityType: 'ESS_PRODUCT',
-      entityId: null,
-      details: { productId: id, name: input.name },
-    });
-    return mapAdminProduct(data);
-  }
-
-  async updateProduct(id: string, patch: ProductPatch, actor: EssActor): Promise<EssAdminProduct> {
-    const supabase = getSupabaseClient();
-    const { data: current, error: curErr } = await supabase.from('ess_products').select('price, mrp').eq('id', id).maybeSingle();
-    if (curErr) throw new Error(`Failed to load product: ${curErr.message}`);
-    if (!current) throw new NotFoundError('Product not found');
-    const price = patch.price !== undefined ? patch.price : (current as any).price;
-    const mrp = patch.mrp !== undefined ? patch.mrp : (current as any).mrp;
-    if (price != null && mrp != null && Number(price) > Number(mrp)) {
-      throw new ValidationError('Request validation failed', [
-        { field: 'price', message: 'Selling price cannot be above the MRP', code: 'custom' },
-      ]);
-    }
-    const row = productRow(patch);
-    if (Object.keys(row).length === 0) throw new BadRequestError('Nothing to change');
-    const { data, error } = await supabase.from('ess_products').update(row).eq('id', id).select(ADMIN_PRODUCT_SELECT).single();
-    if (error) dbFail('update the product', error);
-    await logActivity({
-      actorProfileId: actor.profileId,
-      action: 'ESS_PRODUCT_UPDATED',
-      entityType: 'ESS_PRODUCT',
-      entityId: null,
-      details: { productId: id, fields: Object.keys(patch) },
-    });
-    return mapAdminProduct(data);
+    // the open draft (DRAFT or SUBMITTED) of each product, if any: at most one per product (unique index)
+    const { data: open, error: openError } = await getSupabaseClient()
+      .from('ess_product_revisions')
+      .select('id, product_id, status')
+      .in('status', ['DRAFT', 'SUBMITTED']);
+    if (openError) throw new Error(`Failed to load listing drafts: ${openError.message}`);
+    const pending = new Map(((open ?? []) as Array<{ id: string; product_id: string; status: string }>).map((r) => [r.product_id, { id: r.id, status: r.status }]));
+    return (data ?? []).map((row) => ({ ...mapAdminProduct(row), pendingRevision: pending.get((row as any).id) ?? null }));
   }
 
   /* ---------------------------------------------------------------- content */
