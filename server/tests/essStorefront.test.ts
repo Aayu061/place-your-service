@@ -521,17 +521,11 @@ describe('ESS admin area', () => {
     expect(fields).toEqual(expect.arrayContaining(['body.gstin', 'body.address', 'body.email']));
   });
 
-  it('staff add products for ESS; price above MRP is refused', async () => {
-    const bad = await signed('post', '/api/v1/ess/admin/products', { name: 'Voltas 1T', price: 40000, mrp: 35000 }, asActor('staff-token'));
-    expect(bad.status).toBe(422);
-    const ok = await signed('post', '/api/v1/ess/admin/products', { name: 'Voltas 1T Window', price: 28000, mrp: 33000, stock: 2 }, asActor('staff-token'));
-    expect(ok.status).toBe(201);
-    const row = db.ess_products.at(-1)!;
-    expect(row).toMatchObject({ name: 'Voltas 1T Window', seller_id: 'seller-ess', in_stock: true, price_display: '₹28,000' });
-    expect(row.id).toMatch(/^voltas-1t-window-[0-9a-f]{6}$/);
-
-    const patch = await signed('patch', '/api/v1/ess/admin/products/lg-15', { price: 60000 }, asActor('staff-token'));
-    expect(patch.status).toBe(422); // above the stored MRP
+  it('products are no longer written directly: POST and PATCH /products are gone (listings go through review)', async () => {
+    const before = structuredClone(db.ess_products);
+    expect((await signed('post', '/api/v1/ess/admin/products', { name: 'Voltas 1T Window', price: 28000, mrp: 33000, stock: 2 }, asActor('staff-token'))).status).toBe(404);
+    expect((await signed('patch', '/api/v1/ess/admin/products/lg-15', { price: 60000 }, asActor('staff-token'))).status).toBe(404);
+    expect(db.ess_products).toEqual(before);
   });
 
   it('only admins change service areas and what the website shows; codes are strict', async () => {

@@ -6,6 +6,7 @@ import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essAdminService } from '../src/services/essAdmin.service.js';
 import { essSiteService } from '../src/services/essSite.service.js';
 import { sellersService } from '../src/services/marketplace/sellers.service.js';
+import { listingsService } from '../src/services/marketplace/listings.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
@@ -18,7 +19,7 @@ vi.mock('../src/services/audit.service.js', () => ({ logActivity: vi.fn(async ()
  * Seller scope test matrix (S14 R1, Task 4 Step 1b; Global Constraints "Seller scope cannot be widened").
  *
  * MATRIX holds every service operation that reads or writes seller-owned data. Each later task appends
- * its operations when it adds them (Task 5a sellersService, Task 6 listingsService, Task 10 hand-over and
+ * its operations when it adds them (Task 5a sellersService, Task 6 listingsService (registered), Task 10 hand-over and
  * SellerScope for enquiries). The guard at the bottom fails when a service method that looks like a
  * list/single-record operation is in none of: MATRIX, PENDING_SCOPE, NOT_SELLER_DATA.
  *
@@ -46,7 +47,7 @@ function query(table: string) {
       return { data: out, error: null };
     }
     const matched = rows().filter((r) => filters.every((f) => f(r)));
-    if (table === 'web_intake_items') {
+    if (table === 'web_intake_items' || table === 'ess_products' || table === 'ess_product_revisions') {
       (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.seller_id));
     }
     // A sellers row is seller-owned by its own id.
@@ -92,15 +93,22 @@ function installDb() {
     ],
     web_intake_items: [line('line-S1', 'S'), line('line-S2', 'S'), line('line-X1', 'X'), line('line-X2', 'X')],
     ess_products: [
-      { id: 'p-S', name: 'AC of S', seller_id: 'S' },
-      { id: 'p-X', name: 'AC of X', seller_id: 'X' },
+      { id: 'p-S', name: 'AC of S', seller_id: 'S', price: 1800, mrp: 2000, stock: 4, in_stock: true, is_published: true, updated_at: 'P-S-1' },
+      { id: 'p-X', name: 'AC of X', seller_id: 'X', price: 1800, mrp: 2000, stock: 4, in_stock: true, is_published: true, updated_at: 'P-X-1' },
     ],
+    // one open price-change draft per seller, based on that seller's product
+    ess_product_revisions: ['S', 'X'].map((s) => ({
+      id: `rev-${s}`, product_id: `p-${s}`, seller_id: s, kind: 'CHANGE', status: 'DRAFT', payload: { price: 1500 }, base_updated_at: `P-${s}-1`,
+      before: null, created_by: 'staff-1', submitted_at: null, submitted_by: null, reviewed_at: null, reviewed_by: null, review_reason: null,
+      created_at: '2026-12-01T00:00:00Z', updated_at: `R-${s}-1`,
+    })),
   };
   vi.mocked(getSupabaseClient).mockReturnValue({ from: (t: string) => query(t) } as any);
 }
 
 const actor: EssActor = { profileId: 'staff-1', email: null, name: null, roles: ['ESS_STAFF'], isPysAdmin: false };
 const lineOf = (sellerId: string) => db.web_intake_items.find((r) => r.seller_id === sellerId)!;
+const revOf = (sellerId: string) => db.ess_product_revisions.find((r) => r.seller_id === sellerId)!;
 
 /* ------------------------------------------------------------------ the matrix */
 interface MatrixRow {
@@ -170,8 +178,73 @@ const MATRIX: MatrixRow[] = [
       await (sellersService.get as any)(scope, targetSellerId, smuggled);
     },
   },
-  // Later tasks append here: sellersService.list/get are registered above (Task 5a); listingsService.listRevisions/getRevision/
-  // editDraft/submit/withdraw/setStock/setPublished (Task 6), enquiry handover (Task 10).
+  {
+    op: 'listingsService.listRevisions',
+    kind: 'list',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, requestedSellerId }) {
+      return (await listingsService.listRevisions(scope, { requestedSellerId })).map((v) => v.sellerId);
+    },
+  },
+  {
+    op: 'listingsService.history',
+    kind: 'list',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, requestedSellerId }) {
+      // history is by product; asking for X's product with S's scope must find nothing
+      return (await listingsService.history(scope, requestedSellerId === 'X' ? 'p-X' : 'p-S')).map((v) => v.sellerId);
+    },
+  },
+  {
+    op: 'listingsService.getRevision',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (listingsService.getRevision as any)(scope, revOf(targetSellerId).id, smuggled);
+    },
+  },
+  {
+    op: 'listingsService.editDraft',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      const rev = revOf(targetSellerId);
+      await (listingsService.editDraft as any)(actor, scope, rev.id, { price: 1700 }, rev.updated_at, smuggled);
+    },
+  },
+  {
+    op: 'listingsService.submit',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (listingsService.submit as any)(actor, scope, revOf(targetSellerId).id, smuggled);
+    },
+  },
+  {
+    op: 'listingsService.withdraw',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (listingsService.withdraw as any)(actor, scope, revOf(targetSellerId).id, smuggled);
+    },
+  },
+  {
+    op: 'listingsService.setStock',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (listingsService.setStock as any)(actor, scope, `p-${targetSellerId}`, 3, smuggled);
+    },
+  },
+  {
+    op: 'listingsService.setPublished',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (listingsService.setPublished as any)(actor, scope, `p-${targetSellerId}`, false, smuggled);
+    },
+  },
+  // Later tasks append here: enquiry handover (Task 10).
 ];
 
 /**
@@ -180,7 +253,7 @@ const MATRIX: MatrixRow[] = [
  */
 const PENDING_SCOPE: Record<string, string> = {
   'essAdminService.listProducts':
-    'staff list every seller\'s products (R1 staff scope is ALL); no SellerScope parameter yet. Task 6 reworks it; it moves into MATRIX when it takes (scope, requestedSellerId?).',
+    'staff list every seller\'s products (R1 staff scope is ALL); no SellerScope parameter yet (Task 6 only added pendingRevision). It moves into MATRIX when it takes (scope, requestedSellerId?).',
 };
 
 /** Matching method names that do not touch seller-owned data, with the reason. */
@@ -194,10 +267,11 @@ const NOT_SELLER_DATA: Record<string, string> = {
   'essSiteService.getProduct': 'public customer read: no seller scope; filtered by isSellable (F1)',
   'essSiteService.getContent': 'published website content',
   'essSiteService.listServiceAreas': 'service areas',
+  'listingsService.setDisplayOrder': 'ESS Admin only (where a product sits on the website): never a seller operation, so it takes no SellerScope',
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService };
+const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService, listingsService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover)/;
 

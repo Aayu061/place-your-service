@@ -42,7 +42,7 @@ export type ListingImmediateField = (typeof LISTING_IMMEDIATE_FIELDS)[number];
 export type ListingAdminOnlyField = (typeof LISTING_ADMIN_ONLY_FIELDS)[number];
 export type ListingField = ListingApprovalField | ListingImmediateField | ListingAdminOnlyField;
 
-/** camelCase field → `ess_products` column (same pairs as PRODUCT_COLUMNS in essAdmin.service.ts). */
+/** camelCase field → `ess_products` column (the same pairs as the database approve function writes). */
 export const LISTING_COLUMN: Record<ListingField, string> = {
   name: 'name',
   category: 'category',

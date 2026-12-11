@@ -6,6 +6,7 @@ import { sendSuccess } from '../../utils/apiResponse.js';
 import { essAdminService } from '../../services/essAdmin.service.js';
 import { intakeService } from '../../services/intake.service.js';
 import { adminSellersRouter } from './adminSellers.js';
+import { adminListingsRouter } from './adminListings.js';
 import { productPhotoStorage } from '../../services/mediaStorage.service.js';
 import {
   catalogDisplayPatchSchema,
@@ -17,10 +18,7 @@ import {
   grantIdParamSchema,
   leadsQuerySchema,
   prefixParamSchema,
-  productIdParamSchema,
   productPhotoUploadSchema,
-  productInputSchema,
-  productPatchSchema,
   roleGrantSchema,
   serviceAreaSchema,
 } from '../../validators/ess.validator.js';
@@ -61,14 +59,9 @@ essAdminRouter.get(
 /* sellers (S14 F2) */
 essAdminRouter.use('/sellers', adminSellersRouter);
 
-/* products */
+/* products: the list; listing drafts, approval, stock and take-down are in adminListings (S14 F3) */
 essAdminRouter.get('/products', ...staff, wrap(async (_req, res) => sendSuccess(res, { products: await essAdminService.listProducts() })));
-essAdminRouter.post(
-  '/products',
-  ...staff,
-  validate({ body: productInputSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.createProduct(req.body, req.essActor!), 201))
-);
+essAdminRouter.use(adminListingsRouter);
 /* product photos (S10): list uploaded photos; a one-time link the browser uploads one photo to */
 essAdminRouter.get('/product-photos', ...staff, wrap(async (_req, res) => sendSuccess(res, { photos: await productPhotoStorage.list() })));
 essAdminRouter.post(
@@ -76,12 +69,6 @@ essAdminRouter.post(
   ...staff,
   validate({ body: productPhotoUploadSchema }),
   wrap(async (req, res) => sendSuccess(res, await productPhotoStorage.createUploadLink(req.body), 201))
-);
-essAdminRouter.patch(
-  '/products/:id',
-  ...staff,
-  validate({ params: productIdParamSchema, body: productPatchSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.updateProduct(String(req.params.id), req.body, req.essActor!)))
 );
 
 /* content */

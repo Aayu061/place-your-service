@@ -14,7 +14,7 @@ import {
   type SellerFilter,
   type SellerScope,
 } from '../src/services/marketplace/scope.js';
-import { productInputSchema } from '../src/validators/ess.validator.js';
+import { PRODUCT_SCHEMA_KEYS } from '../src/validators/ess.validator.js';
 import { NotFoundError } from '../src/utils/errors.js';
 
 /* ================================================================== F1: one sellable rule */
@@ -68,7 +68,7 @@ describe('switch values (F1-02)', () => {
 
 /* ================================================================== F3-05: listing field classification */
 describe('field classification (F3-05)', () => {
-  const productKeys = Object.keys(productInputSchema.shape).filter((k) => k !== 'id');
+  const productKeys = PRODUCT_SCHEMA_KEYS.filter((k) => k !== 'id');
   const lists: Record<string, readonly string[]> = {
     approval: LISTING_APPROVAL_FIELDS,
     immediate: LISTING_IMMEDIATE_FIELDS,
