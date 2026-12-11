@@ -5,6 +5,7 @@ import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { essAdminService } from '../../services/essAdmin.service.js';
 import { intakeService } from '../../services/intake.service.js';
+import { adminSellersRouter } from './adminSellers.js';
 import { productPhotoStorage } from '../../services/mediaStorage.service.js';
 import {
   catalogDisplayPatchSchema,
@@ -56,6 +57,9 @@ essAdminRouter.get(
   validate({ query: leadsQuerySchema }),
   wrap(async (req, res) => sendSuccess(res, await intakeService.list(req.query as any)))
 );
+
+/* sellers (S14 F2) */
+essAdminRouter.use('/sellers', adminSellersRouter);
 
 /* products */
 essAdminRouter.get('/products', ...staff, wrap(async (_req, res) => sendSuccess(res, { products: await essAdminService.listProducts() })));
