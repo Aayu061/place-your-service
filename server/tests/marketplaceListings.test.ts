@@ -69,6 +69,31 @@ describe('F3-04 submitIssues: photo', () => {
     expect(submitIssues({ ...GOOD, imageUrl: `${env.SUPABASE_URL}/storage/v1/object/public/other-bucket/a.jpg` }).map((i) => i.field)).toEqual(['imageUrl']);
     expect(submitIssues({ ...GOOD, imageUrl: undefined }).map((i) => i.field)).toEqual(['imageUrl']);
   });
+
+  const refused = (imageUrl: string) => submitIssues({ ...GOOD, imageUrl }).map((i) => i.field);
+  it('a path that climbs out of the bucket is refused (plain, encoded, backslash)', () => {
+    expect(refused(`${photoUrlPrefix()}../other-bucket/x.jpg`)).toEqual(['imageUrl']);
+    expect(refused(`${photoUrlPrefix()}%2e%2e/other-bucket/x.jpg`)).toEqual(['imageUrl']);
+    expect(refused(`${photoUrlPrefix()}%2E%2E/other-bucket/x.jpg`)).toEqual(['imageUrl']);
+    expect(refused(`${photoUrlPrefix()}a\\..\\x.jpg`)).toEqual(['imageUrl']);
+  });
+  it('another origin with the same path is refused', () => {
+    expect(refused('https://evil.example.com/storage/v1/object/public/ess-product-photos/a.jpg')).toEqual(['imageUrl']);
+  });
+  it('only jpg, jpeg, png and webp files count', () => {
+    expect(refused(`${photoUrlPrefix()}a.gif`)).toEqual(['imageUrl']);
+    expect(refused(`${photoUrlPrefix()}a.svg`)).toEqual(['imageUrl']);
+    expect(refused(`${photoUrlPrefix()}a`)).toEqual(['imageUrl']);
+  });
+  it('a query or a fragment is refused', () => {
+    expect(refused(`${photoUrlPrefix()}a.jpg?x=1`)).toEqual(['imageUrl']);
+    expect(refused(`${photoUrlPrefix()}a.jpg#top`)).toEqual(['imageUrl']);
+  });
+  it('a normal bucket file is accepted (.webp, .JPG, .jpeg, .png, dated folder)', () => {
+    for (const name of ['a.webp', 'b.JPG', 'c.jpeg', 'd.PNG', '2026-12-10/0a1b2c3d-0000-4000-8000-000000000001.webp']) {
+      expect(submitIssues({ ...GOOD, imageUrl: `${photoUrlPrefix()}${name}` })).toEqual([]);
+    }
+  });
 });
 
 describe('Review Focus 2: listingDraftSchema is strict', () => {
@@ -468,20 +493,21 @@ describe('F3 listing routes', () => {
 
   it('F3-14 stock and take-down apply at once (one product update, no revision); put-back needs no approval', async () => {
     db.ess_products.push(liveProduct());
+    const updatesBefore = productUpdates;
     const stock = await asStaff('put', '/products/voltas-15-aaaaaa/stock', { stock: 0 });
     expect(stock.status).toBe(200);
+    expect(productUpdates - updatesBefore).toBe(1);
     expect(stock.body.data).toMatchObject({ productId: 'voltas-15-aaaaaa', stock: 0, inStock: false, isPublished: true });
     expect(product('voltas-15-aaaaaa')).toMatchObject({ stock: 0, in_stock: false });
     const five = await asStaff('put', '/products/voltas-15-aaaaaa/stock', { stock: 5 });
     expect(five.body.data).toMatchObject({ stock: 5, inStock: true });
     expect((await asStaff('put', '/products/voltas-15-aaaaaa/stock', { stock: 0 })).body.data.inStock).toBe(false);
-    productUpdates = 1;
-    expect(productUpdates).toBe(1);
+    expect(productUpdates - updatesBefore).toBe(3);
     expect((await publicGet('/products/voltas-15-aaaaaa')).body.data.inStock).toBe(false);
 
     const down = await asStaff('post', '/products/voltas-15-aaaaaa/take-down');
     expect(down.status).toBe(200);
-    expect(productUpdates).toBe(2);
+    expect(productUpdates - updatesBefore).toBe(4);
     expect(product('voltas-15-aaaaaa').is_published).toBe(false);
     expect((await publicGet('/products/voltas-15-aaaaaa')).status).toBe(404);
 

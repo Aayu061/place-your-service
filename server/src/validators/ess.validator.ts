@@ -82,15 +82,8 @@ const productBase = z
   })
   .strict();
 
-const priceNotAboveMrp = (v: { price?: number | null; mrp?: number | null }, ctx: z.RefinementCtx) => {
-  if (v.mrp != null && v.price != null && v.price > v.mrp) {
-    ctx.addIssue({ code: 'custom', path: ['price'], message: 'Selling price cannot be above the MRP' });
-  }
-};
-export const productInputSchema = productBase.superRefine(priceNotAboveMrp);
-export type ProductInput = z.infer<typeof productInputSchema>;
-export const productPatchSchema = productBase.omit({ id: true }).partial().superRefine(priceNotAboveMrp);
-export type ProductPatch = z.infer<typeof productPatchSchema>;
+/** The product's column names, for the field-classification test (F3-05). Not a schema: nothing may parse a product body with it. */
+export const PRODUCT_SCHEMA_KEYS: readonly string[] = Object.keys(productBase.shape);
 
 /** Draft body of a content block: any JSON object, size-limited (checked again in the service). */
 export const contentDraftSchema = z

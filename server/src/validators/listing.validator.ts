@@ -66,6 +66,27 @@ export function photoUrlPrefix(): string {
 }
 
 /**
+ * True for exactly one kind of address: a JPEG, PNG or WebP file in the public product-photo bucket of this
+ * project's storage. The address is parsed, never prefix-matched, so `..`, `%2e`, a backslash, a query or a
+ * fragment cannot steer it into another folder, bucket or site.
+ */
+export function isListingPhotoUrl(value: string): boolean {
+  if (/\.\.|%2e|\\/i.test(value)) return false;
+  let url: URL;
+  let base: URL;
+  try {
+    url = new URL(value);
+    base = new URL(photoUrlPrefix());
+  } catch {
+    return false;
+  }
+  if (url.origin !== base.origin || url.search || url.hash) return false;
+  if (!url.pathname.startsWith(`/storage/v1/object/public/${ESS_PRODUCT_PHOTOS_BUCKET}/`)) return false;
+  const last = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
+  return /\.(jpe?g|png|webp)$/i.test(last);
+}
+
+/**
  * What is still wrong with a listing before it may go for review. Tolerates any value types (a draft is only
  * zod-checked field by field), so a wrong type is reported, never thrown.
  */
@@ -101,7 +122,7 @@ export function submitIssues(payload: ListingPayload): SubmitIssue[] {
   }
 
   const image = p.imageUrl;
-  if (!isText(image) || !image.startsWith(photoUrlPrefix())) {
+  if (!isText(image) || !isListingPhotoUrl(image)) {
     add('imageUrl', 'Use a photo uploaded to the ESS product photos');
   }
   return issues;
