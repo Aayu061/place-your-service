@@ -114,6 +114,12 @@ function query(table: string) {
   let cols = '*';
   let max = Infinity;
   const rows = () => (db[table] ??= []);
+  // Like PostgREST, return only the requested columns (plain comma-separated lists) so a missing column fails a test.
+  const project = (rs: Row[]) => {
+    if (!['ess_products', 'ess_product_revisions'].includes(table) || cols === '*' || cols.includes('(')) return rs;
+    const names = cols.split(',').map((c) => c.trim());
+    return rs.map((r) => Object.fromEntries(names.map((n) => [n, r[n]])));
+  };
   const run = async () => {
     if (op === 'insert') {
       const items = Array.isArray(payload) ? payload : [payload];
@@ -135,7 +141,7 @@ function query(table: string) {
           out.push(row);
         }
       }
-      return { data: structuredClone(out), error: null };
+      return { data: project(structuredClone(out)), error: null };
     }
     let matched = rows().filter((r) => filters.every((f) => f(r)));
     if (op === 'update') {
@@ -147,12 +153,12 @@ function query(table: string) {
         Object.assign(r, payload);
         if (table === 'ess_product_revisions' || table === 'ess_products') r.updated_at = stamp();
       }
-      return { data: structuredClone(matched), error: null };
+      return { data: project(structuredClone(matched)), error: null };
     }
     for (const [col, asc] of [...orders].reverse()) {
       matched = [...matched].sort((a, b) => (a[col] === b[col] ? 0 : (a[col] < b[col] ? -1 : 1) * (asc ? 1 : -1)));
     }
-    let out = structuredClone(matched.slice(0, max));
+    let out = project(structuredClone(matched.slice(0, max)));
     if (table === 'ess_products' && cols.includes('seller:')) {
       out = out.map((r) => ({ ...r, seller: structuredClone(db.sellers.find((s) => s.id === r.seller_id) ?? null) }));
     }
@@ -464,7 +470,12 @@ describe('F3 listing routes', () => {
     db.ess_products.push(liveProduct());
     const stock = await asStaff('put', '/products/voltas-15-aaaaaa/stock', { stock: 0 });
     expect(stock.status).toBe(200);
+    expect(stock.body.data).toMatchObject({ productId: 'voltas-15-aaaaaa', stock: 0, inStock: false, isPublished: true });
     expect(product('voltas-15-aaaaaa')).toMatchObject({ stock: 0, in_stock: false });
+    const five = await asStaff('put', '/products/voltas-15-aaaaaa/stock', { stock: 5 });
+    expect(five.body.data).toMatchObject({ stock: 5, inStock: true });
+    expect((await asStaff('put', '/products/voltas-15-aaaaaa/stock', { stock: 0 })).body.data.inStock).toBe(false);
+    productUpdates = 1;
     expect(productUpdates).toBe(1);
     expect((await publicGet('/products/voltas-15-aaaaaa')).body.data.inStock).toBe(false);
 

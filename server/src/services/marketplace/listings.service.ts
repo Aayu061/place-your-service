@@ -79,6 +79,7 @@ const LIVE_COLUMNS = [
   'seller_id',
   'updated_at',
   ...([...LISTING_APPROVAL_FIELDS, 'stock', 'isPublished', 'displayOrder'] as ListingField[]).map((f) => LISTING_COLUMN[f]),
+  'in_stock',
 ].join(', ');
 
 const isAdmin = (actor: EssActor) => actor.roles.includes('ESS_ADMIN');
