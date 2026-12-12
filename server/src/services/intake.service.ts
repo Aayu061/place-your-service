@@ -248,6 +248,26 @@ class IntakeService {
 
     // R9-2b: with a clientRequestId the RPC decides NEW / REPLAY / MISMATCH. An early reference lookup would answer an edited
     // retry (new content, same reference) with the old enquiry and drop the edit.
+    // R9-15: an id that is already stored is settled first, before any catalogue check, so an identical retry replays the
+    // original answer even after the product was unpublished or the switch went off. No row: carry on (the RPC settles a race).
+    let fingerprint: string | null = null;
+    if (input.clientRequestId) {
+      fingerprint = requestFingerprint(input);
+      const { data: stored, error: lookupError } = await supabase
+        .from('web_intakes')
+        .select('intake_number, tracking_code, status, request_fingerprint')
+        .eq('client_request_id', input.clientRequestId)
+        .maybeSingle();
+      if (lookupError) throw new Error(`Failed to look up website request: ${lookupError.message}`);
+      if (stored) {
+        if (stored.request_fingerprint === fingerprint) {
+          return { created: false, intakeNumber: stored.intake_number, trackingCode: stored.tracking_code, status: stored.status };
+        }
+        logger.warn('INTAKE_IDEMPOTENCY_MISMATCH', { kind: input.kind, clientRequestId: input.clientRequestId });
+        throw new RequestAlreadySentError();
+      }
+    }
+
     if (extRef && !input.clientRequestId) {
       const existing = await this.findByExternalRef(extRef);
       if (existing) return { created: false, ...existing };
@@ -318,7 +338,7 @@ class IntakeService {
       p_intake: row,
       p_items: lines,
       p_client_request_id: clientRequestId,
-      p_fingerprint: clientRequestId ? requestFingerprint(input) : null,
+      p_fingerprint: clientRequestId ? fingerprint ?? requestFingerprint(input) : null,
     });
 
     if (error) {

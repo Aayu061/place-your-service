@@ -1180,6 +1180,72 @@ describe('S14 R1 PR 6: seller per enquiry line and idempotent submit', () => {
       }
     });
 
+    describe('R9-15 an existing clientRequestId is settled before any catalogue check', () => {
+      const out = (over: Record<string, any> = {}): Record<string, any> =>
+        enquiry([{ type: 'PRODUCT', productId: 'out1-ac' }], { externalReferenceId: undefined, clientRequestId: CRID, ...over });
+      const lookups = () => rpcCalls.filter(([n]) => n === 'submit_web_intake');
+
+      it('an identical retry after the product is unpublished replays the original body (200)', async () => {
+        const first = await send(out());
+        expect(first.status).toBe(201);
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        const retry = await send(out());
+        expect(retry.status).toBe(200);
+        expect(retry.body.data).toEqual(first.body.data);
+        expect(db.web_intakes).toHaveLength(1);
+        expect(lookups()).toHaveLength(1); // answered by the read-only lookup, no second RPC
+      });
+
+      it('an identical retry after MARKETPLACE_ENABLED goes off replays the original body (200)', async () => {
+        const first = await send(out());
+        delete process.env.MARKETPLACE_ENABLED;
+        const retry = await send(out());
+        expect(retry.status).toBe(200);
+        expect(retry.body.data).toEqual(first.body.data);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('an edited resend after the product became unavailable still gets the 409, with no data', async () => {
+        const first = await send(out());
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        const res = await send(out({ contact: { name: 'Priya Shah', phone: '9820099999' } }));
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe('REQUEST_ALREADY_SENT');
+        expect(res.body.data).toBeUndefined();
+        expect(JSON.stringify(res.body)).not.toContain(first.body.data.intakeNumber);
+      });
+
+      it('a NEW id with an unavailable product still gets the 422', async () => {
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        const res = await send(out({ clientRequestId: '22222222-3333-4444-8555-666666666666' }));
+        expect(res.status).toBe(422);
+        expect(res.body.error.details.map((d: any) => d.field)).toEqual(['items.0.productId']);
+        expect(db.web_intakes).toHaveLength(0);
+      });
+
+      it('without a clientRequestId nothing changes: an unavailable product is 422 even when the same content was stored', async () => {
+        const body = () => out({ clientRequestId: undefined });
+        expect((await send(body())).status).toBe(201);
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        expect((await send(body())).status).toBe(422);
+      });
+
+      it('a lookup error is a generic 500', async () => {
+        const client: any = vi.mocked(getSupabaseClient)();
+        const realFrom = client.from;
+        client.from = (t: string) => {
+          if (t !== 'web_intakes') return realFrom(t);
+          const q = realFrom(t);
+          q.maybeSingle = async () => ({ data: null, error: { code: 'XX000', message: 'db-secret-detail' } });
+          return q;
+        };
+        const res = await send(out());
+        expect(res.status).toBe(500);
+        expect(JSON.stringify(res.body)).not.toContain('db-secret-detail');
+        expect(lookups()).toHaveLength(0);
+      });
+    });
+
     describe('R9-2b both ids sent (as ESS-web sends them)', () => {
       const both = (over: Record<string, any> = {}): Record<string, any> => ({
         ...enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { externalReferenceId: 'web-both-1', clientRequestId: CRID }),
