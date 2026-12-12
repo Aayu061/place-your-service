@@ -8,6 +8,7 @@ import { integrationService } from '../src/services/integration.service.js';
 import { scheduleService } from '../src/services/schedule.service.js';
 import { customerAccountService } from '../src/services/customerAccount.service.js';
 import { todayIst } from '../src/validators/intake.validator.js';
+import { submitWebIntake } from './helpers/fakeSubmitWebIntake.js';
 
 vi.mock('../src/lib/supabase.js', () => ({
   getSupabaseClient: vi.fn(),
@@ -124,6 +125,7 @@ function installDb() {
     from: (t: string) => query(t),
     rpc: async (name: string, args: any) => {
       rpcCalls.push([name, args]);
+      if (name === 'submit_web_intake') return submitWebIntake(db, args);
       return rpcResults[name] ?? { data: null, error: null };
     },
     auth: {
@@ -464,6 +466,32 @@ describe('website request intake (M5)', () => {
       const spam = await staff(request(app).post(`/api/v1/intakes/${INTAKE_ID}/reject`).send({ status: 'SPAM' }));
       expect(spam.status).toBe(200);
       expect(rpcCalls.at(-1)).toEqual(['reject_web_intake', { p_intake_id: INTAKE_ID, p_actor: 'staff-user', p_status: 'SPAM', p_reason: null }]);
+    });
+
+    it('F5-08 reject, spam and duplicate each call reject_web_intake with that status (lines are closed by the DB trigger)', async () => {
+      db.web_intakes.push(pendingIntakeRow());
+      for (const status of ['REJECTED', 'SPAM', 'DUPLICATE'] as const) {
+        const res = await staff(request(app).post(`/api/v1/intakes/${INTAKE_ID}/reject`).send({ status, reason: status === 'REJECTED' ? 'No stock' : undefined }));
+        expect(res.status).toBe(200);
+        expect(rpcCalls.at(-1)![0]).toBe('reject_web_intake');
+        expect(rpcCalls.at(-1)![1]).toMatchObject({ p_intake_id: INTAKE_ID, p_status: status });
+      }
+      expect(rpcCalls.filter(([n]) => n === 'reject_web_intake').map(([, a]) => a.p_status)).toEqual(['REJECTED', 'SPAM', 'DUPLICATE']);
+    });
+
+    it('Review Focus 3 (R9-8): with MARKETPLACE_ENABLED unset, approving an enquiry that has an outside-seller line still calls approve_web_intake', async () => {
+      const original = process.env.MARKETPLACE_ENABLED;
+      delete process.env.MARKETPLACE_ENABLED;
+      try {
+        db.web_intakes.push(pendingIntakeRow({ kind: 'PRODUCT_ENQUIRY' }));
+        db.web_intake_items = [{ id: 'l1', intake_id: INTAKE_ID, line_no: 1, item_type: 'PRODUCT', product_id: 'out1-ac', seller_id: 'seller-out1', line_status: 'PENDING' }];
+        rpcResults.approve_web_intake = { data: { intakeId: INTAKE_ID, status: 'APPROVED', serviceRequestId: null }, error: null };
+        const res = await staff(request(app).post(`/api/v1/intakes/${INTAKE_ID}/approve`).send({}));
+        expect(res.status).toBe(200);
+        expect(rpcCalls.filter(([n]) => n === 'approve_web_intake')).toHaveLength(1);
+      } finally {
+        if (original !== undefined) process.env.MARKETPLACE_ENABLED = original;
+      }
     });
   });
 });

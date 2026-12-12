@@ -24,6 +24,7 @@ import {
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 
 import { sellerCreateSchema, sellerPatchSchema, verificationSchema, sellerStatusSchema } from '../src/validators/seller.validator.js';
+import { submitWebIntake } from './helpers/fakeSubmitWebIntake.js';
 
 const TODAY = '2026-12-10';
 const complete: SellerRecord = {
@@ -270,7 +271,12 @@ function installDb() {
   const tokens: Record<string, string> = { 'admin-token': 'admin-user', 'staff-token': 'ess-staff-user', 'nobody-token': 'nobody-user' };
   vi.mocked(getSupabaseClient).mockReturnValue({
     from: (t: string) => query(t),
-    rpc: async (name: string) => (name === 'generate_business_numbers' ? { data: ['WEB-2026-000001'], error: null } : { data: null, error: null }),
+    rpc: async (name: string, args: any) =>
+      name === 'generate_business_numbers'
+        ? { data: ['WEB-2026-000001'], error: null }
+        : name === 'submit_web_intake'
+          ? submitWebIntake(db, args)
+          : { data: null, error: null },
     auth: {
       getUser: async (token: string) =>
         tokens[token]
@@ -559,7 +565,7 @@ describe('F2-11 suspension hides a seller\'s products from the shop', () => {
       '/api/v1/ess/intakes',
       {
         kind: 'BASKET', externalReferenceId: `f211-${n}`, contact: { name: 'Priya Shah', phone: '+91 98200 11122' },
-        consent: { privacy: true }, items: [{ type: 'PRODUCT', productId: 'out1-ac' }],
+        consent: { privacy: true, noticeVersion: '2026-12-01' }, items: [{ type: 'PRODUCT', productId: 'out1-ac' }],
       },
       { 'Idempotency-Key': `f211-key-${n}-abcdefgh` },
     );
