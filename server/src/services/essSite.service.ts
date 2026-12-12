@@ -149,6 +149,13 @@ export class TooManyAttemptsError extends AppError {
   }
 }
 
+/** The seller's display name from an embedded sellers row (trade name, else legal name); nothing else about the seller leaves. */
+function sellerDisplayName(seller: any): string | null {
+  const s = Array.isArray(seller) ? seller[0] : seller;
+  const name = String(s?.trade_name || s?.legal_name || '').trim();
+  return name || null;
+}
+
 const NO_MATCH = 'No request matches this tracking code and mobile number.';
 
 export interface TrackItemDto {
@@ -301,7 +308,7 @@ class EssSiteService {
           .from('web_intakes')
           .select(
             'id, intake_number, tracking_code, kind, status, phone_normalized, area, city, preferred_date, preferred_slot, created_at, service_request_id, ' +
-              'items:web_intake_items(line_no, item_type, item_name, quantity, line_status, price_snapshot, quote_total), ' +
+              'items:web_intake_items(line_no, item_type, item_name, quantity, line_status, price_snapshot, quote_total, seller:sellers(trade_name, legal_name)), ' +
               'sr:service_requests!web_intakes_service_request_id_fkey(id, request_number, status)'
           )
           .eq('tracking_code', code)
@@ -368,7 +375,7 @@ class EssSiteService {
           // Once the seller has sent a price, the customer sees that price instead of the listed one.
           price:
             i.line_status === 'QUOTED' && i.quote_total != null
-              ? { total: Number(i.quote_total), label: 'Price from the seller' }
+              ? { total: Number(i.quote_total), label: `Price from ${sellerDisplayName(i.seller) ?? 'the seller'}` }
               : ((i.price_snapshot as PriceSnapshot | null) ?? null),
         })),
     };

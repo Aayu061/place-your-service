@@ -285,6 +285,8 @@ export interface EnquiryQuoteEmailInput {
   trackingCode: string | null;
   /** S08: the seller changed a price already sent; this email replaces the earlier one. */
   updated?: boolean;
+  /** F6-08: the seller's display name; the email says "Price from <seller>". Null falls back to "the seller". */
+  sellerName?: string | null;
 }
 
 const inr = (n: number) =>
@@ -292,6 +294,7 @@ const inr = (n: number) =>
 
 /** The seller's price for one AC in the customer's enquiry. */
 export function buildEnquiryQuoteEmail(input: EnquiryQuoteEmailInput): EmailContent {
+  const sellerName = String(input.sellerName ?? '').trim() || 'the seller';
   return render({
     subject: `${input.updated ? 'Updated price' : 'Price'} for your AC enquiry${input.trackingCode ? ` (${input.trackingCode})` : ''} | ${BUSINESS_NAME}`,
     heading: input.updated ? 'The price has been updated' : 'Here is the price you asked for',
@@ -300,6 +303,7 @@ export function buildEnquiryQuoteEmail(input: EnquiryQuoteEmailInput): EmailCont
     badgeColor: '#0369a1',
     name: input.contactName,
     intro: [
+      `Price from ${sellerName}.`,
       input.updated
         ? 'The seller has changed the price for an AC in your enquiry. This price replaces the one we sent before.'
         : 'The seller has sent a price for an AC in your enquiry.',
@@ -307,6 +311,7 @@ export function buildEnquiryQuoteEmail(input: EnquiryQuoteEmailInput): EmailCont
     rows: [
       ['AC', input.productName],
       ['Quantity', String(input.quantity)],
+      ['Seller', sellerName],
       ['Price per AC (incl. GST)', inr(input.total)],
       ['Note from the seller', input.note],
       ['Tracking code', input.trackingCode],

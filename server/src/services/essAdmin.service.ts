@@ -7,9 +7,11 @@ import { catalogService } from './catalog.service.js';
 import { mapSeller } from './essSite.service.js';
 import { outboxService } from './outbox.service.js';
 import type { EssActor, EssRole } from '../middleware/essActor.js';
-import {
-  businessIdentitySchema,
-} from '../validators/ess.validator.js';
+import { businessIdentitySchema, type EnquiryCloseReason } from '../validators/ess.validator.js';
+import { applySellerFilter, assertInScope, resolveSellerFilter, staffScope, type SellerScope } from './marketplace/scope.js';
+import { dueState, type DueState } from './marketplace/workingDays.js';
+import { canClose, canHandover, canQuote, canTransition, OPEN_LINE_STATUSES } from './marketplace/lineRules.js';
+import { buildHandoverText, handoverIncludesEmail } from './marketplace/handover.js';
 
 /**
  * ESS admin area (signed /api/v1/ess/admin routes, ESS Admin / ESS Staff session required).
@@ -20,6 +22,40 @@ const MAX_CONTENT_BYTES = 64 * 1024;
 
 /** AC enquiry lines a seller works on: waiting for a price, priced, then sold / not taken. */
 const ENQUIRY_LINE_STATUSES = ['QUOTE_PENDING', 'QUOTED', 'FULFILLED', 'CANCELLED'];
+
+const ENQUIRY_CHANGED = 'This enquiry changed, reload it.';
+
+const ENQUIRY_LINE_COLUMNS =
+  'id, intake_id, line_no, seller_id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, ' +
+  'seller_notified_at, close_reason, close_note, created_at';
+const ENQUIRY_INTAKE_COLUMNS =
+  'id, intake_number, tracking_code, kind, status, contact_name, contact_phone, contact_email, area, address_line, city, pincode, message, created_at, reviewed_at, privacy_notice_version';
+const SELLER_COLUMNS = 'id, seller_code, legal_name, trade_name, is_first_party, status';
+
+interface SellerRow {
+  id: string;
+  seller_code: string;
+  legal_name: string;
+  trade_name: string | null;
+  is_first_party: boolean;
+  status: string;
+}
+interface EnquiryLineRow {
+  id: string;
+  intake_id: string;
+  seller_id: string | null;
+  line_status: string;
+  seller_notified_at: string | null;
+  quote_total: number | string | null;
+  quote_note: string | null;
+}
+const sellerSummary = (s: SellerRow) => ({
+  id: s.id,
+  code: s.seller_code,
+  name: s.trade_name || s.legal_name,
+  isFirstParty: Boolean(s.is_first_party),
+  status: s.status,
+});
 
 export interface EnquiryLine {
   lineId: string;
@@ -33,6 +69,15 @@ export interface EnquiryLine {
   status: string;
   listedPrice: number | null;
   quote: { total: number; note: string | null; at: string | null } | null;
+  quotedVia: 'STAFF' | 'SELLER' | null;
+  seller: { id: string; code: string; name: string; isFirstParty: boolean; status: string };
+  sellerNotifiedAt: string | null;
+  /** Open lines: when the wait began (PYS approval for a line waiting for a price, the price time for a priced line). */
+  waitingSince: string | null;
+  due: DueState;
+  closeReason: EnquiryCloseReason | null;
+  /** A chase note while open; the close note once closed. */
+  closeNote: string | null;
   customer: { name: string; phone: string; email: string | null; area: string | null; city: string | null; pincode: string | null; message: string | null };
 }
 /** Only ESS Admin may change these blocks (legal and business facts). */
@@ -110,12 +155,13 @@ class EssAdminService {
       if (error) throw new Error(`Failed to count requests: ${error.message}`);
       return n ?? 0;
     };
-    const [pending, last24h, sellerInterest, products, content] = await Promise.all([
+    const [pending, last24h, sellerInterest, products, content, enquiries] = await Promise.all([
       count((q) => q.eq('status', 'PENDING_REVIEW')),
       count((q) => q.gte('created_at', since).neq('status', 'SPAM')),
       count((q) => q.eq('status', 'PENDING_REVIEW').eq('kind', 'SELLER_INTEREST')),
       supabase.from('ess_products').select('id, is_published'),
       supabase.from('site_content_blocks').select('key, draft_body, published_body'),
+      this.enquiryDueCounts(),
     ]);
     if ((products as any).error) throw new Error(`Failed to count products: ${(products as any).error.message}`);
     if ((content as any).error) throw new Error(`Failed to read content: ${(content as any).error.message}`);
@@ -127,6 +173,7 @@ class EssAdminService {
       requests: { pendingReview: pending, last24Hours: last24h, sellerInterestPending: sellerInterest },
       products: { total: productRows.length, published: productRows.filter((p) => p.is_published !== false).length },
       content: { blocksWithUnpublishedChanges: unpublished },
+      enquiries,
     };
   }
 
@@ -445,38 +492,33 @@ class EssAdminService {
     });
     return this.listUsers();
   }
-  /* ------------------------------------------------------------ AC enquiries (seller view) */
+  /* ------------------------------------------------------------ AC enquiries (hand-over, price, close) */
 
   /**
-   * The seller whose AC enquiries this person handles. ESS Admin / ESS Staff act for ESS (the
-   * first-party seller); outside sellers get their own logins in Phase 4.
+   * Approved AC enquiry lines in the scope, newest first, with the customer to call and each line's deadlines.
+   * R1 staff pass the staff scope (every seller); `requestedSellerId` (the `sellerId` query) can only narrow it.
    */
-  private async actorSellerId(_actor: EssActor): Promise<string> {
-    const { data, error } = await getSupabaseClient().from('sellers').select('id').eq('is_first_party', true).single();
-    if (error || !data) throw new Error(`Failed to load the ESS seller: ${error?.message ?? 'missing'}`);
-    return (data as { id: string }).id;
-  }
-
-  /** Approved AC enquiry lines for this seller's ACs, newest first, with the customer to call. */
-  async listEnquiries(actor: EssActor): Promise<EnquiryLine[]> {
-    const sellerId = await this.actorSellerId(actor);
-    const { data, error } = await getSupabaseClient()
+  async listEnquiries(_actor: EssActor, scope: SellerScope, filter: { requestedSellerId?: string } = {}): Promise<EnquiryLine[]> {
+    let q: any = getSupabaseClient()
       .from('web_intake_items')
-      .select(
-        'id, line_no, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, created_at, ' +
-          'intake:web_intakes!inner(id, intake_number, tracking_code, status, contact_name, contact_phone, contact_email, area, city, pincode, message, created_at)',
-      )
+      .select(`${ENQUIRY_LINE_COLUMNS}, intake:web_intakes!inner(${ENQUIRY_INTAKE_COLUMNS})`)
       .eq('item_type', 'PRODUCT')
-      .eq('seller_id', sellerId)
       .eq('intake.status', 'APPROVED')
-      .in('line_status', ENQUIRY_LINE_STATUSES)
-      .order('created_at', { ascending: false })
-      .limit(200);
+      .in('line_status', ENQUIRY_LINE_STATUSES);
+    q = applySellerFilter<any>(q, resolveSellerFilter(scope, filter.requestedSellerId));
+    if (q === null) return [];
+    const { data, error } = await q.order('created_at', { ascending: false }).limit(200);
     if (error) dbFail('load AC enquiries', error);
-    return ((data ?? []) as any[])
+    const rows = ((data ?? []) as any[])
       .map((r) => ({ r, intake: Array.isArray(r.intake) ? r.intake[0] : r.intake }))
-      .filter(({ intake }) => intake && intake.status === 'APPROVED')
-      .map(({ r, intake }) => ({
+      .filter(({ intake }) => intake && intake.status === 'APPROVED');
+    const sellers = await this.sellersById(rows.map(({ r }) => r.seller_id));
+    const nowIso = new Date().toISOString();
+    return rows.map(({ r, intake }) => {
+      const seller = sellers.get(r.seller_id);
+      if (!seller) throw new Error(`Failed to load AC enquiries: seller missing for line ${r.id}`);
+      const approvedAt: string = intake.reviewed_at ?? r.created_at ?? intake.created_at;
+      return {
         lineId: r.id,
         intakeNumber: intake.intake_number,
         trackingCode: intake.tracking_code,
@@ -488,6 +530,13 @@ class EssAdminService {
         status: r.line_status,
         listedPrice: r.price_snapshot?.total ?? null,
         quote: r.quote_total != null ? { total: Number(r.quote_total), note: r.quote_note ?? null, at: r.quoted_at ?? null } : null,
+        quotedVia: r.quoted_via ?? null,
+        seller: sellerSummary(seller),
+        sellerNotifiedAt: r.seller_notified_at ?? null,
+        waitingSince: r.line_status === 'QUOTE_PENDING' ? approvedAt : r.line_status === 'QUOTED' ? r.quoted_at ?? null : null,
+        due: dueState({ approvedAt, sellerNotifiedAt: r.seller_notified_at ?? null, status: r.line_status, isFirstParty: seller.is_first_party }, nowIso),
+        closeReason: r.close_reason ?? null,
+        closeNote: r.close_note ?? null,
         customer: {
           name: intake.contact_name,
           phone: intake.contact_phone,
@@ -497,52 +546,70 @@ class EssAdminService {
           pincode: intake.pincode ?? null,
           message: intake.message ?? null,
         },
-      }));
+      };
+    });
   }
 
-  private async loadOwnEnquiryLine(
-    actor: EssActor,
-    lineId: string,
-  ): Promise<{ id: string; intake_id: string; line_status: string; quote_total: number | string | null; quote_note: string | null }> {
-    const sellerId = await this.actorSellerId(actor);
+  private async sellersById(ids: Array<string | null | undefined>): Promise<Map<string, SellerRow>> {
+    const unique = [...new Set(ids.filter((v): v is string => typeof v === 'string' && v !== ''))];
+    if (unique.length === 0) return new Map();
+    const { data, error } = await getSupabaseClient().from('sellers').select(SELLER_COLUMNS).in('id', unique);
+    if (error) dbFail('load the sellers', error);
+    return new Map(((data ?? []) as SellerRow[]).map((s) => [s.id, s]));
+  }
+
+  /**
+   * One AC line plus its enquiry and seller. Unknown, service or out-of-scope lines are 404 (never 403);
+   * a line whose enquiry PYS has not approved is 409. The marketplace switch and the product's publish state are never
+   * looked at: an approved line keeps its workflow whatever happens to either.
+   */
+  private async loadEnquiryLine(scope: SellerScope, lineId: string): Promise<{ line: EnquiryLineRow; intake: any; seller: SellerRow }> {
     const { data, error } = await getSupabaseClient()
       .from('web_intake_items')
-      .select('id, intake_id, line_status, quote_total, quote_note')
+      .select(`${ENQUIRY_LINE_COLUMNS}, intake:web_intakes(${ENQUIRY_INTAKE_COLUMNS})`)
       .eq('id', lineId)
       .eq('item_type', 'PRODUCT')
-      .eq('seller_id', sellerId)
       .maybeSingle();
     if (error) dbFail('load the enquiry', error);
     if (!data) throw new NotFoundError('Enquiry not found');
-    const line = data as { id: string; intake_id: string; line_status: string; quote_total: number | string | null; quote_note: string | null };
-    if (line.line_status !== 'QUOTE_PENDING' && line.line_status !== 'QUOTED') {
-      throw new ConflictError('This enquiry is not approved yet or is already closed.');
-    }
-    return line;
+    const row = data as unknown as EnquiryLineRow & { intake: any };
+    assertInScope(scope, row.seller_id ?? '');
+    const intake = Array.isArray(row.intake) ? row.intake[0] : row.intake;
+    const seller = row.seller_id ? (await this.sellersById([row.seller_id])).get(row.seller_id) : undefined;
+    if (!intake || !seller) throw new NotFoundError('Enquiry not found');
+    if (intake.status !== 'APPROVED') throw new ConflictError('This enquiry is not approved yet or is already closed.');
+    return { line: row, intake, seller };
   }
 
   /**
    * The seller's price for one AC line (per unit, GST included); the customer is emailed.
    * S08: a line already QUOTED can be re-priced; the customer then gets an "updated price" email
    * (owner decision D-07 b). Saving the same price and note again changes nothing and sends nothing.
+   * An outside seller's line needs the hand-over first; a suspended seller's line cannot be priced.
    */
   async quoteEnquiry(
     actor: EssActor,
+    scope: SellerScope,
     lineId: string,
     input: { total: number; note?: string | null },
   ): Promise<{ lineId: string; status: 'QUOTED'; updated: boolean; emailed: boolean }> {
-    const line = await this.loadOwnEnquiryLine(actor, lineId);
+    const { line, seller } = await this.loadEnquiryLine(scope, lineId);
+    const rule = canQuote(line, seller);
+    if (!rule.ok) throw new ConflictError(rule.message);
     const updated = line.line_status === 'QUOTED';
     const note = input.note ?? null;
     if (updated && Number(line.quote_total) === input.total && (line.quote_note ?? null) === note) {
       return { lineId: line.id, status: 'QUOTED', updated: true, emailed: false };
     }
     const now = new Date().toISOString();
-    const { error } = await getSupabaseClient()
+    const { data, error } = await getSupabaseClient()
       .from('web_intake_items')
-      .update({ line_status: 'QUOTED', quote_total: input.total, quote_note: note, quoted_at: now, quoted_by: actor.profileId, updated_at: now })
-      .eq('id', line.id);
+      .update({ line_status: 'QUOTED', quote_total: input.total, quote_note: note, quoted_at: now, quoted_by: actor.profileId, quoted_via: 'STAFF', updated_at: now })
+      .eq('id', line.id)
+      .eq('line_status', line.line_status)
+      .select('id');
     if (error) dbFail('save the price', error);
+    if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
     await outboxService.enqueue({
       eventType: 'WEB_ENQUIRY_QUOTED',
       aggregateType: 'WEB_INTAKE_ITEM',
@@ -560,23 +627,172 @@ class EssAdminService {
     return { lineId: line.id, status: 'QUOTED', updated, emailed: true };
   }
 
-  /** Sold → FULFILLED; not taken → CANCELLED. */
-  async closeEnquiry(actor: EssActor, lineId: string, result: 'SOLD' | 'NOT_TAKEN'): Promise<{ lineId: string; status: string }> {
-    const line = await this.loadOwnEnquiryLine(actor, lineId);
-    const status = result === 'SOLD' ? 'FULFILLED' : 'CANCELLED';
-    const { error } = await getSupabaseClient()
+  /**
+   * Sold -> FULFILLED; not taken -> CANCELLED with a reason (and an optional note). Not taken is allowed for a
+   * suspended seller; sold is not. Free-text notes are stored on the line only, never in the activity log.
+   */
+  async closeEnquiry(
+    actor: EssActor,
+    scope: SellerScope,
+    lineId: string,
+    input: { result: 'SOLD' | 'NOT_TAKEN'; reason?: EnquiryCloseReason; note?: string | null },
+  ): Promise<{ lineId: string; status: string }> {
+    if (input.result === 'NOT_TAKEN' && !input.reason) throw new ValidationError('Choose why it was not taken');
+    const { line, seller } = await this.loadEnquiryLine(scope, lineId);
+    const rule = canClose(line, seller, input.result);
+    if (!rule.ok) throw new ConflictError(rule.message);
+    const status = input.result === 'SOLD' ? 'FULFILLED' : 'CANCELLED';
+    const reason = input.result === 'NOT_TAKEN' ? input.reason ?? null : null;
+    const patch: Record<string, unknown> = { line_status: status, close_reason: reason, updated_at: new Date().toISOString() };
+    if (input.note != null && input.note !== '') patch.close_note = input.note; // a close note replaces an earlier chase note
+    const { data, error } = await getSupabaseClient()
       .from('web_intake_items')
-      .update({ line_status: status, updated_at: new Date().toISOString() })
-      .eq('id', line.id);
+      .update(patch)
+      .eq('id', line.id)
+      .eq('line_status', line.line_status)
+      .select('id');
     if (error) dbFail('close the enquiry', error);
+    if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
     await logActivity({
       actorProfileId: actor.profileId,
       action: 'ESS_ENQUIRY_CLOSED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
-      details: { lineId: line.id, result },
+      details: { lineId: line.id, result: input.result, reason },
     });
     return { lineId: line.id, status };
+  }
+
+  /**
+   * Staff sent the customer details to an outside seller (copy text pasted into WhatsApp/email). Marks every open
+   * line of THAT seller in THAT enquiry as sent, once: a second call changes nothing. ESS lines need no hand-over.
+   */
+  async handoverEnquiry(
+    actor: EssActor,
+    scope: SellerScope,
+    lineId: string,
+  ): Promise<{ lineId: string; alreadySent: boolean; sellerNotifiedAt: string; lineIds: string[] }> {
+    const { line, seller } = await this.loadEnquiryLine(scope, lineId);
+    const rule = canHandover(line, seller);
+    if (!rule.ok) throw new ConflictError(rule.message);
+    if (line.seller_notified_at) {
+      return { lineId: line.id, alreadySent: true, sellerNotifiedAt: line.seller_notified_at, lineIds: [line.id] };
+    }
+    const now = new Date().toISOString();
+    const { data, error } = await getSupabaseClient()
+      .from('web_intake_items')
+      .update({ seller_notified_at: now, seller_notified_by: actor.profileId, updated_at: now })
+      .eq('intake_id', line.intake_id)
+      .eq('seller_id', line.seller_id as string)
+      .eq('item_type', 'PRODUCT')
+      .in('line_status', [...OPEN_LINE_STATUSES])
+      .is('seller_notified_at', null)
+      .select('id');
+    if (error) dbFail('record the hand-over', error);
+    const ids = ((data ?? []) as Array<{ id: string }>).map((r) => r.id);
+    if (!ids.includes(line.id)) throw new ConflictError(ENQUIRY_CHANGED);
+    await logActivity({
+      actorProfileId: actor.profileId,
+      action: 'ESS_ENQUIRY_HANDED_OVER',
+      entityType: 'WEB_INTAKE',
+      entityId: line.intake_id,
+      details: { lineId: line.id, sellerId: line.seller_id, lineCount: ids.length },
+    });
+    return { lineId: line.id, alreadySent: false, sellerNotifiedAt: now, lineIds: ids };
+  }
+
+  /**
+   * The copy text for the seller of this line: the customer's contact details, the message and ONLY that seller's open
+   * lines of this enquiry (handover.ts decides every field). Area is the customer's area, or for an AC enquiry the street
+   * line the website stored as area; never the landmark. The email goes in only when both D-EMAIL gates are open.
+   */
+  async getHandoverText(_actor: EssActor, scope: SellerScope, lineId: string): Promise<{ text: string; sellerNotifiedAt: string | null; lineIds: string[] }> {
+    const { line, intake, seller } = await this.loadEnquiryLine(scope, lineId);
+    const rule = canHandover(line, seller);
+    if (!rule.ok) throw new ConflictError(rule.message);
+    const { data, error } = await getSupabaseClient()
+      .from('web_intake_items')
+      .select('id, line_no, item_name, quantity, notes, line_status')
+      .eq('intake_id', line.intake_id)
+      .eq('seller_id', line.seller_id as string)
+      .eq('item_type', 'PRODUCT')
+      .in('line_status', [...OPEN_LINE_STATUSES])
+      .order('line_no', { ascending: true });
+    if (error) dbFail('load the enquiry lines', error);
+    const lines = ((data ?? []) as Array<{ id: string; item_name: string; quantity: number; notes: string | null }>);
+    const text = buildHandoverText(
+      {
+        intakeNumber: intake.intake_number,
+        name: intake.contact_name,
+        phone: intake.contact_phone,
+        email: intake.contact_email ?? null,
+        area: intake.area ?? (intake.kind === 'PRODUCT_ENQUIRY' ? intake.address_line ?? null : null),
+        city: intake.city ?? null,
+        pincode: intake.pincode ?? null,
+        message: intake.message ?? null,
+      },
+      lines.map((l) => ({ productName: l.item_name, quantity: l.quantity, note: l.notes ?? null })),
+      { name: seller.trade_name || seller.legal_name },
+      handoverIncludesEmail(intake.privacy_notice_version),
+    );
+    return { text, sellerNotifiedAt: line.seller_notified_at ?? null, lineIds: lines.map((l) => l.id) };
+  }
+
+  /**
+   * A chase note on an open line ("keeps it open with a note"). Allowed for a suspended seller too. The text is stored
+   * on the line; the activity log only records that a note was written.
+   */
+  async setEnquiryNote(actor: EssActor, scope: SellerScope, lineId: string, note: string): Promise<{ lineId: string }> {
+    const { line } = await this.loadEnquiryLine(scope, lineId);
+    if (!canTransition(line.line_status, 'QUOTED')) throw new ConflictError('This enquiry is not approved yet or is already closed.');
+    const { data, error } = await getSupabaseClient()
+      .from('web_intake_items')
+      .update({ close_note: note, updated_at: new Date().toISOString() })
+      .eq('id', line.id)
+      .eq('line_status', line.line_status)
+      .select('id');
+    if (error) dbFail('save the note', error);
+    if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
+    await logActivity({
+      actorProfileId: actor.profileId,
+      action: 'ESS_ENQUIRY_NOTED',
+      entityType: 'WEB_INTAKE',
+      entityId: line.intake_id,
+      details: { lineId: line.id },
+    });
+    return { lineId: line.id };
+  }
+
+  /** Open lines past their deadline, for the overview. Staff scope; a flag only, nothing is changed. */
+  private async enquiryDueCounts(): Promise<{ overdue: number; escalate: number }> {
+    let q: any = getSupabaseClient()
+      .from('web_intake_items')
+      .select('id, seller_id, line_status, seller_notified_at, created_at, intake:web_intakes!inner(status, reviewed_at)')
+      .eq('item_type', 'PRODUCT')
+      .eq('intake.status', 'APPROVED')
+      .eq('line_status', 'QUOTE_PENDING');
+    q = applySellerFilter<any>(q, resolveSellerFilter(staffScope()));
+    if (q === null) return { overdue: 0, escalate: 0 };
+    const { data, error } = await q.limit(1000);
+    if (error) dbFail('count AC enquiries', error);
+    const rows = ((data ?? []) as any[])
+      .map((r) => ({ r, intake: Array.isArray(r.intake) ? r.intake[0] : r.intake }))
+      .filter(({ intake }) => intake && intake.status === 'APPROVED');
+    const sellers = await this.sellersById(rows.map(({ r }) => r.seller_id));
+    const nowIso = new Date().toISOString();
+    let overdue = 0;
+    let escalate = 0;
+    for (const { r, intake } of rows) {
+      const seller = sellers.get(r.seller_id);
+      if (!seller) continue;
+      const due = dueState(
+        { approvedAt: intake.reviewed_at ?? r.created_at ?? intake.created_at, sellerNotifiedAt: r.seller_notified_at ?? null, status: r.line_status, isFirstParty: seller.is_first_party },
+        nowIso,
+      );
+      if (due.flag === 'OVERDUE') overdue += 1;
+      else if (due.flag === 'ESCALATE') escalate += 1;
+    }
+    return { overdue, escalate };
   }
 }
 
