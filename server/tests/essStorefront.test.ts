@@ -123,6 +123,14 @@ const ESS_SELLER = {
   grievance_officer_email: 'extremess0121@gmail.com', grievance_officer_phone: null, return_policy: null, is_first_party: true, status: 'ACTIVE',
 };
 
+// Internal review/verification fields a raw DB row would carry; the public mapper must never pass them through (F4-06).
+const INTERNAL_FIELDS = {
+  verification: { state: 'VERIFIED', checked_by: 'admin-user' },
+  status_reason: 'internal note', review_reason: 'internal review', verified_by: 'admin-user',
+  payload: { raw: true }, before: { price: 1 },
+  statusReason: 'internal note', reviewReason: 'internal review', verifiedBy: 'admin-user',
+};
+
 function installDb() {
   seq = 0;
   db = {
@@ -139,7 +147,7 @@ function installDb() {
     activity_logs: [],
     sellers: [{ id: 'seller-ess', ...ESS_SELLER }],
     ess_products: [
-      { id: 'lg-15', name: 'LG 1.5T Split', category: 'new_ac', price: 42000, mrp: 52000, in_stock: true, is_published: true, seller_id: 'seller-ess', display_order: 1, seller: ESS_SELLER },
+      { id: 'lg-15', name: 'LG 1.5T Split', category: 'new_ac', price: 42000, mrp: 52000, in_stock: true, is_published: true, seller_id: 'seller-ess', display_order: 1, ...INTERNAL_FIELDS, seller: { ...ESS_SELLER, ...INTERNAL_FIELDS } },
       { id: 'hidden', name: 'Hidden AC', category: 'new_ac', price: 30000, in_stock: true, is_published: false, seller_id: 'seller-ess', seller: ESS_SELLER },
       { id: 'suspended', name: 'Suspended seller AC', category: 'new_ac', price: 30000, in_stock: true, is_published: true, seller_id: 's2', seller: { ...ESS_SELLER, seller_code: 'X', status: 'SUSPENDED' } },
     ],
@@ -402,6 +410,22 @@ describe('ESS website reads', () => {
     });
     expect((await signed('get', '/api/v1/ess/products/hidden')).status).toBe(404);
     expect((await signed('get', '/api/v1/ess/products/lg-15')).body.data.name).toBe('LG 1.5T Split');
+  });
+
+  it('F4-06 public product JSON carries no internal seller or review fields', async () => {
+    const banned = ['verification', 'statusReason', 'reviewReason', 'payload', 'before', 'verifiedBy', 'status_reason', 'review_reason', 'verified_by'];
+    const keysOf = (v: unknown): string[] =>
+      Array.isArray(v) ? v.flatMap(keysOf) : v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => [k, ...keysOf(x)]) : [];
+    const list = await signed('get', '/api/v1/ess/products');
+    const one = await signed('get', '/api/v1/ess/products/lg-15');
+    expect(list.status).toBe(200);
+    expect(one.status).toBe(200);
+    expect(list.body.data.products.length).toBeGreaterThan(0);
+    for (const body of [list.body, one.body]) {
+      const keys = keysOf(body);
+      expect(keys).toContain('seller');
+      for (const k of banned) expect(keys).not.toContain(k);
+    }
   });
 
   it('returns published content only (never drafts) and validates keys', async () => {
