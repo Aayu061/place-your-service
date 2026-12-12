@@ -311,6 +311,38 @@ describe('hand-over (R10-3, R10-4, R10-7)', () => {
     const h = await handover('line-out');
     expect(h.status).toBe(409);
     expect(activityCalls('ESS_ENQUIRY_HANDED_OVER')).toHaveLength(0);
+    // the open sibling must not be marked either: no write at all when the target line lost the race
+    expect(line('line-out2').seller_notified_at).toBeNull();
+    expect(line('line-out2').seller_notified_by).toBeNull();
+    expect(line('line-out').seller_notified_at).toBeNull();
+  });
+  it('a concurrent hand-over that already notified the line answers alreadySent, with no write and no activity', async () => {
+    const real: any = getSupabaseClient();
+    let tripped = false;
+    vi.mocked(getSupabaseClient).mockReturnValue({
+      auth: real.auth,
+      from: (t: string) => {
+        const q = real.from(t);
+        if (t !== 'web_intake_items') return q;
+        const origUpdate = q.update;
+        q.update = (p: any) => {
+          if (!tripped) {
+            tripped = true;
+            // someone else handed the lines over between our read and our write
+            db.web_intake_items = db.web_intake_items.map((r) =>
+              ['line-out', 'line-out2'].includes(r.id) ? { ...r, seller_notified_at: '2026-12-09T05:00:00Z', seller_notified_by: 'other-staff' } : r,
+            );
+          }
+          return origUpdate(p);
+        };
+        return q;
+      },
+    } as any);
+    const res = await handover('line-out');
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ lineId: 'line-out', alreadySent: true, sellerNotifiedAt: '2026-12-09T05:00:00Z' });
+    expect(line('line-out').seller_notified_by).toBe('other-staff');
+    expect(activityCalls('ESS_ENQUIRY_HANDED_OVER')).toHaveLength(0);
   });
 });
 

@@ -679,9 +679,29 @@ class EssAdminService {
       return { lineId: line.id, alreadySent: true, sellerNotifiedAt: line.seller_notified_at, lineIds: [line.id] };
     }
     const now = new Date().toISOString();
-    const { data, error } = await getSupabaseClient()
+    const patch = { seller_notified_at: now, seller_notified_by: actor.profileId, updated_at: now };
+    const supabase = getSupabaseClient();
+    // 1. Guard the target line first: still the status we read and still not notified. Nothing else is written unless this wins.
+    const { data: won, error: wonErr } = await supabase
       .from('web_intake_items')
-      .update({ seller_notified_at: now, seller_notified_by: actor.profileId, updated_at: now })
+      .update(patch)
+      .eq('id', line.id)
+      .eq('line_status', line.line_status)
+      .is('seller_notified_at', null)
+      .select('id');
+    if (wonErr) dbFail('record the hand-over', wonErr);
+    if (!won || won.length === 0) {
+      // Lost a race. If someone else already handed it over that is the answer we wanted; otherwise tell staff to reload. No write either way.
+      const { data: again, error: againErr } = await supabase.from('web_intake_items').select('id, seller_notified_at').eq('id', line.id).maybeSingle();
+      if (againErr) dbFail('load the enquiry', againErr);
+      const notifiedAt = (again as { seller_notified_at: string | null } | null)?.seller_notified_at;
+      if (notifiedAt) return { lineId: line.id, alreadySent: true, sellerNotifiedAt: notifiedAt, lineIds: [line.id] };
+      throw new ConflictError(ENQUIRY_CHANGED);
+    }
+    // 2. The siblings (same seller, same enquiry, open, not yet notified) get the same stamp.
+    const { data: siblings, error } = await supabase
+      .from('web_intake_items')
+      .update(patch)
       .eq('intake_id', line.intake_id)
       .eq('seller_id', line.seller_id as string)
       .eq('item_type', 'PRODUCT')
@@ -689,8 +709,7 @@ class EssAdminService {
       .is('seller_notified_at', null)
       .select('id');
     if (error) dbFail('record the hand-over', error);
-    const ids = ((data ?? []) as Array<{ id: string }>).map((r) => r.id);
-    if (!ids.includes(line.id)) throw new ConflictError(ENQUIRY_CHANGED);
+    const ids = [line.id, ...((siblings ?? []) as Array<{ id: string }>).map((r) => r.id)];
     await logActivity({
       actorProfileId: actor.profileId,
       action: 'ESS_ENQUIRY_HANDED_OVER',
