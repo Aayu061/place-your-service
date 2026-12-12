@@ -3,7 +3,7 @@ import type { CreateIntakeInput } from '../validators/intake.validator.js';
 
 /**
  * S14 R1 (F5-04): request fingerprint and the outcome of submit_web_intake.
- * The fingerprint covers what the customer typed and chose, never what the server adds (consent flags and version,
+ * The fingerprint covers every customer-entered content field (R9-3a), never what the server adds (consent flags and version,
  * timestamps, spam meta, externalReferenceId, clientRequestId), so a network retry of the same form always matches.
  */
 
@@ -38,9 +38,23 @@ export function requestFingerprint(input: CreateIntakeInput): string {
     phone: String(input.contact.phone).replace(/\D/g, '').slice(-10),
     email: text(input.contact.email)?.toLowerCase() ?? null,
     name: text(input.contact.name),
-    pincode: text(input.address?.pincode),
-    area: text(input.address?.area),
-    city: text(input.address?.city),
+    address: {
+      line: text(input.address?.line),
+      area: text(input.address?.area),
+      landmark: text(input.address?.landmark),
+      city: text(input.address?.city),
+      pincode: text(input.address?.pincode),
+    },
+    ac: {
+      type: input.ac?.type ?? null,
+      brand: text(input.ac?.brand),
+      tonnage: input.ac?.tonnage ?? null,
+      inverter: input.ac?.inverter ?? null,
+      ageYears: input.ac?.ageYears ?? null,
+      units: input.ac?.units ?? null,
+    },
+    serviceCode: text(input.request?.serviceCode),
+    amcPlanCode: text(input.request?.amcPlanCode),
     message: text(input.request?.message),
     preferredDate: input.request?.preferredDate ?? null,
     preferredSlot: input.request?.preferredSlot ?? null,

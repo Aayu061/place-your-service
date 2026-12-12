@@ -161,6 +161,17 @@ describe('F5-04(f) requestFingerprint', () => {
       ['item ac type', (v) => (v.items[1].ac.type = 'WINDOW')],
       ['item ac tonnage', (v) => (v.items[1].ac.tonnage = 2)],
       ['item ac brand', (v) => (v.items[1].ac.brand = 'Daikin')],
+      ['address line', (v) => (v.address.line = '14 Palm Road')],
+      ['address landmark', (v) => (v.address.landmark = 'Near the temple')],
+      ['address removed', (v) => delete v.address],
+      ['top-level ac type', (v) => (v.ac = { type: 'SPLIT' })],
+      ['top-level ac brand', (v) => (v.ac = { brand: 'LG' })],
+      ['top-level ac tonnage', (v) => (v.ac = { tonnage: 1.5 })],
+      ['top-level ac inverter', (v) => (v.ac = { inverter: 'YES' })],
+      ['top-level ac age', (v) => (v.ac = { ageYears: 3 })],
+      ['top-level ac units', (v) => (v.ac = { units: 2 })],
+      ['request serviceCode', (v) => (v.request.serviceCode = 'SVC-GAS')],
+      ['request amcPlanCode', (v) => (v.request.amcPlanCode = 'ORD-4')],
     ];
     const seen = new Set([a]);
     for (const [label, change] of changes) {
