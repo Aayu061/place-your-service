@@ -1180,6 +1180,48 @@ describe('S14 R1 PR 6: seller per enquiry line and idempotent submit', () => {
       }
     });
 
+    describe('R9-2b both ids sent (as ESS-web sends them)', () => {
+      const both = (over: Record<string, any> = {}): Record<string, any> => ({
+        ...enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { externalReferenceId: 'web-both-1', clientRequestId: CRID }),
+        address: { line: '12 Palm Road', city: 'Mumbai' },
+        ...over,
+      });
+      const noLeak = (res: any, first: any) => {
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatchObject({ code: 'REQUEST_ALREADY_SENT', message: 'This form was already sent. Please reload the page and try again.' });
+        expect(res.body.data).toBeUndefined();
+        const text = JSON.stringify(res.body);
+        for (const s of [first.body.data.intakeNumber, first.body.data.trackingCode, 'Priya', '9820011122', '9820099999', 'Palm']) expect(text).not.toContain(s);
+      };
+
+      it('the same content twice: 201 then 200 with an equal body, one enquiry', async () => {
+        const first = await send(both());
+        const second = await send(both());
+        expect(first.status).toBe(201);
+        expect(second.status).toBe(200);
+        expect(second.body.data).toEqual(first.body.data);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('a changed phone: 409 with no enquiry data, nothing new stored', async () => {
+        const first = await send(both());
+        noLeak(await send(both({ contact: { name: 'Priya Shah', phone: '9820099999' } })), first);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('a changed address line: 409', async () => {
+        const first = await send(both());
+        noLeak(await send(both({ address: { line: '14 Palm Road', city: 'Mumbai' } })), first);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('a 23505 on external_reference_id from the RPC (one id rotated, the other not): 409 with no data', async () => {
+        const first = await send(both());
+        rpcResults.submit_web_intake = () => ({ data: null, error: { code: '23505', message: 'duplicate key' } });
+        noLeak(await send(both({ clientRequestId: '11111111-2222-4333-8444-555555555555' })), first);
+      });
+    });
+
     it('a 23505 on external_reference_id from the RPC returns the enquiry that won, as the old insert did', async () => {
       const ext = `race-${++counter}`;
       let first = true;

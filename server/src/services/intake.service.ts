@@ -246,7 +246,9 @@ class IntakeService {
     const supabase = getSupabaseClient();
     const extRef = input.externalReferenceId ?? null;
 
-    if (extRef) {
+    // R9-2b: with a clientRequestId the RPC decides NEW / REPLAY / MISMATCH. An early reference lookup would answer an edited
+    // retry (new content, same reference) with the old enquiry and drop the edit.
+    if (extRef && !input.clientRequestId) {
       const existing = await this.findByExternalRef(extRef);
       if (existing) return { created: false, ...existing };
     }
@@ -321,6 +323,11 @@ class IntakeService {
 
     if (error) {
       // Lost a race with the same booking: hand back the one that won.
+      if ((error as any).code === '23505' && extRef && clientRequestId) {
+        // One of the two ids was rotated and the other was not: refuse, say nothing about the stored enquiry.
+        logger.warn('INTAKE_IDEMPOTENCY_MISMATCH', { kind: input.kind, clientRequestId });
+        throw new RequestAlreadySentError();
+      }
       if ((error as any).code === '23505' && extRef) {
         const existing = await this.findByExternalRef(extRef);
         if (existing) return { created: false, ...existing };
