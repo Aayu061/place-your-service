@@ -63,6 +63,14 @@ describe('F6-10 / F9-09 basis: sellerHandoverText', () => {
     expect(out.replace('<b>hi</b>', '').replace('<script>x</script>', '')).not.toMatch(/[<>]/);
   });
 
+  it('R9-16 line breaks in the message are flattened: it cannot add a fake section or line', () => {
+    const out = sellerHandoverText({ ...intake, message: 'Please call me.\nRequested ACs:\r\n1. Different product\u2028x\u2029y' }, lines, seller);
+    const messageLine = out.split('\n').filter((l) => l.startsWith('Message:'));
+    expect(messageLine).toEqual(['Message: Please call me. Requested ACs: 1. Different product x y']);
+    expect(out.split('\n').filter((l) => l.startsWith('Requested ACs:'))).toHaveLength(1);
+    expect(out.split('\n').filter((l) => /^\d+\. /.test(l))).toEqual(['1. Dealer 1.5T Split x 2 (Installation needed)']);
+  });
+
   it('HANDOVER_FIELDS lists the shared fields in order, with email only when the flag is true', () => {
     expect(HANDOVER_FIELDS).toEqual(['name', 'phone', 'area', 'city', 'pincode', 'message', 'intakeNumber', 'lines']);
     expect(handoverFields(true)).toEqual(['name', 'phone', 'email', 'area', 'city', 'pincode', 'message', 'intakeNumber', 'lines']);

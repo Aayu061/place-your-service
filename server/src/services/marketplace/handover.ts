@@ -57,7 +57,7 @@ export function buildHandoverText(
   if (area) out.push(`Area: ${area}`);
   if (city) out.push(`City: ${city}`);
   if (pin) out.push(`PIN code: ${pin}`);
-  const message = (intake.message ?? '').trim();
+  const message = clean(intake.message); // flattened like every other field: a customer cannot fake a section or a line
   if (message) out.push(`Message: ${message}`);
   out.push('Requested ACs:');
   lines.forEach((l, i) => {
