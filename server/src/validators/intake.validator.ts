@@ -100,6 +100,8 @@ export type IntakeItemInput = z.infer<typeof intakeItemSchema>;
 export const createIntakeSchema = z
   .object({
     kind: z.enum(INTAKE_KINDS),
+    /** S14 R1 (F5-04): one id per form render, reused on a network retry. Lets a repeated submit be answered, not stored twice. */
+    clientRequestId: z.string().uuid().optional(),
     items: z.array(intakeItemSchema).min(1).max(MAX_BASKET_ITEMS).optional(),
     externalReferenceId: z.preprocess(
       blankToUndefined,

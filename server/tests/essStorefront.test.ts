@@ -13,7 +13,9 @@ import { handleEssRevalidate } from '../src/services/notifications/essRevalidate
 import { buildIntakeReceiptEmail } from '../src/services/notifications/customerEmailTemplates.js';
 import { basketLines } from '../src/services/notifications/customerNotifier.js';
 import { env } from '../src/config/env.js';
+import { ESS_RATE_LIMIT_FACTOR } from '../src/app.js';
 import { PermanentOutboxError } from '../src/services/outbox.service.js';
+import { submitWebIntake, INTAKE_KEYS, ITEM_KEYS } from './helpers/fakeSubmitWebIntake.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 
@@ -178,6 +180,7 @@ function installDb() {
   updatedTables = [];
   rpcResults = {
     generate_business_numbers: () => ({ data: ['WEB-2026-000009'], error: null }),
+    submit_web_intake: (a) => submitWebIntake(db, a),
     record_tracking_failure: () => ({ data: null, error: null }),
     publish_site_content: (a) => ({ data: { key: a.p_key, version: 4 }, error: null }),
     // Stand-in for public.ess_update_catalog_display: same matching rules, all or nothing.
@@ -386,11 +389,13 @@ describe('POST /api/v1/ess/intakes (basket)', () => {
     expect(db.web_intakes).toHaveLength(0);
   });
 
-  it('removes the request again if its lines cannot be stored', async () => {
+  it('stores nothing if the one submit_web_intake call fails (no enquiry, line or outbox row)', async () => {
     db.__failItems = [] as any;
     const res = await post(basketBody([{ type: 'PRODUCT', productId: 'lg-15' }]));
     expect(res.status).toBe(500);
     expect(db.web_intakes).toHaveLength(0);
+    expect(db.web_intake_items).toHaveLength(0);
+    expect(db.outbound_events ?? []).toHaveLength(0);
   });
 });
 
@@ -878,7 +883,7 @@ describe('marketplace switch (MARKETPLACE_ENABLED)', () => {
         kind,
         externalReferenceId: `mkt-${++counter}`,
         contact: { name: 'Priya Shah', phone: '+91 98200 11122' },
-        consent: { privacy: true },
+        consent: { privacy: true, noticeVersion: '2026-12-01' }, // required once an outside seller's AC is in the enquiry (R9-1)
         items: [{ type: 'PRODUCT', productId }],
       },
       { 'Idempotency-Key': `mkt-key-${counter}-abcdefgh` },
@@ -965,5 +970,423 @@ describe('marketplace switch (MARKETPLACE_ENABLED)', () => {
     expect(JSON.stringify(on.one)).toBe(JSON.stringify(off.one));
     // Unpublished ESS products stay hidden either way.
     expect((await signed('get', '/api/v1/ess/products/hidden')).status).toBe(404);
+  });
+});
+
+/* ================================================================== S14 R1 PR 6: seller per line, one RPC, idempotency */
+describe('S14 R1 PR 6: seller per enquiry line and idempotent submit', () => {
+  const OUT1 = {
+    seller_code: 'OUT1', legal_name: 'Outside Dealer Pvt Ltd', trade_name: 'Outside Dealer', gstin: '27AAAAA0000A1Z5', address: 'Thane',
+    phone: '+91 9000000001', email: 'dealer@example.com', grievance_officer_name: 'G Officer', grievance_officer_email: 'g@example.com',
+    grievance_officer_phone: null, return_policy: '7 days', is_first_party: false, status: 'ACTIVE',
+  };
+  const original = process.env.MARKETPLACE_ENABLED;
+  const CRID = '7b1f3c52-9a4e-4d6b-8c21-0e5f6a7b8c9d';
+  const enquiry = (items: unknown[], over: Record<string, unknown> = {}) => ({
+    kind: 'PRODUCT_ENQUIRY',
+    externalReferenceId: `pr6-${++counter}`,
+    contact: { name: 'Priya Shah', phone: '+91 98200 11122', email: 'Priya@Example.com' },
+    consent: { privacy: true, noticeVersion: '2026-12-01' },
+    items,
+    ...over,
+  });
+  const send = (body: unknown, extra: Record<string, string> = {}) =>
+    signed('post', '/api/v1/ess/intakes', body, { 'Idempotency-Key': `pr6-key-${++counter}-abcdefgh`, ...extra });
+  const submitCalls = () => rpcCalls.filter(([n]) => n === 'submit_web_intake');
+  const actor = { profileId: 'admin-user', email: null, name: null, roles: ['ESS_ADMIN'], isPysAdmin: true } as any;
+
+  beforeEach(() => {
+    process.env.MARKETPLACE_ENABLED = 'true';
+    db.sellers.push({ id: 'seller-out1', ...OUT1 });
+    db.ess_products.push({
+      id: 'out1-ac', name: 'Dealer 1.5T Split', category: 'new_ac', price: 39000, mrp: 45000, in_stock: true, is_published: true,
+      seller_id: 'seller-out1', display_order: 2, seller: OUT1,
+    });
+  });
+  afterEach(() => {
+    if (original === undefined) delete process.env.MARKETPLACE_ENABLED;
+    else process.env.MARKETPLACE_ENABLED = original;
+  });
+
+  it('F5-01 a basket with ESS and OUT1 products: each line has its own seller_id and keeps its price_snapshot', async () => {
+    const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }, { type: 'PRODUCT', productId: 'out1-ac', quantity: 2 }]));
+    expect(res.status).toBe(201);
+    expect(db.web_intake_items.map((l) => [l.line_no, l.product_id, l.seller_id, l.price_snapshot.total])).toEqual([
+      [1, 'lg-15', 'seller-ess', 42000],
+      [2, 'out1-ac', 'seller-out1', 39000],
+    ]);
+  });
+
+  it('F5-02 a seller_id or price in the request is refused (strict schema); the line takes both from the product row', async () => {
+    const smuggled = await send(enquiry([{ type: 'PRODUCT', productId: 'out1-ac', seller_id: 'seller-ess', sellerId: 'seller-ess', price: 1 }]));
+    expect(smuggled.status).toBe(422);
+    expect((await send(enquiry([{ type: 'PRODUCT', productId: 'out1-ac' }], { sellerId: 'seller-ess', price: 1 }))).status).toBe(422);
+    expect(db.web_intakes).toHaveLength(0);
+    const ok = await send(enquiry([{ type: 'PRODUCT', productId: 'out1-ac' }]));
+    expect(ok.status).toBe(201);
+    expect(db.web_intake_items[0]).toMatchObject({ seller_id: 'seller-out1', price_snapshot: { total: 39000 } });
+  });
+
+  it('F5-03 one unavailable line fails the whole enquiry with 422 naming items.N.productId, and the RPC is never called', async () => {
+    const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }, { type: 'PRODUCT', productId: 'out1-ac' }, { type: 'PRODUCT', productId: 'hidden' }]));
+    expect(res.status).toBe(422);
+    expect(res.body.error.details.map((d: any) => d.field)).toEqual(['items.2.productId']);
+    expect(submitCalls()).toHaveLength(0);
+    expect(db.web_intakes).toHaveLength(0);
+  });
+
+  describe('R9-1 notice version', () => {
+    it('is required (422 at consent.noticeVersion) when a line belongs to an outside seller, for an enquiry and for a basket', async () => {
+      for (const kind of ['PRODUCT_ENQUIRY', 'BASKET'] as const) {
+        const res = await send(enquiry([{ type: 'PRODUCT', productId: 'out1-ac' }], { kind, consent: { privacy: true }, address: { line: '12 Palm Road', city: 'Mumbai' } }));
+        expect(res.status).toBe(422);
+        expect(res.body.error.details).toEqual([expect.objectContaining({ field: 'consent.noticeVersion' })]);
+      }
+      expect(submitCalls()).toHaveLength(0);
+    });
+
+    it('is not required for ESS-only enquiries, and any non-empty string is accepted for outside sellers (ESS-web owns the version)', async () => {
+      expect((await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { consent: { privacy: true } }))).status).toBe(201);
+      expect((await send(enquiry([{ type: 'PRODUCT', productId: 'out1-ac' }], { consent: { privacy: true, noticeVersion: 'PENDING-OWNER-WORDING' } }))).status).toBe(201);
+    });
+  });
+
+  describe('F5-04 idempotency', () => {
+    const one = (): Record<string, any> => enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { externalReferenceId: undefined, clientRequestId: CRID });
+
+    it('(a) the same clientRequestId and payload twice: one enquiry, equal bodies, the second is a 200', async () => {
+      const first = await send(one());
+      const second = await send(one());
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(200);
+      expect(second.body.data).toEqual(first.body.data);
+      expect(db.web_intakes).toHaveLength(1);
+      expect(db.web_intake_items).toHaveLength(1);
+      expect(submitCalls()[0][1]).toMatchObject({ p_client_request_id: CRID, p_fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    });
+
+    it('(a) a retry that differs only in timer, IP hash and consent flags still replays', async () => {
+      const first = await send({ ...one(), meta: { elapsedMs: 40_000, clientIpHash: 'a' } });
+      const second = await send({ ...one(), meta: { elapsedMs: 90_000, clientIpHash: 'b' }, consent: { privacy: true, marketing: true } });
+      expect(second.status).toBe(200);
+      expect(second.body.data).toEqual(first.body.data);
+    });
+
+    it('(b) the same id with a different phone, or different items: 409 REQUEST_ALREADY_SENT with nothing about the first enquiry', async () => {
+      const first = await send(one());
+      const otherPhone = await send({ ...one(), contact: { name: 'Priya Shah', phone: '9820099999' } });
+      const otherItems = await send({ ...one(), items: [{ type: 'PRODUCT', productId: 'out1-ac' }] });
+      for (const res of [otherPhone, otherItems]) {
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatchObject({ code: 'REQUEST_ALREADY_SENT', message: 'This form was already sent. Please reload the page and try again.' });
+        const text = JSON.stringify(res.body);
+        for (const secret of [first.body.data.intakeNumber, first.body.data.trackingCode, 'Priya', '9820011122', '9820099999', 'priya@example.com']) {
+          expect(text).not.toContain(secret);
+        }
+        expect(res.body.data).toBeUndefined();
+      }
+      expect(db.web_intakes).toHaveLength(1);
+    });
+
+    it('(b) the mismatch is logged as INTAKE_IDEMPOTENCY_MISMATCH with the kind and the id only', async () => {
+      const { logger } = await import('../src/utils/logger.js');
+      const warn = vi.spyOn(logger, 'warn').mockImplementation((() => logger) as any);
+      await send(one());
+      await send({ ...one(), contact: { name: 'Priya Shah', phone: '9820099999' } });
+      const call = warn.mock.calls.find((c) => c[0] === 'INTAKE_IDEMPOTENCY_MISMATCH');
+      expect(call).toBeTruthy();
+      expect(call![1]).toEqual({ kind: 'PRODUCT_ENQUIRY', clientRequestId: CRID });
+    });
+
+    it('(c) two concurrent submits with one id: exactly one enquiry and identical bodies', async () => {
+      const [a, b] = await Promise.all([send(one()), send(one())]);
+      expect(db.web_intakes).toHaveLength(1);
+      expect(db.web_intake_items).toHaveLength(1);
+      expect([a.status, b.status].sort()).toEqual([200, 201]);
+      expect(a.body.data).toEqual(b.body.data);
+    });
+
+    it('(d) a clientRequestId that is not a UUID (even 36 characters long) is 422 and nothing is stored', async () => {
+      for (const bad of ['abc', 'x'.repeat(36), `${CRID}X`]) {
+        const res = await send({ ...one(), clientRequestId: bad });
+        expect(res.status).toBe(422);
+        expect(res.body.error.details.map((d: any) => d.field)).toContain('clientRequestId');
+      }
+      expect(submitCalls()).toHaveLength(0);
+    });
+
+    it('(e) without a clientRequestId nothing changes: null id and fingerprint, two sends make two enquiries', async () => {
+      const body = () => enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { externalReferenceId: undefined });
+      expect((await send(body())).status).toBe(201);
+      expect((await send(body())).status).toBe(201);
+      expect(db.web_intakes).toHaveLength(2);
+      expect(submitCalls().map((c) => [c[1].p_client_request_id, c[1].p_fingerprint])).toEqual([[null, null], [null, null]]);
+    });
+
+    it('(g) a replay of a first submit that was stored as SPAM returns the same generic spam response', async () => {
+      const spam = () => ({ ...one(), meta: { honeypot: 'http://spam', elapsedMs: 40_000 } });
+      const first = await send(spam());
+      const second = await send(spam());
+      expect(first.body.data.status).toBe('SPAM');
+      expect(second.status).toBe(200);
+      expect(second.body.data).toEqual(first.body.data);
+      expect(Object.keys(second.body.data).sort()).toEqual(['intakeNumber', 'status', 'trackingCode']);
+      expect(db.web_intakes).toHaveLength(1);
+    });
+
+    it('(h) the submit makes exactly one submit_web_intake call and never inserts into or deletes from the intake tables', async () => {
+      const touched: string[] = [];
+      const client: any = vi.mocked(getSupabaseClient)();
+      const realFrom = client.from;
+      client.from = (t: string) => {
+        const q = realFrom(t);
+        if (t === 'web_intakes' || t === 'web_intake_items') {
+          for (const op of ['insert', 'delete', 'upsert', 'update']) {
+            const orig = q[op];
+            q[op] = (...a: any[]) => (touched.push(`${t}.${op}`), orig(...a));
+          }
+        }
+        return q;
+      };
+      const res = await send(one());
+      expect(res.status).toBe(201);
+      expect(submitCalls()).toHaveLength(1);
+      expect(touched).toEqual([]);
+      expect(db.web_intakes).toHaveLength(1);
+    });
+
+    it('(h) an RPC error is a generic 500 and the fake holds no enquiry, line or outbox row', async () => {
+      db.__failItems = [] as any;
+      const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }]));
+      expect(res.status).toBe(500);
+      expect(JSON.stringify(res.body)).not.toMatch(/boom|23514/);
+      expect(submitCalls()).toHaveLength(1);
+      expect(db.web_intakes).toHaveLength(0);
+      expect(db.web_intake_items).toHaveLength(0);
+      expect(db.outbound_events ?? []).toHaveLength(0);
+    });
+
+    it('(h) INVALID_PAYLOAD, 40001 and an odd result are all a generic 500', async () => {
+      for (const result of [
+        { data: null, error: { code: 'P0001', message: 'INVALID_PAYLOAD: not an enquiry field: x' } },
+        { data: null, error: { code: '40001', message: 'retry-me' } },
+        { data: { outcome: 'WHAT' }, error: null },
+        { data: null, error: null },
+      ]) {
+        rpcResults.submit_web_intake = () => result;
+        const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }]));
+        expect(res.status).toBe(500);
+        expect(JSON.stringify(res.body)).not.toMatch(/INVALID_PAYLOAD|40001|retry-me/);
+      }
+    });
+
+    describe('R9-15 an existing clientRequestId is settled before any catalogue check', () => {
+      const out = (over: Record<string, any> = {}): Record<string, any> =>
+        enquiry([{ type: 'PRODUCT', productId: 'out1-ac' }], { externalReferenceId: undefined, clientRequestId: CRID, ...over });
+      const lookups = () => rpcCalls.filter(([n]) => n === 'submit_web_intake');
+
+      it('an identical retry after the product is unpublished replays the original body (200)', async () => {
+        const first = await send(out());
+        expect(first.status).toBe(201);
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        const retry = await send(out());
+        expect(retry.status).toBe(200);
+        expect(retry.body.data).toEqual(first.body.data);
+        expect(db.web_intakes).toHaveLength(1);
+        expect(lookups()).toHaveLength(1); // answered by the read-only lookup, no second RPC
+      });
+
+      it('an identical retry after MARKETPLACE_ENABLED goes off replays the original body (200)', async () => {
+        const first = await send(out());
+        delete process.env.MARKETPLACE_ENABLED;
+        const retry = await send(out());
+        expect(retry.status).toBe(200);
+        expect(retry.body.data).toEqual(first.body.data);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('an edited resend after the product became unavailable still gets the 409, with no data', async () => {
+        const first = await send(out());
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        const res = await send(out({ contact: { name: 'Priya Shah', phone: '9820099999' } }));
+        expect(res.status).toBe(409);
+        expect(res.body.error.code).toBe('REQUEST_ALREADY_SENT');
+        expect(res.body.data).toBeUndefined();
+        expect(JSON.stringify(res.body)).not.toContain(first.body.data.intakeNumber);
+      });
+
+      it('a NEW id with an unavailable product still gets the 422', async () => {
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        const res = await send(out({ clientRequestId: '22222222-3333-4444-8555-666666666666' }));
+        expect(res.status).toBe(422);
+        expect(res.body.error.details.map((d: any) => d.field)).toEqual(['items.0.productId']);
+        expect(db.web_intakes).toHaveLength(0);
+      });
+
+      it('without a clientRequestId nothing changes: an unavailable product is 422 even when the same content was stored', async () => {
+        const body = () => out({ clientRequestId: undefined });
+        expect((await send(body())).status).toBe(201);
+        db.ess_products.find((p) => p.id === 'out1-ac')!.is_published = false;
+        expect((await send(body())).status).toBe(422);
+      });
+
+      it('a lookup error is a generic 500', async () => {
+        const client: any = vi.mocked(getSupabaseClient)();
+        const realFrom = client.from;
+        client.from = (t: string) => {
+          if (t !== 'web_intakes') return realFrom(t);
+          const q = realFrom(t);
+          q.maybeSingle = async () => ({ data: null, error: { code: 'XX000', message: 'db-secret-detail' } });
+          return q;
+        };
+        const res = await send(out());
+        expect(res.status).toBe(500);
+        expect(JSON.stringify(res.body)).not.toContain('db-secret-detail');
+        expect(lookups()).toHaveLength(0);
+      });
+    });
+
+    describe('R9-2b both ids sent (as ESS-web sends them)', () => {
+      const both = (over: Record<string, any> = {}): Record<string, any> => ({
+        ...enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { externalReferenceId: 'web-both-1', clientRequestId: CRID }),
+        address: { line: '12 Palm Road', city: 'Mumbai' },
+        ...over,
+      });
+      const noLeak = (res: any, first: any) => {
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatchObject({ code: 'REQUEST_ALREADY_SENT', message: 'This form was already sent. Please reload the page and try again.' });
+        expect(res.body.data).toBeUndefined();
+        const text = JSON.stringify(res.body);
+        for (const s of [first.body.data.intakeNumber, first.body.data.trackingCode, 'Priya', '9820011122', '9820099999', 'Palm']) expect(text).not.toContain(s);
+      };
+
+      it('the same content twice: 201 then 200 with an equal body, one enquiry', async () => {
+        const first = await send(both());
+        const second = await send(both());
+        expect(first.status).toBe(201);
+        expect(second.status).toBe(200);
+        expect(second.body.data).toEqual(first.body.data);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('a changed phone: 409 with no enquiry data, nothing new stored', async () => {
+        const first = await send(both());
+        noLeak(await send(both({ contact: { name: 'Priya Shah', phone: '9820099999' } })), first);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('a changed address line: 409', async () => {
+        const first = await send(both());
+        noLeak(await send(both({ address: { line: '14 Palm Road', city: 'Mumbai' } })), first);
+        expect(db.web_intakes).toHaveLength(1);
+      });
+
+      it('a 23505 on external_reference_id from the RPC (one id rotated, the other not): 409 with no data', async () => {
+        const first = await send(both());
+        rpcResults.submit_web_intake = () => ({ data: null, error: { code: '23505', message: 'duplicate key' } });
+        noLeak(await send(both({ clientRequestId: '11111111-2222-4333-8444-555555555555' })), first);
+      });
+    });
+
+    it('a 23505 on external_reference_id from the RPC returns the enquiry that won, as the old insert did', async () => {
+      const ext = `race-${++counter}`;
+      let first = true;
+      rpcResults.submit_web_intake = (a: any) => {
+        if (first) {
+          first = false;
+          db.web_intakes.push({ id: 'intake-w', intake_number: 'WEB-WON', tracking_code: 'ESS-WON', status: 'PENDING_REVIEW', source_channel: 'EXTREME_SALES_SERVICES', external_reference_id: ext });
+          return { data: null, error: { code: '23505', message: 'duplicate key' } };
+        }
+        return submitWebIntake(db, a);
+      };
+      const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { externalReferenceId: ext }));
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({ intakeNumber: 'WEB-WON', trackingCode: 'ESS-WON', status: 'PENDING_REVIEW' });
+    });
+  });
+
+  it('R9-2 the row and line keys sent to the RPC are a subset of c_intake_keys / c_item_keys parsed from the migration', async () => {
+    db.service_catalog_items.push({ code: 'SVC-JET-WASH', is_active: true });
+    await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }, { type: 'PRODUCT', productId: 'out1-ac' }], { clientRequestId: CRID }));
+    await send({
+      kind: 'BASKET', contact: { name: 'Priya Shah', phone: '9820011122' }, address: { line: '12 Palm Road', area: 'Chembur', landmark: 'Temple', city: 'Mumbai', pincode: '400071' },
+      ac: { type: 'SPLIT', brand: 'LG', tonnage: 1.5, inverter: 'YES', ageYears: 3, units: 2 },
+      request: { serviceCode: 'SVC-JET-WASH', amcPlanCode: 'ORD-4', message: 'hi', preferredDate: '2099-01-01', preferredSlot: 'MORNING' },
+      consent: { privacy: true, marketing: true, noticeVersion: 'v' }, meta: { clientIpHash: 'h', honeypot: '', elapsedMs: 9000 },
+      items: [{ type: 'SERVICE', serviceCode: 'SVC-GAS', ac: { type: 'SPLIT', tonnage: 1.5, brand: 'LG' }, notes: 'n' }, { type: 'AMC', amcPlanCode: 'ORD-4' }],
+    });
+    const calls = submitCalls();
+    expect(calls).toHaveLength(2);
+    for (const [, args] of calls) {
+      for (const k of Object.keys(args.p_intake)) expect(INTAKE_KEYS).toContain(k);
+      for (const line of args.p_items) for (const k of Object.keys(line)) expect(ITEM_KEYS).toContain(k);
+      expect(Object.keys(args).sort()).toEqual(['p_client_request_id', 'p_fingerprint', 'p_intake', 'p_items']);
+    }
+    expect(calls[0][1].p_intake).not.toHaveProperty('client_request_id'); // stored from the parameter, not the row
+  });
+
+  it('F5-07 before approval a line is absent from GET /ess/admin/enquiries, after approval it is listed', async () => {
+    const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }]));
+    expect(res.status).toBe(201);
+    const intake = db.web_intakes[0];
+    db.web_intake_items[0].intake = intake; // the embedded join the real query returns
+    const before = await signed('get', '/api/v1/ess/admin/enquiries', undefined, asActor('staff-token'));
+    expect(before.body.data.enquiries).toEqual([]);
+    intake.status = 'APPROVED';
+    db.web_intake_items[0].line_status = 'QUOTE_PENDING';
+    const after = await signed('get', '/api/v1/ess/admin/enquiries', undefined, asActor('staff-token'));
+    expect(after.body.data.enquiries).toHaveLength(1);
+  });
+
+  describe('F5-09 spam controls still apply', () => {
+    it('a filled honeypot is stored as SPAM through the RPC, with the generic 201 answer', async () => {
+      const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { meta: { honeypot: 'http://x', elapsedMs: 40_000 } }));
+      expect(res.status).toBe(201);
+      expect(res.body.data.status).toBe('SPAM');
+      expect(submitCalls()[0][1].p_intake).toMatchObject({ status: 'SPAM', spam_score: 100 });
+    });
+
+    it('a fast submit still adds 50 to spam_score and is not marked SPAM', async () => {
+      const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }], { meta: { elapsedMs: 800 } }));
+      expect(res.body.data.status).toBe('PENDING_REVIEW');
+      expect(submitCalls()[0][1].p_intake).toMatchObject({ status: 'PENDING_REVIEW', spam_score: 50 });
+    });
+
+    it('the per-address limiter is mounted on /api/v1/ess, and the route still needs a signature and an Idempotency-Key', async () => {
+      const sent = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }]));
+      expect(sent.headers['ratelimit-limit']).toBe(String(env.RATE_LIMIT_MAX * ESS_RATE_LIMIT_FACTOR));
+      const raw = JSON.stringify(enquiry([{ type: 'PRODUCT', productId: 'lg-15' }]));
+      const noKey = await request(app)
+        .post('/api/v1/ess/intakes')
+        .set(signRequest({ keyId: KEY_ID, secret: SECRET, method: 'POST', pathWithQuery: '/api/v1/ess/intakes', body: raw }))
+        .set('Content-Type', 'application/json')
+        .send(raw);
+      expect(noKey.status).toBe(400);
+      expect((await request(app).post('/api/v1/ess/intakes').send(raw)).status).toBe(401);
+    });
+  });
+
+  describe('Review focus 4: a product taken down while its enquiry is open', () => {
+    it('keeps every existing line unchanged (snapshot kept) and the line can still be quoted and closed', async () => {
+      const res = await send(enquiry([{ type: 'PRODUCT', productId: 'lg-15', quantity: 2 }]));
+      expect(res.status).toBe(201);
+      const intake = db.web_intakes[0];
+      const line = db.web_intake_items[0];
+      intake.status = 'APPROVED';
+      line.line_status = 'QUOTE_PENDING';
+      line.intake = intake;
+      const snapshot = structuredClone(line);
+      const { listingsService } = await import('../src/services/marketplace/listings.service.js');
+      const { staffScope } = await import('../src/services/marketplace/scope.js');
+      await listingsService.setPublished(actor, staffScope(), 'lg-15', false);
+      expect(db.ess_products.find((p) => p.id === 'lg-15')!.is_published).toBe(false);
+      expect(db.web_intake_items).toHaveLength(1);
+      expect(db.web_intake_items[0]).toEqual(snapshot);
+      const quote = await signed('post', `/api/v1/ess/admin/enquiries/${line.id}/quote`, { total: 40500 }, asActor('staff-token'));
+      expect(quote.status).toBe(200);
+      const close = await signed('post', `/api/v1/ess/admin/enquiries/${line.id}/close`, { result: 'SOLD' }, asActor('staff-token'));
+      expect(close.status).toBe(200);
+      expect(db.web_intake_items[0]).toMatchObject({ line_status: 'FULFILLED', product_id: 'lg-15', price_snapshot: snapshot.price_snapshot });
+    });
   });
 });

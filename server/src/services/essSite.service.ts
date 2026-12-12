@@ -11,6 +11,10 @@ import {
 import { firstNameOnly } from './notifications/customerEmailTemplates.js';
 import type { PriceSnapshot } from './basketPricing.js';
 import { isMarketplaceEnabled, isSellable } from './marketplace/sellable.js';
+import { HANDOVER_FIELDS, HANDOVER_INCLUDE_EMAIL } from './marketplace/handover.js';
+
+/** Content-API key of the code-defined block that tells ESS-web what the seller hand-over shares. */
+export const HANDOVER_BLOCK_KEY = 'marketplace.handover';
 
 /**
  * Read-only data the ESS website needs (signed /api/v1/ess routes): products with seller
@@ -229,6 +233,11 @@ class EssSiteService {
     for (const row of (data ?? []) as any[]) {
       if (row.published_body === null || row.published_body === undefined) continue;
       out[row.key] = { version: Number(row.published_version), body: row.published_body, publishedAt: row.published_at ?? null };
+    }
+    // S14 R1 R9-7: a code-defined block, never read from the database (it overrides any row of that key), so the consent
+    // wording on the website can never disagree with what the hand-over text shares.
+    if (keys.includes(HANDOVER_BLOCK_KEY)) {
+      out[HANDOVER_BLOCK_KEY] = { version: 1, body: { includeEmail: HANDOVER_INCLUDE_EMAIL, fields: HANDOVER_FIELDS }, publishedAt: null };
     }
     return out;
   }

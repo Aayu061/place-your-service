@@ -1,6 +1,6 @@
 import { getSupabaseClient } from '../lib/supabase.js';
 import { logger } from '../utils/logger.js';
-import { ConflictError, NotFoundError, ValidationError } from '../utils/errors.js';
+import { ConflictError, NotFoundError, RequestAlreadySentError, ValidationError } from '../utils/errors.js';
 import { nextBusinessNumber } from '../utils/businessNumber.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 import { logActivity } from './audit.service.js';
@@ -9,6 +9,7 @@ import { scheduleService } from './schedule.service.js';
 import { catalogService } from './catalog.service.js';
 import { amcPriceFor, PriceSnapshot, productPriceFor, servicePriceFor } from './basketPricing.js';
 import { isMarketplaceEnabled, isSellable } from './marketplace/sellable.js';
+import { parseSubmitOutcome, requestFingerprint } from './intakeIdempotency.js';
 import {
   ApproveIntakeInput,
   CreateIntakeInput,
@@ -245,7 +246,29 @@ class IntakeService {
     const supabase = getSupabaseClient();
     const extRef = input.externalReferenceId ?? null;
 
-    if (extRef) {
+    // R9-2b: with a clientRequestId the RPC decides NEW / REPLAY / MISMATCH. An early reference lookup would answer an edited
+    // retry (new content, same reference) with the old enquiry and drop the edit.
+    // R9-15: an id that is already stored is settled first, before any catalogue check, so an identical retry replays the
+    // original answer even after the product was unpublished or the switch went off. No row: carry on (the RPC settles a race).
+    let fingerprint: string | null = null;
+    if (input.clientRequestId) {
+      fingerprint = requestFingerprint(input);
+      const { data: stored, error: lookupError } = await supabase
+        .from('web_intakes')
+        .select('intake_number, tracking_code, status, request_fingerprint')
+        .eq('client_request_id', input.clientRequestId)
+        .maybeSingle();
+      if (lookupError) throw new Error(`Failed to look up website request: ${lookupError.message}`);
+      if (stored) {
+        if (stored.request_fingerprint === fingerprint) {
+          return { created: false, intakeNumber: stored.intake_number, trackingCode: stored.tracking_code, status: stored.status };
+        }
+        logger.warn('INTAKE_IDEMPOTENCY_MISMATCH', { kind: input.kind, clientRequestId: input.clientRequestId });
+        throw new RequestAlreadySentError();
+      }
+    }
+
+    if (extRef && !input.clientRequestId) {
       const existing = await this.findByExternalRef(extRef);
       if (existing) return { created: false, ...existing };
     }
@@ -266,7 +289,7 @@ class IntakeService {
     }
 
     const withLines = input.kind === 'BASKET' || input.kind === 'PRODUCT_ENQUIRY';
-    const lines = withLines && input.items ? await this.resolveBasketLines(input.items) : [];
+    const lines = withLines && input.items ? await this.resolveBasketLines(input.items, input.consent.noticeVersion) : [];
 
     const honeypotFilled = Boolean(input.meta?.honeypot && input.meta.honeypot.trim() !== '');
     let spamScore = 0;
@@ -307,47 +330,51 @@ class IntakeService {
       ...(opts.accountCustomerId ? { matched_customer_id: opts.accountCustomerId, customer_id: opts.accountCustomerId } : {}),
     };
 
-    const { data, error } = await supabase
-      .from('web_intakes')
-      .insert(row)
-      .select('id, intake_number, tracking_code, status')
-      .single();
+    // One call stores the enquiry, every line and the trigger-queued outbox rows in one transaction (submit_web_intake), so a
+    // failure leaves nothing behind and there is no compensating delete. The unique index on client_request_id inside it makes
+    // two concurrent submits of one form race safely: exactly one enquiry is created.
+    const clientRequestId = input.clientRequestId ?? null;
+    const { data: result, error } = await supabase.rpc('submit_web_intake', {
+      p_intake: row,
+      p_items: lines,
+      p_client_request_id: clientRequestId,
+      p_fingerprint: clientRequestId ? fingerprint ?? requestFingerprint(input) : null,
+    });
 
     if (error) {
       // Lost a race with the same booking: hand back the one that won.
+      if ((error as any).code === '23505' && extRef && clientRequestId) {
+        // One of the two ids was rotated and the other was not: refuse, say nothing about the stored enquiry.
+        logger.warn('INTAKE_IDEMPOTENCY_MISMATCH', { kind: input.kind, clientRequestId });
+        throw new RequestAlreadySentError();
+      }
       if ((error as any).code === '23505' && extRef) {
         const existing = await this.findByExternalRef(extRef);
         if (existing) return { created: false, ...existing };
       }
       throw new Error(`Failed to store website request: ${error.message}`);
     }
+    const outcome = parseSubmitOutcome(result);
+    if (!outcome) throw new Error('Failed to store website request: unexpected result from submit_web_intake');
 
-    if (lines.length > 0) {
-      const { error: itemsError } = await supabase
-        .from('web_intake_items')
-        .insert(lines.map((l) => ({ ...l, intake_id: data.id })));
-      if (itemsError) {
-        // Never leave a basket without its lines: remove the half-stored request and fail.
-        await supabase.from('web_intakes').delete().eq('id', data.id);
-        throw new Error(`Failed to store basket items: ${itemsError.message}`);
-      }
+    if (outcome.kind === 'MISMATCH') {
+      // Same form id, other contents: say nothing about the stored enquiry, and keep the payload out of the log.
+      logger.warn('INTAKE_IDEMPOTENCY_MISMATCH', { kind: input.kind, clientRequestId });
+      throw new RequestAlreadySentError();
     }
 
-    logger.info('Website request received', {
-      intakeNumber: data.intake_number,
-      kind: input.kind,
-      items: lines.length,
-      status: data.status,
-      spamScore,
-    });
-    return { created: true, intakeNumber: data.intake_number, trackingCode: data.tracking_code, status: data.status };
+    const { intakeNumber, trackingCode, status } = outcome;
+    if (outcome.kind === 'REPLAY') return { created: false, intakeNumber, trackingCode, status };
+
+    logger.info('Website request received', { intakeNumber, kind: input.kind, items: lines.length, status, spamScore });
+    return { created: true, intakeNumber, trackingCode, status };
   }
 
   /**
    * Checks every basket line against the live catalog / product list and records the price the
    * customer was shown. Unknown or withdrawn items fail the whole request (422) with the line path.
    */
-  private async resolveBasketLines(items: IntakeItemInput[]): Promise<BasketLineRow[]> {
+  private async resolveBasketLines(items: IntakeItemInput[], noticeVersion?: string): Promise<BasketLineRow[]> {
     const catalog = await catalogService.getPublicCatalog();
     const productIds = [...new Set(items.filter((i) => i.type === 'PRODUCT').map((i) => i.productId!))];
     const products = new Map<string, any>();
@@ -364,6 +391,7 @@ class IntakeService {
 
     const issues: Array<{ field: string; message: string; code: string }> = [];
     const rows: BasketLineRow[] = [];
+    let outsideSellerLine = false;
     items.forEach((it, idx) => {
       const ac = it.ac ? { type: it.ac.type, tonnage: it.ac.tonnage } : undefined;
       const base = {
@@ -409,6 +437,7 @@ class IntakeService {
           issues.push({ field: `items.${idx}.productId`, message: 'This AC is no longer available', code: 'custom' });
           return;
         }
+        if (seller && seller.is_first_party !== true) outsideSellerLine = true;
         rows.push({
           ...base,
           product_id: prod.id,
@@ -418,6 +447,10 @@ class IntakeService {
         });
       }
     });
+    // S14 R1 (R9-1): the consent shown for an outside seller is versioned. PYS only needs a version to be recorded; ESS-web owns its value.
+    if (outsideSellerLine && !noticeVersion?.trim()) {
+      issues.push({ field: 'consent.noticeVersion', message: 'The privacy notice version is required when an AC is sold by an outside seller', code: 'custom' });
+    }
     if (issues.length > 0) throw new ValidationError('Request validation failed', issues);
     return rows;
   }

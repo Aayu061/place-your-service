@@ -49,6 +49,13 @@ export class ConflictError extends AppError {
   }
 }
 
+/** 409 with its own code: the same form (clientRequestId) was already sent with different contents. Carries no data. */
+export class RequestAlreadySentError extends AppError {
+  constructor(message = 'This form was already sent. Please reload the page and try again.') {
+    super(409, 'REQUEST_ALREADY_SENT', message);
+  }
+}
+
 export class ValidationError extends AppError {
   constructor(message = 'Request validation failed', details?: unknown) {
     super(422, 'VALIDATION_ERROR', message, details);
