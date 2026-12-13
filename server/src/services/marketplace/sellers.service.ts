@@ -79,6 +79,18 @@ export interface SellerWriteOptions {
   fromIntakeId?: string;
 }
 
+/** What the admin form needs from a dealer request, and nothing else of it (no address, tracking code, ...). */
+export interface SellerRequestPrefill {
+  intakeId: string;
+  intakeNumber: string;
+  status: string;
+  contact: { name: string; phone: string; email: string | null };
+  message: string | null;
+}
+
+/** Request statuses that may still become a seller (spec F7; R12-4). */
+const CONVERTIBLE_INTAKE_STATUSES = ['PENDING_REVIEW', 'APPROVED'];
+
 const isAdmin = (actor: EssActor) => actor.roles.includes('ESS_ADMIN');
 
 const issue = (field: string, message: string, code = 'required') => ({ field, message, code });
@@ -131,6 +143,32 @@ class SellersService {
   async get(scope: SellerScope, id: string): Promise<SellerAdminView> {
     const row = await this.load(scope, id);
     return this.view(row);
+  }
+
+  /**
+   * The pre-fill for "Create seller" from a dealer request (ESS Admin; the route enforces the role). Same checks as
+   * createFromRequest, in the same order. Returns only the contact and the typed message.
+   */
+  async getRequestPrefill(_actor: EssActor, intakeId: string): Promise<SellerRequestPrefill> {
+    const intake = await this.checkRequestCanBecomeSeller(intakeId);
+    return {
+      intakeId: intake.id,
+      intakeNumber: intake.intake_number,
+      status: intake.status,
+      contact: { name: intake.contact_name, phone: intake.contact_phone, email: intake.contact_email ?? null },
+      message: intake.message ?? null,
+    };
+  }
+
+  /** Create a PENDING_REVIEW seller from a dealer request. The request id comes only from the path. */
+  async createFromRequest(
+    actor: EssActor,
+    intakeId: string,
+    input: SellerInput,
+    opts: { confirmDuplicateGstin: boolean },
+  ): Promise<SellerAdminView> {
+    await this.checkRequestCanBecomeSeller(intakeId);
+    return this.create(actor, input, { confirmDuplicateGstin: opts.confirmDuplicateGstin, fromIntakeId: intakeId });
   }
 
   async create(actor: EssActor, input: SellerInput, opts: { confirmDuplicateGstin: boolean; fromIntakeId?: string }): Promise<SellerAdminView> {
@@ -280,6 +318,36 @@ class SellersService {
   }
 
   /* ------------------------------------------------------------------ internals */
+
+  /**
+   * R12-4, in this order: unknown request 404; not a seller request 409; wrong status 409; a seller already made from
+   * it 409 INTAKE_ALREADY_CONVERTED (the unique column decides a concurrent create, see failDb).
+   */
+  private async checkRequestCanBecomeSeller(intakeId: string) {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase
+      .from('web_intakes')
+      .select('id, intake_number, kind, status, contact_name, contact_phone, contact_email, message')
+      .eq('id', intakeId)
+      .maybeSingle();
+    if (error) {
+      if (error.code === '22P02') throw new NotFoundError('Request not found');
+      failDb(error, 'load the request');
+    }
+    if (!data) throw new NotFoundError('Request not found');
+    const intake = data as unknown as {
+      id: string; intake_number: string; kind: string; status: string;
+      contact_name: string; contact_phone: string; contact_email: string | null; message: string | null;
+    };
+    if (intake.kind !== 'SELLER_INTEREST') throw new ConflictError('This request is not a seller request.');
+    if (!CONVERTIBLE_INTAKE_STATUSES.includes(intake.status)) throw new ConflictError('This request cannot become a seller.');
+    const existing = await supabase.from('sellers').select('id').eq('created_from_intake_id', intakeId).limit(1);
+    if (existing.error) failDb(existing.error, 'check the request');
+    if (((existing.data ?? []) as unknown[]).length > 0) {
+      throw new AppError(409, 'INTAKE_ALREADY_CONVERTED', 'A seller was already created from this request');
+    }
+    return intake;
+  }
 
   /** One seller by id inside the scope: outside it (or unknown) is 404, never 403. */
   private async load(scope: SellerScope, id: string): Promise<SellerRecord> {

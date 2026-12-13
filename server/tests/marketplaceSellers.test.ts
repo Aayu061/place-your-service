@@ -740,3 +740,147 @@ describe('database errors map to the right answer', () => {
     expect(s.updated_at).not.toBe(before);
   });
 });
+
+describe('F7 create a seller from a dealer request (Task 12a)', () => {
+  const FROM = `${BASE}/from-request`;
+  const intakeRow = (over: Row = {}): Row => ({
+    id: randomUUID(), intake_number: 'WEB-2026-000042', tracking_code: 'TRK-SECRET', kind: 'SELLER_INTEREST', status: 'PENDING_REVIEW',
+    contact_name: 'Ramesh Dealer', contact_phone: '+91 9000000042', contact_email: 'ramesh@example.com', area: 'Thane', address_line: '12 Secret Street',
+    city: 'Thane', pincode: '400601', message: 'Cool Air Traders, GSTIN 27AAAAA0000A1Z5, we sell split ACs', ...over,
+  });
+  const seed = (over: Row = {}) => {
+    const row = intakeRow(over);
+    db.web_intakes.push(row);
+    return row;
+  };
+  const dealer = { sellerCode: 'DLR1', legalName: 'Cool Air Traders Pvt Ltd' };
+
+  it('F7-01 POST creates a PENDING_REVIEW seller linked to the request, with the activity row', async () => {
+    const intake = seed();
+    const res = await asAdmin('post', `${FROM}/${intake.id}`, { ...dealer, phone: '+91 9000000042', email: 'ramesh@example.com' });
+    expect(res.status).toBe(201);
+    expect(res.body.data).toMatchObject({ code: 'DLR1', status: 'PENDING_REVIEW', isFirstParty: false, createdFromIntakeId: intake.id });
+    const row = sellerRow(res.body.data.id);
+    expect(row).toMatchObject({ status: 'PENDING_REVIEW', created_from_intake_id: intake.id, is_first_party: false });
+    expect(actions('ESS_SELLER_CREATED')).toHaveLength(1);
+    expect(actions('ESS_SELLER_CREATED')[0]).toMatchObject({
+      entity_type: 'ESS_SELLER', entity_id: res.body.data.id, actor_profile_id: 'admin-user', details: { fromIntakeId: intake.id },
+    });
+  });
+
+  it('F7-01 an APPROVED request may also become a seller', async () => {
+    const intake = seed({ status: 'APPROVED' });
+    expect((await asAdmin('post', `${FROM}/${intake.id}`, dealer)).status).toBe(201);
+  });
+
+  it('F7-02 the second time -> 409 INTAKE_ALREADY_CONVERTED (pre-check), no second seller', async () => {
+    const intake = seed();
+    expect((await asAdmin('post', `${FROM}/${intake.id}`, dealer)).status).toBe(201);
+    const again = await asAdmin('post', `${FROM}/${intake.id}`, { sellerCode: 'DLR2', legalName: 'Another Name' });
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('INTAKE_ALREADY_CONVERTED');
+    expect(again.body.error.message).toBe('A seller was already created from this request');
+    expect(db.sellers.filter((s) => s.created_from_intake_id === intake.id)).toHaveLength(1);
+    expect((await asAdmin('get', `${FROM}/${intake.id}`)).status).toBe(409);
+  });
+
+  it('F7-02 the race path: the unique column answers 23505 -> the same 409, nothing leaks', async () => {
+    const intake = seed();
+    writeError = {
+      code: '23505', message: 'duplicate key value violates unique constraint "sellers_created_from_intake_id_key"',
+      details: 'Key (created_from_intake_id)=(secret) already exists.',
+    };
+    const res = await asAdmin('post', `${FROM}/${intake.id}`, dealer);
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('INTAKE_ALREADY_CONVERTED');
+    expect(JSON.stringify(res.body)).not.toMatch(/duplicate key|constraint|secret/);
+    expect(actions('ESS_SELLER_CREATED')).toHaveLength(0);
+  });
+
+  it('F7-02 wrong kind or status -> 409 with the right words; allowed statuses pass', async () => {
+    for (const kind of ['CONTACT', 'BASKET', 'SERVICE_BOOKING']) {
+      const r = await asAdmin('post', `${FROM}/${seed({ kind }).id}`, dealer);
+      expect(r.status, kind).toBe(409);
+      expect(r.body.error.message).toBe('This request is not a seller request.');
+    }
+    for (const status of ['SPAM', 'REJECTED', 'DUPLICATE', 'WITHDRAWN', 'IMPORTED_ARCHIVE']) {
+      const intake = seed({ status });
+      const r = await asAdmin('post', `${FROM}/${intake.id}`, dealer);
+      expect(r.status, status).toBe(409);
+      expect(r.body.error.message).toBe('This request cannot become a seller.');
+      expect((await asAdmin('get', `${FROM}/${intake.id}`)).status, `GET ${status}`).toBe(409);
+    }
+    expect(db.sellers).toHaveLength(1); // only ESS
+    // the kind is checked before the status
+    const both = await asAdmin('post', `${FROM}/${seed({ kind: 'CONTACT', status: 'SPAM' }).id}`, dealer);
+    expect(both.body.error.message).toBe('This request is not a seller request.');
+  });
+
+  it('F7-02 unknown request -> 404; not a uuid -> 422; nothing written', async () => {
+    const missing = await asAdmin('post', `${FROM}/${randomUUID()}`, dealer);
+    expect(missing.status).toBe(404);
+    expect((await asAdmin('get', `${FROM}/${randomUUID()}`)).status).toBe(404);
+    const bad = await asAdmin('post', `${FROM}/not-a-uuid`, dealer);
+    expect(bad.status).toBe(422);
+    expect((await asAdmin('get', `${FROM}/not-a-uuid`)).status).toBe(422);
+    expect(db.sellers).toHaveLength(1);
+  });
+
+  it('a fromIntakeId (or any unknown key) in the body is refused 422; the id comes only from the path', async () => {
+    const intake = seed();
+    const other = seed({ intake_number: 'WEB-2026-000043' });
+    for (const extra of [{ fromIntakeId: other.id }, { createdFromIntakeId: other.id }, { status: 'ACTIVE' }]) {
+      const res = await asAdmin('post', `${FROM}/${intake.id}`, { ...dealer, ...extra });
+      expect(res.status, JSON.stringify(extra)).toBe(422);
+    }
+    expect(db.sellers).toHaveLength(1);
+  });
+
+  it('a duplicate GSTIN still needs confirmDuplicateGstin on this route', async () => {
+    db.sellers.push(outRow());
+    const intake = seed();
+    const body = { ...dealer, gstin: OUT_GSTIN };
+    const warn = await asAdmin('post', `${FROM}/${intake.id}`, body);
+    expect(warn.status).toBe(409);
+    expect(warn.body.error.code).toBe('DUPLICATE_GSTIN');
+    expect((await asAdmin('post', `${FROM}/${intake.id}`, { ...body, confirmDuplicateGstin: true })).status).toBe(201);
+  });
+
+  it('GET pre-fill returns exactly the agreed keys and nothing else of the request', async () => {
+    const intake = seed();
+    const res = await asAdmin('get', `${FROM}/${intake.id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({
+      intakeId: intake.id, intakeNumber: 'WEB-2026-000042', status: 'PENDING_REVIEW',
+      contact: { name: 'Ramesh Dealer', phone: '+91 9000000042', email: 'ramesh@example.com' },
+      message: 'Cool Air Traders, GSTIN 27AAAAA0000A1Z5, we sell split ACs',
+    });
+    expect(JSON.stringify(res.body)).not.toMatch(/TRK-SECRET|Secret Street|400601/);
+  });
+
+  it('GET pre-fill: email and message are null when absent', async () => {
+    const intake = seed({ contact_email: null, message: null });
+    const res = await asAdmin('get', `${FROM}/${intake.id}`);
+    expect(res.body.data.contact.email).toBeNull();
+    expect(res.body.data.message).toBeNull();
+    expect(Object.keys(res.body.data).sort()).toEqual(['contact', 'intakeId', 'intakeNumber', 'message', 'status']);
+    expect(Object.keys(res.body.data.contact).sort()).toEqual(['email', 'name', 'phone']);
+  });
+
+  it('GET /sellers/from-request/:id is not swallowed by GET /sellers/:id', async () => {
+    const intake = seed();
+    const res = await asAdmin('get', `${FROM}/${intake.id}`);
+    expect(res.body.data).toHaveProperty('intakeNumber');
+  });
+
+  it('ESS Staff gets 403 on both routes and nothing is created; unsigned or no session -> 401', async () => {
+    const intake = seed();
+    expect((await asStaff('get', `${FROM}/${intake.id}`)).status).toBe(403);
+    const post = await asStaff('post', `${FROM}/${intake.id}`, dealer);
+    expect(post.status).toBe(403);
+    expect(db.sellers).toHaveLength(1);
+    expect((await signed('get', `${FROM}/${intake.id}`, null)).status).toBe(401);
+    expect((await signed('post', `${FROM}/${intake.id}`, null, dealer)).status).toBe(401);
+    expect((await request(app).get(`${FROM}/${intake.id}`)).status).toBe(401);
+  });
+});
