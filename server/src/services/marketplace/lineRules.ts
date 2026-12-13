@@ -54,6 +54,6 @@ export function canClose(line: RuleLine, seller: RuleSeller, result: 'SOLD' | 'N
   const to = result === 'SOLD' ? 'FULFILLED' : 'CANCELLED';
   if (!canTransition(line.line_status, to)) return no(closedMessage);
   // R10-5 (amended): a suspended seller's line that was already quoted may still be closed as sold.
-  if (result === 'SOLD' && seller.status !== 'ACTIVE' && line.line_status !== 'QUOTED') return no(suspendedMessage);
+  if (result === 'SOLD' && seller.status !== 'ACTIVE' && !(seller.status === 'SUSPENDED' && line.line_status === 'QUOTED')) return no(suspendedMessage);
   return OK;
 }

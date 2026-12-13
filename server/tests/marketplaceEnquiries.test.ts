@@ -246,6 +246,12 @@ describe('F6-06 suspended seller', () => {
     expect((await quote('line-susp', { total: 100 })).status).toBe(409);
     expect((await handover('line-susp')).status).toBe(409);
   });
+  it('R10-5: a QUOTED line of a PENDING_REVIEW seller cannot be closed SOLD (only SUSPENDED qualifies)', async () => {
+    db.sellers.find((r: any) => r.id === 'seller-susp').status = 'PENDING_REVIEW';
+    line('line-susp').line_status = 'QUOTED';
+    expect((await close('line-susp', { result: 'SOLD' })).status).toBe(409);
+    expect(line('line-susp').line_status).toBe('QUOTED');
+  });
 });
 
 describe('F6-07 unknown, service and unapproved lines', () => {
