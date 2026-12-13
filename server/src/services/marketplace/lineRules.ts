@@ -53,6 +53,7 @@ export function canHandover(line: RuleLine, seller: RuleSeller): Rule {
 export function canClose(line: RuleLine, seller: RuleSeller, result: 'SOLD' | 'NOT_TAKEN'): Rule {
   const to = result === 'SOLD' ? 'FULFILLED' : 'CANCELLED';
   if (!canTransition(line.line_status, to)) return no(closedMessage);
-  if (result === 'SOLD' && seller.status !== 'ACTIVE') return no(suspendedMessage);
+  // R10-5 (amended): a suspended seller's line that was already quoted may still be closed as sold.
+  if (result === 'SOLD' && seller.status !== 'ACTIVE' && line.line_status !== 'QUOTED') return no(suspendedMessage);
   return OK;
 }

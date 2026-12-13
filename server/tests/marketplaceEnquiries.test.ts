@@ -233,6 +233,19 @@ describe('F6-06 suspended seller', () => {
     expect((await close('line-susp', { result: 'NOT_TAKEN', reason: 'SELLER_NO_RESPONSE' })).status).toBe(200);
     expect(line('line-susp').line_status).toBe('CANCELLED');
   });
+  it('R10-5 amended: a QUOTED line of a suspended seller can be closed SOLD; a QUOTE_PENDING one cannot', async () => {
+    expect((await close('line-susp', { result: 'SOLD' })).status).toBe(409); // still QUOTE_PENDING
+    expect(line('line-susp').line_status).toBe('QUOTE_PENDING');
+    line('line-susp').line_status = 'QUOTED';
+    line('line-susp').quote_total = 40000;
+    const res = await close('line-susp', { result: 'SOLD' });
+    expect(res.status).toBe(200);
+    expect(line('line-susp').line_status).toBe('FULFILLED');
+    // the other actions stay refused for the suspended seller
+    line('line-susp').line_status = 'QUOTED';
+    expect((await quote('line-susp', { total: 100 })).status).toBe(409);
+    expect((await handover('line-susp')).status).toBe(409);
+  });
 });
 
 describe('F6-07 unknown, service and unapproved lines', () => {

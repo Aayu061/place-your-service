@@ -629,7 +629,7 @@ class EssAdminService {
 
   /**
    * Sold -> FULFILLED; not taken -> CANCELLED with a reason (and an optional note). Not taken is allowed for a
-   * suspended seller; sold is not. Free-text notes are stored on the line only, never in the activity log.
+   * suspended seller; sold only if the line is already QUOTED (R10-5 amended). Free-text notes are stored on the line only, never in the activity log.
    */
   async closeEnquiry(
     actor: EssActor,
