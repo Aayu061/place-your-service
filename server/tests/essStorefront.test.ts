@@ -795,6 +795,7 @@ describe('seller AC enquiries (ESS admin)', () => {
   const intake = { id: 'intake-e', intake_number: 'WEB-2026-000088', tracking_code: 'ESS-EEEE-EEEE', contact_name: 'Priya Shah', contact_phone: '9820011122', contact_email: 'priya@example.com', city: 'Thane', area: 'Vashi', pincode: '400703', message: 'Need it soon', status: 'APPROVED', created_at: '2026-11-20T05:00:00Z' };
   beforeEach(() => {
     db.outbound_events = [];
+    db.sellers.push({ id: 's2', seller_code: 'OUT1', legal_name: 'Other Seller Pvt Ltd', trade_name: 'Other Seller', is_first_party: false, status: 'ACTIVE' });
     db.web_intake_items.push(
       { id: 'line-a', intake_id: 'intake-e', line_no: 1, item_type: 'PRODUCT', product_id: 'lg-15', seller_id: 'seller-ess', item_name: 'LG 1.5T Split', quantity: 1, notes: 'Installation needed', line_status: 'QUOTE_PENDING', price_snapshot: { total: 42000, label: 'x' }, intake },
       { id: 'line-b', intake_id: 'intake-e', line_no: 2, item_type: 'PRODUCT', product_id: 'other', seller_id: 's2', item_name: 'Other seller AC', quantity: 1, line_status: 'QUOTE_PENDING', price_snapshot: null, intake },
@@ -803,10 +804,10 @@ describe('seller AC enquiries (ESS admin)', () => {
   });
   const get = (token: string) => signed('get', '/api/v1/ess/admin/enquiries', undefined, asActor(token));
 
-  it('shows only approved enquiry lines for ACs this seller sells, with the customer to call', async () => {
+  it('shows approved enquiry lines of every seller (staff scope), never unapproved ones, with the customer to call', async () => {
     const res = await get('staff-token');
     expect(res.status).toBe(200);
-    expect(res.body.data.enquiries.map((e: any) => e.lineId)).toEqual(['line-a']);
+    expect(res.body.data.enquiries.map((e: any) => e.lineId)).toEqual(['line-a', 'line-b']);
     expect(res.body.data.enquiries[0]).toMatchObject({
       intakeNumber: 'WEB-2026-000088', productName: 'LG 1.5T Split', quantity: 1, notes: 'Installation needed', status: 'QUOTE_PENDING',
       listedPrice: 42000, customer: { name: 'Priya Shah', phone: '9820011122', email: 'priya@example.com', area: 'Vashi', city: 'Thane', pincode: '400703' },
@@ -822,8 +823,8 @@ describe('seller AC enquiries (ESS admin)', () => {
     expect(db.outbound_events).toEqual([expect.objectContaining({ event_type: 'WEB_ENQUIRY_QUOTED', aggregate_id: 'line-a' })]);
   });
 
-  it('cannot price another seller\'s line or one that is not approved yet', async () => {
-    expect((await signed('post', '/api/v1/ess/admin/enquiries/line-b/quote', { total: 1000 }, asActor('staff-token'))).status).toBe(404);
+  it('cannot price an outside seller\'s line before hand-over, or one that is not approved yet', async () => {
+    expect((await signed('post', '/api/v1/ess/admin/enquiries/line-b/quote', { total: 1000 }, asActor('staff-token'))).status).toBe(409);
     expect((await signed('post', '/api/v1/ess/admin/enquiries/line-c/quote', { total: 1000 }, asActor('staff-token'))).status).toBe(409);
     expect((await signed('post', '/api/v1/ess/admin/enquiries/line-a/quote', { total: -5 }, asActor('staff-token'))).status).toBe(422);
   });
@@ -858,7 +859,7 @@ describe('seller AC enquiries (ESS admin)', () => {
     expect((await signed('post', '/api/v1/ess/admin/enquiries/line-a/close', { result: 'SOLD' }, asActor('staff-token'))).status).toBe(200);
     expect(db.web_intake_items[0].line_status).toBe('FULFILLED');
     db.web_intake_items[0].line_status = 'QUOTED';
-    await signed('post', '/api/v1/ess/admin/enquiries/line-a/close', { result: 'NOT_TAKEN' }, asActor('staff-token'));
+    await signed('post', '/api/v1/ess/admin/enquiries/line-a/close', { result: 'NOT_TAKEN', reason: 'OTHER' }, asActor('staff-token'));
     expect(db.web_intake_items[0].line_status).toBe('CANCELLED');
   });
 });

@@ -140,11 +140,33 @@ export const serviceAreaSchema = z
   })
   .strict();
 
-/** Seller's price for one AC enquiry line (per unit, GST included). */
+/** Seller's price for one AC enquiry line (per unit, GST included). Note up to 500 characters (S14 R10-11). */
 export const enquiryQuoteSchema = z
-  .object({ total: money.refine((n) => n > 0, 'Enter the price'), note: nullableText(1000) })
+  .object({ total: money.refine((n) => n > 0, 'Enter the price'), note: nullableText(500) })
   .strict();
-export const enquiryCloseSchema = z.object({ result: z.enum(['SOLD', 'NOT_TAKEN']) }).strict();
+
+/** Why an enquiry line was closed as not taken (S14 F6). */
+export const ENQUIRY_CLOSE_REASONS = ['SELLER_NO_RESPONSE', 'CUSTOMER_NOT_INTERESTED', 'OTHER'] as const;
+export type EnquiryCloseReason = (typeof ENQUIRY_CLOSE_REASONS)[number];
+
+/** NOT_TAKEN needs a reason; SOLD takes none. The note is optional free text, never logged. */
+export const enquiryCloseSchema = z
+  .object({
+    result: z.enum(['SOLD', 'NOT_TAKEN']),
+    reason: z.enum(ENQUIRY_CLOSE_REASONS).optional(),
+    note: nullableText(500),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.result === 'NOT_TAKEN' && !v.reason) ctx.addIssue({ code: 'custom', path: ['reason'], message: 'Choose why it was not taken' });
+    if (v.result === 'SOLD' && v.reason) ctx.addIssue({ code: 'custom', path: ['reason'], message: 'A reason is only for "not taken"' });
+  });
+
+/** A chase note on an open line ("keeps it open with a note"). */
+export const enquiryNoteSchema = z.object({ note: z.string().trim().min(1, 'Write a note').max(500) }).strict();
+
+/** `sellerId` can only narrow the list (resolveSellerFilter). */
+export const enquiryListQuerySchema = z.object({ sellerId: z.string().trim().min(1).max(100).optional() });
 export const enquiryLineParamSchema = z.object({ lineId: z.string().trim().min(1).max(100) });
 
 export const roleGrantSchema = z

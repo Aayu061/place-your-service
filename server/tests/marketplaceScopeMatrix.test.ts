@@ -19,8 +19,7 @@ vi.mock('../src/services/audit.service.js', () => ({ logActivity: vi.fn(async ()
  * Seller scope test matrix (S14 R1, Task 4 Step 1b; Global Constraints "Seller scope cannot be widened").
  *
  * MATRIX holds every service operation that reads or writes seller-owned data. Each later task appends
- * its operations when it adds them (Task 5a sellersService, Task 6 listingsService (registered), Task 10 hand-over and
- * SellerScope for enquiries). The guard at the bottom fails when a service method that looks like a
+ * its operations when it adds them (Task 5a sellersService, Task 6 listingsService (registered), Task 10 enquiries incl. hand-over). The guard at the bottom fails when a service method that looks like a
  * list/single-record operation is in none of: MATRIX, PENDING_SCOPE, NOT_SELLER_DATA.
  *
  * In R1 this runs at the service layer only (no seller routes exist); R2 adds the route layer.
@@ -61,6 +60,7 @@ function query(table: string) {
     update: (p: any) => ((op = 'update'), (payload = p), b),
     eq: (c: string, v: any) => (filters.push((r) => valueAt(r, c) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(valueAt(r, c))), b),
+    is: (c: string, v: any) => (filters.push((r) => (valueAt(r, c) ?? null) === v), b),
     order: () => b,
     limit: () => b,
     maybeSingle: async () => {
@@ -88,8 +88,8 @@ function installDb() {
   db = {
     // S is the seller the scope is for (today: ESS, first party); X is any other seller.
     sellers: [
-      { id: 'S', seller_code: 'ESS', is_first_party: true, status: 'ACTIVE' },
-      { id: 'X', seller_code: 'OUT1', is_first_party: false, status: 'ACTIVE' },
+      { id: 'S', seller_code: 'ESS', legal_name: 'ESS Ltd', trade_name: null, is_first_party: true, status: 'ACTIVE' },
+      { id: 'X', seller_code: 'OUT1', legal_name: 'OUT1 Ltd', trade_name: null, is_first_party: false, status: 'ACTIVE' },
     ],
     web_intake_items: [line('line-S1', 'S'), line('line-S2', 'S'), line('line-X1', 'X'), line('line-X2', 'X')],
     ess_products: [
@@ -108,6 +108,10 @@ function installDb() {
 
 const actor: EssActor = { profileId: 'staff-1', email: null, name: null, roles: ['ESS_STAFF'], isPysAdmin: false };
 const lineOf = (sellerId: string) => db.web_intake_items.find((r) => r.seller_id === sellerId)!;
+/** The matrix seller S is the first-party seller; hand-over only exists for outside sellers, so those rows make the target one. */
+const makeOutside = (sellerId: string) => {
+  db.sellers.find((r) => r.id === sellerId)!.is_first_party = false;
+};
 const revOf = (sellerId: string) => db.ess_product_revisions.find((r) => r.seller_id === sellerId)!;
 
 /* ------------------------------------------------------------------ the matrix */
@@ -135,29 +139,52 @@ const MATRIX: MatrixRow[] = [
   {
     op: 'essAdminService.listEnquiries',
     kind: 'list',
-    scoping: 'IMPLICIT_FIRST_PARTY',
-    until: 'Task 10',
-    async run() {
-      const out = await essAdminService.listEnquiries(actor);
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, requestedSellerId }) {
+      const out = await essAdminService.listEnquiries(actor, scope, { requestedSellerId });
       return out.map((e) => db.web_intake_items.find((r) => r.id === e.lineId)!.seller_id);
     },
   },
   {
     op: 'essAdminService.quoteEnquiry',
     kind: 'single',
-    scoping: 'IMPLICIT_FIRST_PARTY',
-    until: 'Task 10',
-    async run({ targetSellerId, smuggled }) {
-      await essAdminService.quoteEnquiry(actor, lineOf(targetSellerId).id, { total: 40000, ...smuggled } as any);
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (essAdminService.quoteEnquiry as any)(actor, scope, lineOf(targetSellerId).id, { total: 40000, ...smuggled });
     },
   },
   {
     op: 'essAdminService.closeEnquiry',
     kind: 'single',
-    scoping: 'IMPLICIT_FIRST_PARTY',
-    until: 'Task 10',
-    async run({ targetSellerId, smuggled }) {
-      await (essAdminService.closeEnquiry as any)(actor, lineOf(targetSellerId).id, 'SOLD', smuggled);
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (essAdminService.closeEnquiry as any)(actor, scope, lineOf(targetSellerId).id, { result: 'SOLD', ...smuggled });
+    },
+  },
+  {
+    op: 'essAdminService.handoverEnquiry',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      makeOutside(targetSellerId); // an ESS line needs no hand-over; the scope rules are the same for an outside seller
+      await (essAdminService.handoverEnquiry as any)(actor, scope, lineOf(targetSellerId).id, smuggled);
+    },
+  },
+  {
+    op: 'essAdminService.getHandoverText',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      makeOutside(targetSellerId);
+      await (essAdminService.getHandoverText as any)(actor, scope, lineOf(targetSellerId).id, smuggled);
+    },
+  },
+  {
+    op: 'essAdminService.setEnquiryNote',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (essAdminService.setEnquiryNote as any)(actor, scope, lineOf(targetSellerId).id, 'Chased', smuggled);
     },
   },
   {
@@ -244,7 +271,7 @@ const MATRIX: MatrixRow[] = [
       await (listingsService.setPublished as any)(actor, scope, `p-${targetSellerId}`, false, smuggled);
     },
   },
-  // Later tasks append here: enquiry handover (Task 10).
+  // Later tasks append here.
 ];
 
 /**

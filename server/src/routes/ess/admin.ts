@@ -5,6 +5,7 @@ import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { essAdminService } from '../../services/essAdmin.service.js';
 import { intakeService } from '../../services/intake.service.js';
+import { staffScope } from '../../services/marketplace/scope.js';
 import { adminSellersRouter } from './adminSellers.js';
 import { adminListingsRouter } from './adminListings.js';
 import { productPhotoStorage } from '../../services/mediaStorage.service.js';
@@ -14,6 +15,8 @@ import {
   contentKeyParamSchema,
   enquiryCloseSchema,
   enquiryLineParamSchema,
+  enquiryListQuerySchema,
+  enquiryNoteSchema,
   enquiryQuoteSchema,
   grantIdParamSchema,
   leadsQuerySchema,
@@ -117,19 +120,48 @@ essAdminRouter.delete(
 );
 
 /* users & roles */
-/* AC enquiries: the seller's view (ESS Staff and ESS Admin act for ESS, the first-party seller). */
-essAdminRouter.get('/enquiries', ...staff, wrap(async (req, res) => sendSuccess(res, { enquiries: await essAdminService.listEnquiries(req.essActor!) })));
+/* AC enquiries (S14 F6): staff hand each approved line to its seller, record the seller's price and close it.
+   R1 has no seller logins, so every request acts with the staff scope (all sellers); a `sellerId` in the query only narrows the
+   list, and one in the body is refused. */
+essAdminRouter.get(
+  '/enquiries',
+  ...staff,
+  validate({ query: enquiryListQuerySchema }),
+  wrap(async (req, res) =>
+    sendSuccess(res, {
+      enquiries: await essAdminService.listEnquiries(req.essActor!, staffScope(), { requestedSellerId: (req.query as { sellerId?: string }).sellerId }),
+    }),
+  ),
+);
 essAdminRouter.post(
   '/enquiries/:lineId/quote',
   ...staff,
   validate({ params: enquiryLineParamSchema, body: enquiryQuoteSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.quoteEnquiry(req.essActor!, String(req.params.lineId), req.body))),
+  wrap(async (req, res) => sendSuccess(res, await essAdminService.quoteEnquiry(req.essActor!, staffScope(), String(req.params.lineId), req.body))),
 );
 essAdminRouter.post(
   '/enquiries/:lineId/close',
   ...staff,
   validate({ params: enquiryLineParamSchema, body: enquiryCloseSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.closeEnquiry(req.essActor!, String(req.params.lineId), req.body.result))),
+  wrap(async (req, res) => sendSuccess(res, await essAdminService.closeEnquiry(req.essActor!, staffScope(), String(req.params.lineId), req.body))),
+);
+essAdminRouter.post(
+  '/enquiries/:lineId/handover',
+  ...staff,
+  validate({ params: enquiryLineParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await essAdminService.handoverEnquiry(req.essActor!, staffScope(), String(req.params.lineId)))),
+);
+essAdminRouter.get(
+  '/enquiries/:lineId/handover-text',
+  ...staff,
+  validate({ params: enquiryLineParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await essAdminService.getHandoverText(req.essActor!, staffScope(), String(req.params.lineId)))),
+);
+essAdminRouter.post(
+  '/enquiries/:lineId/note',
+  ...staff,
+  validate({ params: enquiryLineParamSchema, body: enquiryNoteSchema }),
+  wrap(async (req, res) => sendSuccess(res, await essAdminService.setEnquiryNote(req.essActor!, staffScope(), String(req.params.lineId), req.body.note))),
 );
 
 essAdminRouter.get('/users', ...admin, wrap(async (_req, res) => sendSuccess(res, { users: await essAdminService.listUsers() })));

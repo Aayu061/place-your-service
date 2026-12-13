@@ -224,7 +224,7 @@ export async function handleEnquiryQuoted(event: OutboundEvent): Promise<OutboxO
   const lineId = payloadId(event, 'lineId');
   const { data, error } = await getSupabaseClient()
     .from('web_intake_items')
-    .select('id,item_name,quantity,quote_total,quote_note,web_intakes(id,tracking_code,contact_name,contact_email)')
+    .select('id,item_name,quantity,quote_total,quote_note,seller:sellers(trade_name,legal_name),web_intakes(id,tracking_code,contact_name,contact_email)')
     .eq('id', lineId)
     .maybeSingle();
   if (error) throw new Error(`Failed to load enquiry line: ${error.message}`);
@@ -234,11 +234,14 @@ export async function handleEnquiryQuoted(event: OutboundEvent): Promise<OutboxO
     quantity: number;
     quote_total: number | string | null;
     quote_note: string | null;
+    seller?: { trade_name: string | null; legal_name: string | null } | Array<{ trade_name: string | null; legal_name: string | null }> | null;
     web_intakes: { tracking_code: string | null; contact_name: string | null; contact_email: string | null } | Array<{ tracking_code: string | null; contact_name: string | null; contact_email: string | null }> | null;
   } | null;
   const intake = Array.isArray(line?.web_intakes) ? line?.web_intakes[0] : line?.web_intakes;
   const email = usableEmail(intake?.contact_email);
   if (!line || !intake || !email || line.quote_total == null) return 'SKIPPED';
+  const seller = Array.isArray(line.seller) ? line.seller[0] : line.seller;
+  const sellerName = seller?.trade_name || seller?.legal_name || null;
   const total = Number(line.quote_total);
   const updated = event.payload?.updated === true;
   // One email per price version (S08): re-pricing A -> B -> A must email the customer each time.
@@ -259,6 +262,7 @@ export async function handleEnquiryQuoted(event: OutboundEvent): Promise<OutboxO
       total,
       note: line.quote_note,
       trackingCode: intake.tracking_code,
+      sellerName,
     }),
   });
 }
