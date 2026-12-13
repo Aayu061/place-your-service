@@ -294,6 +294,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
   'essSiteService.getProduct': 'public customer read: no seller scope; filtered by isSellable (F1)',
   'essSiteService.getContent': 'published website content',
   'essSiteService.listServiceAreas': 'service areas',
+  'sellersService.getRequestPrefill': 'ESS Admin only; reads one dealer request (web_intakes) by its own id for the "Create seller" form. No seller id is an input, no seller row is read or written, so it has no SellerScope (createFromRequest is a create, like create, and is not an operation of the guard)',
   'listingsService.setDisplayOrder': 'ESS Admin only (where a product sits on the website): never a seller operation, so it takes no SellerScope',
 };
 

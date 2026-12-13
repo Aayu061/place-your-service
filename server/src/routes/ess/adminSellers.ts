@@ -6,6 +6,7 @@ import { sendSuccess } from '../../utils/apiResponse.js';
 import { sellersService } from '../../services/marketplace/sellers.service.js';
 import { staffScope } from '../../services/marketplace/scope.js';
 import {
+  intakeIdParamSchema,
   sellerCreateSchema,
   sellerIdParamSchema,
   sellerPatchSchema,
@@ -31,6 +32,28 @@ const staff = [requireIntegrationClient('admin:access'), requireEssRole('ESS_STA
 const admin = [requireIntegrationClient('admin:access'), requireEssRole('ESS_ADMIN')];
 
 adminSellersRouter.get('/', ...staff, wrap(async (_req, res) => sendSuccess(res, { sellers: await sellersService.list(staffScope()) })));
+
+/** Registered before '/:id' so that 'from-request' is never read as a seller id. ESS Admin only (R12-6). */
+adminSellersRouter.get(
+  '/from-request/:intakeId',
+  ...admin,
+  validate({ params: intakeIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await sellersService.getRequestPrefill(req.essActor!, String(req.params.intakeId)))),
+);
+
+adminSellersRouter.post(
+  '/from-request/:intakeId',
+  ...admin,
+  validate({ params: intakeIdParamSchema, body: sellerCreateSchema }),
+  wrap(async (req, res) => {
+    const { confirmDuplicateGstin, ...input } = req.body;
+    sendSuccess(
+      res,
+      await sellersService.createFromRequest(req.essActor!, String(req.params.intakeId), input, { confirmDuplicateGstin: confirmDuplicateGstin === true }),
+      201,
+    );
+  }),
+);
 
 adminSellersRouter.get(
   '/:id',

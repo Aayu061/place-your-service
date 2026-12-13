@@ -114,3 +114,5 @@ export const sellerStatusSchema = z
 export type SellerStatusBody = z.infer<typeof sellerStatusSchema>;
 
 export const sellerIdParamSchema = z.object({ id: z.guid() });
+/** The request (web_intakes row) a seller is created from; the id comes only from the path. */
+export const intakeIdParamSchema = z.object({ intakeId: z.guid() });

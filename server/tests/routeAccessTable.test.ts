@@ -47,6 +47,8 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'GET /sellers': 'staff',
   'GET /sellers/:id': 'staff',
   'POST /sellers': 'staff',
+  'GET /sellers/from-request/:intakeId': 'admin',
+  'POST /sellers/from-request/:intakeId': 'admin',
   'PATCH /sellers/:id': 'staff',
   'POST /sellers/:id/verification': 'admin',
   'POST /sellers/:id/status': 'admin',
