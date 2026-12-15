@@ -480,6 +480,17 @@ describe('F3 listing routes', () => {
     expect(revision(sub.id).before).toEqual({ price: 40000 });
   });
 
+  it('PR9 M-1 pinned: a price-only CHANGE on a legacy live product with no legal details CAN be submitted (a CHANGE is judged only on the fields it touches)', async () => {
+    db.ess_products.push(liveProduct({ manufacturer_name: null, manufacturer_address: null, consumer_care: null }));
+    const created = await asStaff('post', '/products/voltas-15-aaaaaa/revisions', { payload: { price: 36000 } });
+    expect(created.status).toBe(201);
+    const sub = await asStaff('post', `/listings/${created.body.data.id}/submit`);
+    expect(sub.status).toBe(200);
+    expect(sub.body.data).toMatchObject({ kind: 'CHANGE', status: 'SUBMITTED', payload: { price: 36000 } });
+    // touching the MRP does judge the MRP (still valid here), but never the untouched legal fields
+    expect(product('voltas-15-aaaaaa')).toMatchObject({ manufacturer_name: null, manufacturer_address: null, consumer_care: null });
+  });
+
   it('F3-09 reject: live unchanged, reason stored, a new draft is allowed', async () => {
     const sub = await submittedChange({ price: 36000 });
     const live = structuredClone(product('voltas-15-aaaaaa'));

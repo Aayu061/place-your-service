@@ -14,6 +14,15 @@ const R1_FIELDS = [
 ];
 const read = (f: string) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n'); // the checkout may use CRLF
 const EXPECTED_FIELDS: string[] = [...LISTING_APPROVAL_FIELDS];
+// the 3 new CASE lines, in the same form as R1's (e.g. ideal_for), exactly as the migration must write them
+const NEW_CASE_LINES = [
+  "    manufacturer_name    = CASE WHEN v_p ? 'manufacturerName'    THEN v_p ->> 'manufacturerName'    ELSE manufacturer_name END",
+  "    manufacturer_address = CASE WHEN v_p ? 'manufacturerAddress' THEN v_p ->> 'manufacturerAddress' ELSE manufacturer_address END",
+  "    consumer_care        = CASE WHEN v_p ? 'consumerCare'        THEN v_p ->> 'consumerCare'        ELSE consumer_care END",
+];
+const NEW_CASE_SPAN = `ELSE ideal_for END,\n${NEW_CASE_LINES.join(',\n')}\n  WHERE id = v_rev.product_id;`; // literal, not a regex
+const R1_TAIL = 'ELSE ideal_for END\n  WHERE id = v_rev.product_id;';
+
 
 /** c_fields of every approve_ess_product_revision definition in a file, as parsed JSON. */
 function cFields(sql: string): Record<string, string>[] {
@@ -61,8 +70,12 @@ describe('listing legal details migration (approve_ess_product_revision fields)'
       .replace(/c_fields CONSTANT jsonb := '[\s\S]*?';/, 'C_FIELDS')
       .replace(/The 2[14] listing fields/, 'The N listing fields')
       .replace(/\(as PRODUCT_COLUMNS in server\/src\/services\/essAdmin\.service\.ts;|\(as LISTING_COLUMN in server\/src\/services\/marketplace\/listingFields\.ts;/, '(as COLUMN-MAP;')
-      .replace(/ELSE ideal_for END,?[\s\S]*?\n  WHERE id = v_rev\.product_id;/, 'ELSE ideal_for END\n  WHERE id = v_rev.product_id;');
+      .replace(/ELSE ideal_for END,?\n  WHERE id = v_rev\.product_id;/, 'ELSE ideal_for END\n  WHERE id = v_rev.product_id;')
+      .replace(NEW_CASE_SPAN, 'ELSE ideal_for END\n  WHERE id = v_rev.product_id;');
     expect(norm(pr9)).toBe(norm(r1));
+    // the span between R1's last CASE line and WHERE holds exactly the 3 new CASE lines, each once, nothing else
+    expect(pr9).toContain(NEW_CASE_SPAN);
+    for (const line of NEW_CASE_LINES) expect(pr9.split(line).length - 1, line).toBe(1);
     expect(pr9).toContain('The 24 listing fields');
   });
 
