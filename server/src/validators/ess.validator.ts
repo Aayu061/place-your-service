@@ -134,6 +134,53 @@ export const catalogDisplayPatchSchema = z
   })
   .strict();
 
+/* ---- price editor (PR 10) ---- */
+const moneySchema = z
+  .number()
+  .min(0.01, 'A price must be at least 0.01')
+  .max(10_000_000)
+  .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, 'At most 2 decimal places');
+const gstRateSchema = z.union([z.literal(0), z.literal(5), z.literal(12), z.literal(18), z.literal(28), z.literal(40)]);
+const expectedUpdatedAtSchema = z.iso.datetime({ offset: true });
+const priceCodeSchema = z.string().trim().regex(/^[A-Za-z0-9-]{1,60}$/, 'Invalid code');
+
+export const priceCodeParamSchema = z.object({ code: priceCodeSchema });
+
+export const servicePricePatchSchema = z
+  .object({
+    expectedUpdatedAt: expectedUpdatedAtSchema,
+    name: z.string().trim().min(2).max(150).optional(),
+    basePrice: moneySchema.nullable().optional(),
+    gstRatePercent: gstRateSchema.optional(),
+  })
+  .strict()
+  .refine((b) => b.name !== undefined || b.basePrice !== undefined || b.gstRatePercent !== undefined, 'Nothing to change');
+
+export const amcPricePatchSchema = z
+  .object({
+    expectedUpdatedAt: expectedUpdatedAtSchema,
+    name: z.string().trim().min(2).max(150).optional(),
+    rates: z
+      .object({
+        splitSmall: moneySchema.nullable().optional(),
+        splitLarge: moneySchema.nullable().optional(),
+        windowSmall: moneySchema.nullable().optional(),
+        windowLarge: moneySchema.nullable().optional(),
+        flat: moneySchema.nullable().optional(),
+      })
+      .strict()
+      .optional(),
+    gstRatePercent: gstRateSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (b) =>
+      b.name !== undefined ||
+      b.gstRatePercent !== undefined ||
+      (b.rates !== undefined && Object.values(b.rates).some((v) => v !== undefined)),
+    'Nothing to change'
+  );
+
 export const serviceAreaSchema = z
   .object({
     pincodePrefix: z.string().trim().regex(/^[1-9][0-9]{1,5}$/, 'Use 2–6 digits of the pincode'),

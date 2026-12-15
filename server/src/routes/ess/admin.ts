@@ -10,6 +10,7 @@ import { adminSellersRouter } from './adminSellers.js';
 import { adminListingsRouter } from './adminListings.js';
 import { productPhotoStorage } from '../../services/mediaStorage.service.js';
 import {
+  amcPricePatchSchema,
   catalogDisplayPatchSchema,
   contentDraftSchema,
   contentKeyParamSchema,
@@ -21,9 +22,11 @@ import {
   grantIdParamSchema,
   leadsQuerySchema,
   prefixParamSchema,
+  priceCodeParamSchema,
   productPhotoUploadSchema,
   roleGrantSchema,
   serviceAreaSchema,
+  servicePricePatchSchema,
 } from '../../validators/ess.validator.js';
 
 /**
@@ -102,6 +105,21 @@ essAdminRouter.patch(
   ...admin,
   validate({ body: catalogDisplayPatchSchema }),
   wrap(async (req, res) => sendSuccess(res, await essAdminService.updateCatalogDisplay(req.body.items, req.essActor!)))
+);
+
+/* prices of services and AMC plans (PR 10): staff read, admin saves one row at a time */
+essAdminRouter.get('/prices', ...staff, wrap(async (_req, res) => sendSuccess(res, await essAdminService.getPrices())));
+essAdminRouter.patch(
+  '/prices/services/:code',
+  ...admin,
+  validate({ params: priceCodeParamSchema, body: servicePricePatchSchema }),
+  wrap(async (req, res) => sendSuccess(res, await essAdminService.updateServicePrice(String(req.params.code), req.body, req.essActor!)))
+);
+essAdminRouter.patch(
+  '/prices/amc/:code',
+  ...admin,
+  validate({ params: priceCodeParamSchema, body: amcPricePatchSchema }),
+  wrap(async (req, res) => sendSuccess(res, await essAdminService.updateAmcPrice(String(req.params.code), req.body, req.essActor!)))
 );
 
 /* service areas */

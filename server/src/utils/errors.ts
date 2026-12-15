@@ -56,6 +56,13 @@ export class RequestAlreadySentError extends AppError {
   }
 }
 
+/** 409 with its own code: the price was saved by someone else since the editor loaded it. */
+export class PriceChangedError extends AppError {
+  constructor(message = 'Someone changed this price. Reload to see it.') {
+    super(409, 'PRICE_CHANGED', message);
+  }
+}
+
 export class ValidationError extends AppError {
   constructor(message = 'Request validation failed', details?: unknown) {
     super(422, 'VALIDATION_ERROR', message, details);
