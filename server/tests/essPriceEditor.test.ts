@@ -141,14 +141,15 @@ describe('GET /prices', () => {
     const res = await getPrices();
     expect(res.status).toBe(200);
     expect(res.body.data.services).toEqual([
-      { code: 'SVC-DRY', name: 'Dry service', category: 'CLEANING', pricingModel: 'FIXED', basePrice: 1000, gstRatePercent: 18, total: 1180, updatedAt: T0 },
-      { code: 'SVC-PCB', name: 'PCB repair', category: 'CLEANING', pricingModel: 'QUOTE_AFTER_DIAGNOSIS', basePrice: null, gstRatePercent: 18, total: null, updatedAt: T0 },
+      { code: 'SVC-DRY', name: 'Dry service', category: 'CLEANING', pricingModel: 'FIXED', basePrice: 1000, gstRatePercent: 18, total: 1180, isPublic: true, isActive: true, updatedAt: T0 },
+      { code: 'SVC-PCB', name: 'PCB repair', category: 'CLEANING', pricingModel: 'QUOTE_AFTER_DIAGNOSIS', basePrice: null, gstRatePercent: 18, total: null, isPublic: false, isActive: false, updatedAt: T0 },
     ]);
     expect(res.body.data.amcPlans.map((p: any) => p.code)).toEqual(['SAMC-1', 'ORD-4', 'FLAT-1']); // public_code, else plan_code
     expect(res.body.data.amcPlans[0]).toEqual({
       code: 'SAMC-1', planCode: 'SEMI-COMP-SPLIT', name: 'Semi AMC', category: 'SEMI', pricingModel: 'TIERED_TONNAGE',
-      rates: { splitSmall: 1800, splitLarge: 2000, windowSmall: null, windowLarge: null, flat: null }, gstRatePercent: 0, updatedAt: T0,
+      rates: { splitSmall: 1800, splitLarge: 2000, windowSmall: null, windowLarge: null, flat: null }, gstRatePercent: 0, isPublic: true, isActive: true, updatedAt: T0,
     });
+    expect(res.body.data.amcPlans[1]).toMatchObject({ code: 'ORD-4', isPublic: false, isActive: true });
   });
 
   it('total uses the same rounding as the public catalog', async () => {
@@ -177,6 +178,7 @@ describe('validation', () => {
     ['GST 17', { ...ok, gstRatePercent: 17 }],
     ['3 decimals', { ...ok, basePrice: 10.123 }],
     ['negative', { ...ok, basePrice: -1 }],
+    ['zero price', { ...ok, basePrice: 0 }],
     ['too large', { ...ok, basePrice: 10000001 }],
     ['unknown field', { ...ok, basePrice: 10, isPublic: false }],
     ['empty body', {}],
@@ -194,6 +196,7 @@ describe('validation', () => {
     ['GST 17', { ...ok, gstRatePercent: 17 }],
     ['3 decimals', { ...ok, rates: { flat: 1.001 } }],
     ['negative', { ...ok, rates: { splitSmall: -5 } }],
+    ['zero rate', { ...ok, rates: { flat: 0 } }],
     ['unknown rate', { ...ok, rates: { cassette: 5 } }],
     ['unknown field', { ...ok, pricingModel: 'FLAT_PER_UNIT' }],
     ['empty body', {}],
@@ -273,6 +276,17 @@ describe('PATCH /prices/services/:code', () => {
     expect(priceBreakup(row.base_price, row.gst_rate_percent)?.total).toBe(2240);
   });
 
+  it('logs only the fields whose value changed; an unchanged save still saves and logs empty before/after', async () => {
+    const res = await patchService('SVC-DRY', { expectedUpdatedAt: T0, name: 'Dry service', basePrice: 1200, gstRatePercent: 18 });
+    expect(res.status).toBe(200);
+    expect(priceLogs()[0].details).toMatchObject({ before: { basePrice: 1000 }, after: { basePrice: 1200 } });
+    expect(Object.keys(priceLogs()[0].details.before)).toEqual(['basePrice']);
+    const same = await patchService('SVC-DRY', { expectedUpdatedAt: res.body.data.updatedAt, basePrice: 1200 });
+    expect(same.status).toBe(200);
+    expect(same.body.data.updatedAt).not.toBe(res.body.data.updatedAt);
+    expect(priceLogs()[1].details).toMatchObject({ type: 'SERVICE', code: 'SVC-DRY', before: {}, after: {} });
+  });
+
   it('a database refusal is not a 500 and is not logged as saved', async () => {
     failUpdate = true;
     const res = await patchService('SVC-DRY', { expectedUpdatedAt: T0, basePrice: 5 });
@@ -332,5 +346,26 @@ describe('PATCH /prices/amc/:code', () => {
     const res = await patchAmc('SAMC-1', { expectedUpdatedAt: T0, name: '  Semi AMC Plus ', gstRatePercent: 18 });
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ name: 'Semi AMC Plus', gstRatePercent: 18 });
+  });
+
+  it('logs only the changed rate keys; an unchanged save still saves and logs empty before/after', async () => {
+    const res = await patchAmc('SAMC-1', { expectedUpdatedAt: T0, name: 'Semi AMC', rates: { splitSmall: 1900, splitLarge: 2000 } });
+    expect(res.status).toBe(200);
+    expect(priceLogs()[0].details).toMatchObject({ before: { rates: { splitSmall: 1800 } }, after: { rates: { splitSmall: 1900 } } });
+    expect(Object.keys(priceLogs()[0].details.before)).toEqual(['rates']);
+    expect(Object.keys(priceLogs()[0].details.before.rates)).toEqual(['splitSmall']);
+    const same = await patchAmc('SAMC-1', { expectedUpdatedAt: res.body.data.updatedAt, rates: { splitSmall: 1900 }, gstRatePercent: 0 });
+    expect(same.status).toBe(200);
+    expect(priceLogs()[1].details).toMatchObject({ type: 'AMC', code: 'SAMC-1', before: {}, after: {} });
+  });
+
+  it('a second save with the old expectedUpdatedAt is refused with 409 PRICE_CHANGED', async () => {
+    const first = await patchAmc('SAMC-1', { expectedUpdatedAt: T0, rates: { splitSmall: 1850 } });
+    expect(first.status).toBe(200);
+    expect(first.body.data.updatedAt).not.toBe(T0);
+    const again = await patchAmc('SAMC-1', { expectedUpdatedAt: T0, rates: { splitSmall: 1950 } });
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('PRICE_CHANGED');
+    expect(db.amc_plans[0].rate_split_small).toBe(1850);
   });
 });

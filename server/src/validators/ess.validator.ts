@@ -137,7 +137,7 @@ export const catalogDisplayPatchSchema = z
 /* ---- price editor (PR 10) ---- */
 const moneySchema = z
   .number()
-  .min(0)
+  .min(0.01, 'A price must be at least 0.01')
   .max(10_000_000)
   .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, 'At most 2 decimal places');
 const gstRateSchema = z.union([z.literal(0), z.literal(5), z.literal(12), z.literal(18), z.literal(28), z.literal(40)]);

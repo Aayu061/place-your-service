@@ -135,9 +135,9 @@ const ADMIN_PRODUCT_SELECT =
   '*, seller:sellers!ess_products_seller_id_fkey(seller_code, legal_name, trade_name, gstin, address, phone, email, ' +
   'grievance_officer_name, grievance_officer_email, grievance_officer_phone, return_policy, is_first_party, status)';
 
-const SERVICE_PRICE_COLS = 'code, name, category, pricing_model, base_price, gst_rate_percent, updated_at';
+const SERVICE_PRICE_COLS = 'code, name, category, pricing_model, base_price, gst_rate_percent, is_public, is_active, updated_at';
 const AMC_PRICE_COLS =
-  'id, public_code, plan_code, name, category, pricing_model, rate_split_small, rate_split_large, rate_window_small, rate_window_large, rate_flat, gst_rate_percent, updated_at';
+  'id, public_code, plan_code, name, category, pricing_model, rate_split_small, rate_split_large, rate_window_small, rate_window_large, rate_flat, gst_rate_percent, is_public, is_active, updated_at';
 type AmcRateKey = 'splitSmall' | 'splitLarge' | 'windowSmall' | 'windowLarge' | 'flat';
 const AMC_RATE_COLUMNS: Record<AmcRateKey, string> = {
   splitSmall: 'rate_split_small', splitLarge: 'rate_split_large', windowSmall: 'rate_window_small', windowLarge: 'rate_window_large', flat: 'rate_flat',
@@ -150,6 +150,7 @@ function mapServicePrice(s: any) {
     code: s.code, name: s.name, category: s.category, pricingModel: s.pricing_model,
     basePrice: numOrNull(s.base_price), gstRatePercent: gst,
     total: s.pricing_model === 'QUOTE_AFTER_DIAGNOSIS' ? null : (priceBreakup(s.base_price, gst)?.total ?? null),
+    isPublic: Boolean(s.is_public), isActive: Boolean(s.is_active),
     updatedAt: s.updated_at as string,
   };
 }
@@ -161,7 +162,8 @@ function mapAmcPrice(p: any) {
       splitSmall: numOrNull(p.rate_split_small), splitLarge: numOrNull(p.rate_split_large),
       windowSmall: numOrNull(p.rate_window_small), windowLarge: numOrNull(p.rate_window_large), flat: numOrNull(p.rate_flat),
     },
-    gstRatePercent: Number(p.gst_rate_percent), updatedAt: p.updated_at as string,
+    gstRatePercent: Number(p.gst_rate_percent),
+    isPublic: Boolean(p.is_public), isActive: Boolean(p.is_active), updatedAt: p.updated_at as string,
   };
 }
 
@@ -428,6 +430,7 @@ class EssAdminService {
     const after: Record<string, unknown> = {};
     const change = (key: string, column: string, next: unknown, prev: unknown) => {
       patch[column] = next;
+      if (next === prev) return; // saved (moves updated_at) but not listed as a change
       before[key] = prev;
       after[key] = next;
     };
@@ -486,13 +489,17 @@ class EssAdminService {
     const after: Record<string, unknown> = {};
     if (body.name !== undefined) {
       patch.name = body.name;
-      before.name = current.name;
-      after.name = body.name;
+      if (body.name !== current.name) {
+        before.name = current.name;
+        after.name = body.name;
+      }
     }
     if (body.gstRatePercent !== undefined) {
       patch.gst_rate_percent = body.gstRatePercent;
-      before.gstRatePercent = Number(current.gst_rate_percent);
-      after.gstRatePercent = body.gstRatePercent;
+      if (body.gstRatePercent !== Number(current.gst_rate_percent)) {
+        before.gstRatePercent = Number(current.gst_rate_percent);
+        after.gstRatePercent = body.gstRatePercent;
+      }
     }
     const next: Record<AmcRateKey, number | null> = {
       splitSmall: numOrNull(current.rate_split_small), splitLarge: numOrNull(current.rate_split_large),
@@ -504,8 +511,10 @@ class EssAdminService {
       const value = body.rates?.[key];
       if (value === undefined) continue;
       patch[AMC_RATE_COLUMNS[key]] = value;
-      beforeRates[key] = next[key];
-      afterRates[key] = value;
+      if (value !== next[key]) {
+        beforeRates[key] = next[key];
+        afterRates[key] = value;
+      }
       next[key] = value;
     }
     if (Object.keys(afterRates).length > 0) {
