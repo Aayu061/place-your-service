@@ -288,6 +288,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
   'essAdminService.listContent': 'website content blocks',
   'essAdminService.getContent': 'website content blocks',
   'essAdminService.getCatalogDisplay': 'service catalogue display (PYS services and AMC plans)',
+  'essAdminService.getPrices': 'prices of PYS services and AMC plans (not seller data)',
   'essAdminService.listAreas': 'service areas',
   'essAdminService.listUsers': 'ESS role grants',
   'essSiteService.listProducts': 'public customer read: no seller scope; filtered by isSellable (F1)',

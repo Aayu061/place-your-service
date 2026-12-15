@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { getSupabaseClient } from '../lib/supabase.js';
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, PriceChangedError, ValidationError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { hasUnescapableWildcard, likeLiteral } from '../utils/postgrestFilter.js';
-import { catalogService } from './catalog.service.js';
+import { catalogService, priceBreakup } from './catalog.service.js';
 import { mapSeller } from './essSite.service.js';
 import { outboxService } from './outbox.service.js';
 import type { EssActor, EssRole } from '../middleware/essActor.js';
@@ -134,6 +134,36 @@ export type EssAdminProduct = ReturnType<typeof mapAdminProduct>;
 const ADMIN_PRODUCT_SELECT =
   '*, seller:sellers!ess_products_seller_id_fkey(seller_code, legal_name, trade_name, gstin, address, phone, email, ' +
   'grievance_officer_name, grievance_officer_email, grievance_officer_phone, return_policy, is_first_party, status)';
+
+const SERVICE_PRICE_COLS = 'code, name, category, pricing_model, base_price, gst_rate_percent, updated_at';
+const AMC_PRICE_COLS =
+  'id, public_code, plan_code, name, category, pricing_model, rate_split_small, rate_split_large, rate_window_small, rate_window_large, rate_flat, gst_rate_percent, updated_at';
+type AmcRateKey = 'splitSmall' | 'splitLarge' | 'windowSmall' | 'windowLarge' | 'flat';
+const AMC_RATE_COLUMNS: Record<AmcRateKey, string> = {
+  splitSmall: 'rate_split_small', splitLarge: 'rate_split_large', windowSmall: 'rate_window_small', windowLarge: 'rate_window_large', flat: 'rate_flat',
+};
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+
+function mapServicePrice(s: any) {
+  const gst = Number(s.gst_rate_percent);
+  return {
+    code: s.code, name: s.name, category: s.category, pricingModel: s.pricing_model,
+    basePrice: numOrNull(s.base_price), gstRatePercent: gst,
+    total: s.pricing_model === 'QUOTE_AFTER_DIAGNOSIS' ? null : (priceBreakup(s.base_price, gst)?.total ?? null),
+    updatedAt: s.updated_at as string,
+  };
+}
+
+function mapAmcPrice(p: any) {
+  return {
+    code: p.public_code ?? p.plan_code, planCode: p.plan_code, name: p.name, category: p.category, pricingModel: p.pricing_model,
+    rates: {
+      splitSmall: numOrNull(p.rate_split_small), splitLarge: numOrNull(p.rate_split_large),
+      windowSmall: numOrNull(p.rate_window_small), windowLarge: numOrNull(p.rate_window_large), flat: numOrNull(p.rate_flat),
+    },
+    gstRatePercent: Number(p.gst_rate_percent), updatedAt: p.updated_at as string,
+  };
+}
 
 function dbFail(action: string, error: { code?: string; message?: string }): never {
   if (error.code === '23505') throw new ConflictError(`Could not ${action}: it already exists`);
@@ -343,6 +373,177 @@ class EssAdminService {
       details: { items },
     });
     return this.getCatalogDisplay();
+  }
+
+  /* ---------------------------------------------------------------- prices (PR 10) */
+
+  async getPrices() {
+    const supabase = getSupabaseClient();
+    const [services, plans] = await Promise.all([
+      supabase.from('service_catalog_items').select(SERVICE_PRICE_COLS).order('display_order'),
+      supabase.from('amc_plans').select(AMC_PRICE_COLS).order('display_order'),
+    ]);
+    if (services.error) throw new Error(`Failed to load services: ${services.error.message}`);
+    if (plans.error) throw new Error(`Failed to load AMC plans: ${plans.error.message}`);
+    return {
+      services: ((services.data ?? []) as any[]).map(mapServicePrice),
+      amcPlans: ((plans.data ?? []) as any[]).map(mapAmcPrice),
+    };
+  }
+
+  /**
+   * Saves one service row. The write only lands if updated_at is still exactly what the editor loaded
+   * (the string is passed through untouched, microseconds included); otherwise 409 PRICE_CHANGED.
+   * The database triggers bump catalog_meta.version, which queues the ESS_REVALIDATE message for the website.
+   */
+  async updateServicePrice(
+    code: string,
+    body: { expectedUpdatedAt: string; name?: string; basePrice?: number | null; gstRatePercent?: number },
+    actor: EssActor
+  ) {
+    const supabase = getSupabaseClient();
+    const { data: current, error: readErr } = await supabase.from('service_catalog_items').select(SERVICE_PRICE_COLS).eq('code', code).maybeSingle();
+    if (readErr) dbFail('read the service', readErr);
+    if (!current) throw new NotFoundError(`Service ${code} not found`);
+
+    const quoteOnly = current.pricing_model === 'QUOTE_AFTER_DIAGNOSIS';
+    if (body.basePrice !== undefined) {
+      if (quoteOnly && body.basePrice !== null) {
+        throw new ValidationError('This service is quote after diagnosis, so it has no price. Leave the price empty.');
+      }
+      if (!quoteOnly && body.basePrice === null) {
+        throw new ValidationError('This service needs a price. Only quote after diagnosis services can have none.');
+      }
+    }
+    // The services table only accepts 0 to 28 percent GST and names of 2 to 120 characters.
+    if (body.gstRatePercent !== undefined && body.gstRatePercent > 28) {
+      throw new ValidationError('GST for a service can be 0, 5, 12, 18 or 28 percent.');
+    }
+    if (body.name !== undefined && body.name.length > 120) {
+      throw new ValidationError('A service name can be at most 120 characters.');
+    }
+
+    const patch: Record<string, unknown> = {};
+    const before: Record<string, unknown> = {};
+    const after: Record<string, unknown> = {};
+    const change = (key: string, column: string, next: unknown, prev: unknown) => {
+      patch[column] = next;
+      before[key] = prev;
+      after[key] = next;
+    };
+    if (body.name !== undefined) change('name', 'name', body.name, current.name);
+    if (body.basePrice !== undefined) change('basePrice', 'base_price', body.basePrice, numOrNull(current.base_price));
+    if (body.gstRatePercent !== undefined) change('gstRatePercent', 'gst_rate_percent', body.gstRatePercent, Number(current.gst_rate_percent));
+
+    // updated_at is moved by the table's own trigger.
+    const { data, error } = await supabase
+      .from('service_catalog_items')
+      .update(patch)
+      .eq('code', code)
+      .eq('updated_at', body.expectedUpdatedAt)
+      .select(SERVICE_PRICE_COLS);
+    if (error) dbFail('save the price', error);
+    const saved = ((data ?? []) as any[])[0];
+    if (!saved) {
+      const { data: still } = await supabase.from('service_catalog_items').select('code').eq('code', code).maybeSingle();
+      if (!still) throw new NotFoundError(`Service ${code} not found`);
+      throw new PriceChangedError();
+    }
+    catalogService.markStale();
+    await logActivity({
+      actorProfileId: actor.profileId,
+      action: 'ESS_PRICE_UPDATED',
+      entityType: 'CATALOG',
+      entityId: null,
+      details: { type: 'SERVICE', code, before, after },
+    });
+    return mapServicePrice(saved);
+  }
+
+  /** Same rules as updateServicePrice for one AMC plan. Existing AMC contracts keep their own amounts. */
+  async updateAmcPrice(
+    code: string,
+    body: {
+      expectedUpdatedAt: string;
+      name?: string;
+      rates?: Partial<Record<AmcRateKey, number | null>>;
+      gstRatePercent?: number;
+    },
+    actor: EssActor
+  ) {
+    const supabase = getSupabaseClient();
+    // The code is the public code the catalog shows, else the plan code.
+    let { data: current, error: readErr } = await supabase.from('amc_plans').select(AMC_PRICE_COLS).eq('public_code', code).maybeSingle();
+    if (readErr) dbFail('read the plan', readErr);
+    if (!current) {
+      ({ data: current, error: readErr } = await supabase.from('amc_plans').select(AMC_PRICE_COLS).eq('plan_code', code).is('public_code', null).maybeSingle());
+      if (readErr) dbFail('read the plan', readErr);
+    }
+    if (!current) throw new NotFoundError(`AMC plan ${code} not found`);
+
+    const patch: Record<string, unknown> = {};
+    const before: Record<string, unknown> = {};
+    const after: Record<string, unknown> = {};
+    if (body.name !== undefined) {
+      patch.name = body.name;
+      before.name = current.name;
+      after.name = body.name;
+    }
+    if (body.gstRatePercent !== undefined) {
+      patch.gst_rate_percent = body.gstRatePercent;
+      before.gstRatePercent = Number(current.gst_rate_percent);
+      after.gstRatePercent = body.gstRatePercent;
+    }
+    const next: Record<AmcRateKey, number | null> = {
+      splitSmall: numOrNull(current.rate_split_small), splitLarge: numOrNull(current.rate_split_large),
+      windowSmall: numOrNull(current.rate_window_small), windowLarge: numOrNull(current.rate_window_large), flat: numOrNull(current.rate_flat),
+    };
+    const beforeRates: Record<string, number | null> = {};
+    const afterRates: Record<string, number | null> = {};
+    for (const key of Object.keys(AMC_RATE_COLUMNS) as AmcRateKey[]) {
+      const value = body.rates?.[key];
+      if (value === undefined) continue;
+      patch[AMC_RATE_COLUMNS[key]] = value;
+      beforeRates[key] = next[key];
+      afterRates[key] = value;
+      next[key] = value;
+    }
+    if (Object.keys(afterRates).length > 0) {
+      before.rates = beforeRates;
+      after.rates = afterRates;
+    }
+    if (current.pricing_model === 'FLAT_PER_UNIT') {
+      if (next.flat === null) throw new ValidationError('A flat price plan must keep its flat price.');
+    } else if (current.pricing_model === 'TIERED_TONNAGE') {
+      if (![next.splitSmall, next.splitLarge, next.windowSmall, next.windowLarge].some((v) => v !== null)) {
+        throw new ValidationError('A tonnage plan must keep at least one rate.');
+      }
+    }
+
+    // amc_plans has no trigger that moves updated_at, so this save does it.
+    patch.updated_at = new Date().toISOString();
+    const { data, error } = await supabase
+      .from('amc_plans')
+      .update(patch)
+      .eq('id', current.id)
+      .eq('updated_at', body.expectedUpdatedAt)
+      .select(AMC_PRICE_COLS);
+    if (error) dbFail('save the price', error);
+    const saved = ((data ?? []) as any[])[0];
+    if (!saved) {
+      const { data: still } = await supabase.from('amc_plans').select('id').eq('id', current.id).maybeSingle();
+      if (!still) throw new NotFoundError(`AMC plan ${code} not found`);
+      throw new PriceChangedError();
+    }
+    catalogService.markStale();
+    await logActivity({
+      actorProfileId: actor.profileId,
+      action: 'ESS_PRICE_UPDATED',
+      entityType: 'CATALOG',
+      entityId: null,
+      details: { type: 'AMC', code, before, after },
+    });
+    return mapAmcPrice(saved);
   }
 
   /* ---------------------------------------------------------------- service areas */
