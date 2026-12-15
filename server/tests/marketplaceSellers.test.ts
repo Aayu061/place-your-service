@@ -625,10 +625,10 @@ describe('database errors map to the right answer', () => {
 
   it('a seller already created from the same request -> 409 INTAKE_ALREADY_CONVERTED', async () => {
     const intakeId = randomUUID();
-    const first = await sellersService.create(actor, { sellerCode: 'FROM1', legalName: 'From Intake' }, { confirmDuplicateGstin: false, fromIntakeId: intakeId });
+    const first = await sellersService.create(actor, { kind: 'ALL' }, { sellerCode: 'FROM1', legalName: 'From Intake' }, { confirmDuplicateGstin: false, fromIntakeId: intakeId });
     expect(sellerRow(first.id).created_from_intake_id).toBe(intakeId);
     await expect(
-      sellersService.create(actor, { sellerCode: 'FROM2', legalName: 'From Intake 2' }, { confirmDuplicateGstin: false, fromIntakeId: intakeId }),
+      sellersService.create(actor, { kind: 'ALL' }, { sellerCode: 'FROM2', legalName: 'From Intake 2' }, { confirmDuplicateGstin: false, fromIntakeId: intakeId }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'INTAKE_ALREADY_CONVERTED' });
   });
 

@@ -151,6 +151,7 @@ export const revisionIdParamSchema = z.object({ id: z.string().uuid('Not a valid
 export const listingsQuerySchema = z.object({
   status: z.enum(['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'WITHDRAWN']).optional(),
   sellerId: z.string().trim().uuid('Not a valid seller id').optional(),
+  page: z.coerce.number().int('Not a valid page').min(0, 'Not a valid page').max(100000, 'Not a valid page').optional(),
 });
 
 export const listingCreateSchema = z.object({ sellerId: z.string().uuid('Not a valid seller id'), payload: listingDraftSchema }).strict();

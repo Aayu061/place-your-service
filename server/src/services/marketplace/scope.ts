@@ -1,4 +1,4 @@
-import { NotFoundError } from '../../utils/errors.js';
+import { ForbiddenError, NotFoundError } from '../../utils/errors.js';
 
 /**
  * S14 seller scope (the R2 hook). Every marketplace service takes a SellerScope from the session:
@@ -47,6 +47,14 @@ export function applySellerFilter<Q extends { eq(col: string, v: string): Q }>(
   if (filter.kind === 'NONE') return null;
   if (filter.kind === 'ONE') return q.eq(column, filter.sellerId);
   return q;
+}
+
+/**
+ * For actions only ESS staff may take on seller data (add a seller, approve or reject a listing): a seller login
+ * (R2) is refused even if a route were ever opened to it by mistake.
+ */
+export function requireStaffScope(scope: SellerScope, action: string): void {
+  if (scope.kind !== 'ALL') throw new ForbiddenError(`Only ESS staff can ${action}.`);
 }
 
 /**

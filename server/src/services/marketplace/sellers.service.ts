@@ -5,7 +5,7 @@ import { logActivity } from '../audit.service.js';
 import { mapSeller, type EssSellerDisclosure } from '../essSite.service.js';
 import type { EssActor } from '../../middleware/essActor.js';
 import type { SellerInput, SellerPatch, VerificationInput } from '../../validators/seller.validator.js';
-import { applySellerFilter, assertInScope, resolveSellerFilter, type SellerScope } from './scope.js';
+import { applySellerFilter, assertInScope, requireStaffScope, resolveSellerFilter, type SellerScope } from './scope.js';
 import {
   IDENTITY_FIELDS,
   addTwelveMonths,
@@ -163,15 +163,24 @@ class SellersService {
   /** Create a PENDING_REVIEW seller from a dealer request. The request id comes only from the path. */
   async createFromRequest(
     actor: EssActor,
+    scope: SellerScope,
     intakeId: string,
     input: SellerInput,
     opts: { confirmDuplicateGstin: boolean },
   ): Promise<SellerAdminView> {
+    requireStaffScope(scope, 'add a seller');
     await this.checkRequestCanBecomeSeller(intakeId);
-    return this.create(actor, input, { confirmDuplicateGstin: opts.confirmDuplicateGstin, fromIntakeId: intakeId });
+    return this.create(actor, scope, input, { confirmDuplicateGstin: opts.confirmDuplicateGstin, fromIntakeId: intakeId });
   }
 
-  async create(actor: EssActor, input: SellerInput, opts: { confirmDuplicateGstin: boolean; fromIntakeId?: string }): Promise<SellerAdminView> {
+  /** ESS staff only: a seller login (R2) can never add a seller. */
+  async create(
+    actor: EssActor,
+    scope: SellerScope,
+    input: SellerInput,
+    opts: { confirmDuplicateGstin: boolean; fromIntakeId?: string },
+  ): Promise<SellerAdminView> {
+    requireStaffScope(scope, 'add a seller');
     if (input.gstin) await this.refuseUnconfirmedDuplicateGstin(input.gstin, null, opts.confirmDuplicateGstin);
     const row: Record<string, unknown> = {
       seller_code: input.sellerCode,
@@ -200,8 +209,8 @@ class SellersService {
     return this.view(created);
   }
 
-  async update(actor: EssActor, id: string, patch: SellerPatch, opts: SellerWriteOptions = {}): Promise<SellerAdminView> {
-    const cur = await this.load({ kind: 'ALL' }, id);
+  async update(actor: EssActor, scope: SellerScope, id: string, patch: SellerPatch, opts: SellerWriteOptions = {}): Promise<SellerAdminView> {
+    const cur = await this.load(scope, id);
     if (cur.status !== 'PENDING_REVIEW' && !isAdmin(actor)) {
       throw new ForbiddenError('Only an ESS Admin can edit a seller that is not pending review.');
     }
@@ -249,9 +258,9 @@ class SellersService {
   }
 
   /** ESS Admin records what they checked (GST portal, phone call). Sets the 12-month re-check date. */
-  async recordVerification(actor: EssActor, id: string, v: VerificationInput): Promise<SellerAdminView> {
+  async recordVerification(actor: EssActor, scope: SellerScope, id: string, v: VerificationInput): Promise<SellerAdminView> {
     if (!isAdmin(actor)) throw new ForbiddenError('Only an ESS Admin can record a verification.');
-    const cur = await this.load({ kind: 'ALL' }, id);
+    const cur = await this.load(scope, id);
     const checkedOn = v.checkedOn ?? getIstTodayIso();
     const now = new Date().toISOString();
     const reverifyDueOn = addTwelveMonths(checkedOn);
@@ -285,9 +294,9 @@ class SellersService {
   }
 
   /** Approve, reject, suspend, reactivate or reopen. ESS Admin only; ESS (first party) never changes status. */
-  async changeStatus(actor: EssActor, id: string, to: SellerStatus, reason: string | null): Promise<SellerAdminView> {
+  async changeStatus(actor: EssActor, scope: SellerScope, id: string, to: SellerStatus, reason: string | null): Promise<SellerAdminView> {
     if (!isAdmin(actor)) throw new ForbiddenError('Only an ESS Admin can change a seller\'s status.');
-    const cur = await this.load({ kind: 'ALL' }, id);
+    const cur = await this.load(scope, id);
     const from = cur.status as SellerStatus;
     if (cur.is_first_party === true) throw new ConflictError('ESS is the first-party seller; its status cannot be changed.');
     if (!canTransition(from, to)) throw new ConflictError(`A seller cannot go from ${from} to ${to}.`);

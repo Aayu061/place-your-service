@@ -8,7 +8,7 @@ import { essSiteService } from '../src/services/essSite.service.js';
 import { sellersService } from '../src/services/marketplace/sellers.service.js';
 import { listingsService } from '../src/services/marketplace/listings.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
-import { NotFoundError } from '../src/utils/errors.js';
+import { ForbiddenError, NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
 import type { EssActor } from '../src/middleware/essActor.js';
 
@@ -43,6 +43,7 @@ function query(table: string) {
       const items = Array.isArray(payload) ? payload : [payload];
       const out = items.map((it: Row) => ({ id: `${table}-${rows().length + 1}`, ...it }));
       rows().push(...out);
+      if (table === 'ess_product_revisions' || table === 'ess_products') touched.written.push(...out.map((r: Row) => r.seller_id));
       return { data: out, error: null };
     }
     const matched = rows().filter((r) => filters.every((f) => f(r)));
@@ -63,6 +64,7 @@ function query(table: string) {
     is: (c: string, v: any) => (filters.push((r) => (valueAt(r, c) ?? null) === v), b),
     order: () => b,
     limit: () => b,
+    range: () => b,
     maybeSingle: async () => {
       const r = await run();
       return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
@@ -107,6 +109,8 @@ function installDb() {
 }
 
 const actor: EssActor = { profileId: 'staff-1', email: null, name: null, roles: ['ESS_STAFF'], isPysAdmin: false };
+/** Seller verification and status changes are ESS Admin actions; the scope still decides which seller they reach. */
+const adminActor: EssActor = { profileId: 'admin-1', email: null, name: 'Admin', roles: ['ESS_ADMIN'], isPysAdmin: false };
 const lineOf = (sellerId: string) => db.web_intake_items.find((r) => r.seller_id === sellerId)!;
 /** The matrix seller S is the first-party seller; hand-over only exists for outside sellers, so those rows make the target one. */
 const makeOutside = (sellerId: string) => {
@@ -210,7 +214,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'list',
     scoping: 'SELLER_SCOPE',
     async run({ scope, requestedSellerId }) {
-      return (await listingsService.listRevisions(scope, { requestedSellerId })).map((v) => v.sellerId);
+      return (await listingsService.listRevisions(scope, { requestedSellerId })).revisions.map((v) => v.sellerId);
     },
   },
   {
@@ -271,8 +275,73 @@ const MATRIX: MatrixRow[] = [
       await (listingsService.setPublished as any)(actor, scope, `p-${targetSellerId}`, false, smuggled);
     },
   },
+  {
+    op: 'listingsService.createNewDraft',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      // the seller id in the body only narrows the scope: another seller's id is "not found"
+      await (listingsService.createNewDraft as any)(actor, scope, { sellerId: targetSellerId, payload: { name: 'New AC', price: 30000 } }, smuggled);
+    },
+  },
+  {
+    op: 'listingsService.createChangeDraft',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (listingsService.createChangeDraft as any)(actor, scope, `p-${targetSellerId}`, { price: 1600 }, smuggled);
+    },
+  },
+  {
+    op: 'sellersService.update',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (sellersService.update as any)(adminActor, scope, targetSellerId, { tradeName: 'Renamed' }, {}, smuggled);
+    },
+  },
+  {
+    op: 'sellersService.recordVerification',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (sellersService.recordVerification as any)(
+        adminActor,
+        scope,
+        targetSellerId,
+        { portalStatus: 'ACTIVE', legalNameSeen: 'Seen Ltd', phoneConfirmedVia: 'Call to owner' },
+        smuggled,
+      );
+    },
+  },
+  {
+    op: 'sellersService.changeStatus',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      makeOutside(targetSellerId); // ESS (first party) never changes status
+      await (sellersService.changeStatus as any)(adminActor, scope, targetSellerId, 'SUSPENDED', 'Test suspension', smuggled);
+    },
+  },
   // Later tasks append here.
 ];
+
+/**
+ * Actions on seller data that only ESS staff may take, never a seller login (R2). Each refuses a SELLER scope (or a
+ * non-admin actor) before reading or writing anything; the tests below prove it.
+ */
+const STAFF_ONLY: Record<string, string> = {
+  'sellersService.create': 'adds a seller: requireStaffScope refuses a SELLER scope (403) before any read or write',
+  'sellersService.createFromRequest': 'adds a seller from a dealer request: requireStaffScope refuses a SELLER scope (403) first',
+  'listingsService.approve': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
+  'listingsService.reject': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
+};
+
+/** Private helpers that write a row a public method has already loaded inside the caller's scope. */
+const INTERNAL_HELPERS: Record<string, string> = {
+  'sellersService.save': 'writes a seller row already loaded by update/changeStatus through load(scope, id)',
+  'listingsService.save': 'writes a revision already loaded by editDraft/submit/withdraw through load(scope, id)',
+};
 
 /**
  * Operations that read or write seller-owned data but cannot be scope-tested yet. Each names the task
@@ -297,12 +366,22 @@ const NOT_SELLER_DATA: Record<string, string> = {
   'essSiteService.listServiceAreas': 'service areas',
   'sellersService.getRequestPrefill': 'ESS Admin only; reads one dealer request (web_intakes) by its own id for the "Create seller" form. It reads a web_intakes row and only checks whether a seller was already created from it (an existence test on sellers.created_from_intake_id); it returns no seller fields, takes no seller id and writes nothing, so it has no SellerScope (createFromRequest is a create, like create, and is not an operation of the guard)',
   'listingsService.setDisplayOrder': 'ESS Admin only (where a product sits on the website): never a seller operation, so it takes no SellerScope',
+  'essAdminService.saveDraft': 'website content blocks',
+  'essAdminService.publish': 'website content blocks',
+  'essAdminService.updateCatalogDisplay': 'service catalogue display (PYS services and AMC plans)',
+  'essAdminService.updateServicePrice': 'prices of PYS services (not seller data)',
+  'essAdminService.updateAmcPrice': 'prices of PYS AMC plans (not seller data)',
+  'essAdminService.upsertArea': 'service areas',
+  'essAdminService.deleteArea': 'service areas',
+  'essAdminService.grantRole': 'ESS role grants',
+  'essAdminService.revokeRole': 'ESS role grants',
+  'essSiteService.recordFailure': 'public tracking: counts failed look-ups per key hash (rate limit), no seller data',
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
 const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService, listingsService };
 
-const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover)/;
+const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 
 /* ------------------------------------------------------------------ tests */
 const SCOPE_S: SellerScope = { kind: 'SELLER', sellerId: 'S' };
@@ -377,12 +456,43 @@ describe('sellersService with the staff scope (ALL)', () => {
   });
 });
 
+describe('staff-only actions refuse a seller login before touching anything', () => {
+  const input = { sellerCode: 'NEW1', legalName: 'New Ltd' };
+  it('sellersService.create with a SELLER scope → ForbiddenError, nothing read or written', async () => {
+    await expect(sellersService.create(adminActor, SCOPE_S, input, { confirmDuplicateGstin: false })).rejects.toBeInstanceOf(ForbiddenError);
+    expect(db.sellers).toHaveLength(2);
+    expect(touched).toEqual({ read: [], written: [] });
+  });
+  it('sellersService.createFromRequest with a SELLER scope → ForbiddenError, nothing read or written', async () => {
+    await expect(sellersService.createFromRequest(adminActor, SCOPE_S, 'intake-1', input, { confirmDuplicateGstin: false })).rejects.toBeInstanceOf(ForbiddenError);
+    expect(db.sellers).toHaveLength(2);
+    expect(touched).toEqual({ read: [], written: [] });
+  });
+  it('listingsService.approve / reject by a non-admin actor → ForbiddenError, nothing written', async () => {
+    await expect(listingsService.approve(actor, 'rev-X', 'R-X-1')).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(listingsService.reject(actor, 'rev-X', 'No', 'R-X-1')).rejects.toBeInstanceOf(ForbiddenError);
+    expect(touched.written).toEqual([]);
+  });
+  it('every STAFF_ONLY entry names a real method', () => {
+    for (const op of Object.keys(STAFF_ONLY)) {
+      const [svc, m] = op.split('.');
+      expect(typeof (SERVICES[svc] as any)?.[m], op).toBe('function');
+    }
+  });
+});
+
 describe('scope matrix guard', () => {
   const methodsOf = (obj: object) =>
     Object.getOwnPropertyNames(Object.getPrototypeOf(obj)).filter(
       (k) => k !== 'constructor' && typeof (obj as any)[k] === 'function',
     );
-  const covered = new Set([...MATRIX.map((r) => r.op), ...Object.keys(PENDING_SCOPE), ...Object.keys(NOT_SELLER_DATA)]);
+  const covered = new Set([
+    ...MATRIX.map((r) => r.op),
+    ...Object.keys(PENDING_SCOPE),
+    ...Object.keys(NOT_SELLER_DATA),
+    ...Object.keys(STAFF_ONLY),
+    ...Object.keys(INTERNAL_HELPERS),
+  ]);
 
   it('every list / single-record method of a registered service is in the matrix, pending, or not seller data', () => {
     const missing: string[] = [];
@@ -400,8 +510,14 @@ describe('scope matrix guard', () => {
     expect(stale).toEqual([]);
   });
 
-  it('an operation is in only one of MATRIX, PENDING_SCOPE, NOT_SELLER_DATA', () => {
-    const all = [...MATRIX.map((r) => r.op), ...Object.keys(PENDING_SCOPE), ...Object.keys(NOT_SELLER_DATA)];
+  it('an operation is in only one of MATRIX, PENDING_SCOPE, NOT_SELLER_DATA, STAFF_ONLY, INTERNAL_HELPERS', () => {
+    const all = [
+      ...MATRIX.map((r) => r.op),
+      ...Object.keys(PENDING_SCOPE),
+      ...Object.keys(NOT_SELLER_DATA),
+      ...Object.keys(STAFF_ONLY),
+      ...Object.keys(INTERNAL_HELPERS),
+    ];
     expect(all.length).toBe(new Set(all).size);
   });
 

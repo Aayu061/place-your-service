@@ -167,16 +167,32 @@ function pick(live: LiveListing, keys: string[]): Record<string, unknown> {
   return Object.fromEntries(keys.map((k) => [k, (live as Record<string, unknown>)[k] ?? null]));
 }
 
+/** Listing revisions per page on the ESS admin Listings screen. */
+export const REVISION_PAGE_SIZE = 100;
+
 class ListingsService {
-  /** Revisions in scope, newest first. A requested seller id only narrows the scope. */
-  async listRevisions(scope: SellerScope, filter: { status?: RevisionStatus; requestedSellerId?: string } = {}): Promise<RevisionView[]> {
+  /**
+   * Revisions in scope, newest first, REVISION_PAGE_SIZE per page (page 0 = newest). `hasMore` says whether an older
+   * page exists, so nothing is cut off silently (the list used to stop at 500). A requested seller id only narrows the scope.
+   */
+  async listRevisions(
+    scope: SellerScope,
+    filter: { status?: RevisionStatus; requestedSellerId?: string; page?: number } = {},
+  ): Promise<{ revisions: RevisionView[]; page: number; hasMore: boolean }> {
+    const page = Number.isInteger(filter.page) && (filter.page as number) > 0 ? (filter.page as number) : 0;
     let q: any = getSupabaseClient().from(REVISIONS).select(REV_COLUMNS);
     q = applySellerFilter<any>(q, resolveSellerFilter(scope, filter.requestedSellerId));
-    if (q === null) return [];
+    if (q === null) return { revisions: [], page, hasMore: false };
     if (filter.status) q = q.eq('status', filter.status);
-    const { data, error } = await q.order('created_at', { ascending: false }).limit(500);
+    const from = page * REVISION_PAGE_SIZE;
+    // one row more than a page tells whether an older page exists; id breaks created_at ties so pages never overlap
+    const { data, error } = await q
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + REVISION_PAGE_SIZE);
     if (error) failDb(error, 'load listings');
-    return this.views((data ?? []) as RevisionRow[]);
+    const rows = (data ?? []) as RevisionRow[];
+    return { revisions: await this.views(rows.slice(0, REVISION_PAGE_SIZE)), page, hasMore: rows.length > REVISION_PAGE_SIZE };
   }
 
   async getRevision(scope: SellerScope, id: string): Promise<RevisionView> {
@@ -236,7 +252,8 @@ class ListingsService {
     let relevant: Set<string> | null = null;
     if (cur.kind === 'CHANGE') {
       // judged on the result (live values with the change applied), but only the fields the change touches can block it
-      const liveRow = await this.loadProduct(staffScope(), cur.product_id).catch((e) => {
+      // the caller's scope, not staffScope: a seller (R2) can only judge its own live product
+      const liveRow = await this.loadProduct(scope, cur.product_id).catch((e) => {
         if (e instanceof NotFoundError) throw new ConflictError('The live product no longer exists');
         throw e;
       });
