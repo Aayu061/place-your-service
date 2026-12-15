@@ -19,6 +19,7 @@ const PHOTO = `${env.SUPABASE_URL}/storage/v1/object/public/ess-product-photos/a
 const GOOD = {
   name: 'Voltas 1.5T Split', category: 'new_ac', brand: 'Voltas', modelNumber: 'V-185', warranty: '1 year', countryOfOrigin: 'India',
   price: 39000, mrp: 45000, imageUrl: PHOTO,
+  starRating: '5', manufacturerName: 'Voltas Ltd', manufacturerAddress: 'Voltas House, Chinchpokli, Mumbai 400033', consumerCare: '1800-266-4545',
 };
 
 /* ================================================================== validator (no database) */
@@ -32,6 +33,40 @@ describe('F3-01 submitIssues: required fields', () => {
   });
 });
 
+describe('PR9 submitIssues: legal details', () => {
+  const MSG: Record<string, string> = {
+    mrp: 'Enter the MRP', starRating: 'Enter the star rating', manufacturerName: 'Enter the manufacturer or importer',
+    manufacturerAddress: 'Enter the manufacturer or importer address', consumerCare: 'Enter the consumer care phone or email',
+  };
+  it.each(Object.keys(MSG))('%s missing (or blank) is refused with the exact message', (field) => {
+    for (const v of [undefined, null, '   ']) {
+      if (field === 'mrp' && v === '   ') continue;
+      expect(submitIssues({ ...GOOD, [field]: v } as any)).toEqual([{ field, message: MSG[field] }]);
+    }
+  });
+  it('MRP 0 is refused; negative, non-number and above 1 crore are refused; 1 and 1 crore are fine', () => {
+    expect(submitIssues({ ...GOOD, mrp: 0, price: 0, isCustomQuote: true } as any)).toEqual([{ field: 'mrp', message: 'Enter the MRP' }]);
+    for (const mrp of [-5, 'abc', 10_000_001]) {
+      expect(submitIssues({ ...GOOD, mrp, price: 0, isCustomQuote: true } as any).map((i) => i.field), String(mrp)).toEqual(['mrp']);
+    }
+    expect(submitIssues({ ...GOOD, mrp: 1, price: 1 } as any)).toEqual([]);
+    expect(submitIssues({ ...GOOD, mrp: 10_000_000, price: 1000 } as any)).toEqual([]);
+  });
+  it('price on request still needs an MRP', () => {
+    expect(submitIssues({ ...GOOD, price: 0, isCustomQuote: true } as any)).toEqual([]);
+    expect(submitIssues({ ...GOOD, price: 0, isCustomQuote: true, mrp: null } as any).map((i) => i.field)).toEqual(['mrp']);
+  });
+  it('over-long text is refused by the draft schema (200 / 500 / 300)', () => {
+    for (const [k, max] of [['manufacturerName', 200], ['manufacturerAddress', 500], ['consumerCare', 300]] as const) {
+      expect(listingDraftSchema.safeParse({ [k]: 'x'.repeat(max) }).success, k).toBe(true);
+      expect(listingDraftSchema.safeParse({ [k]: 'x'.repeat(max + 1) }).success, k).toBe(false);
+    }
+  });
+  it('a draft without any of them saves (schema)', () => {
+    expect(listingDraftSchema.safeParse({ name: 'Draft AC' }).success).toBe(true);
+  });
+});
+
 describe('F3-02 submitIssues: money', () => {
   const fields = (p: any) => submitIssues({ ...GOOD, ...p }).map((i) => i.field);
   it('price 0 needs a custom quote', () => {
@@ -42,9 +77,9 @@ describe('F3-02 submitIssues: money', () => {
   it('price above the MRP, negative, above 1 crore and not a number are refused', () => {
     expect(fields({ price: 50000 })).toEqual(['price']);
     expect(fields({ price: -1 })).toEqual(['price']);
-    expect(fields({ price: 10_000_001, mrp: null })).toEqual(['price']);
+    expect(fields({ price: 10_000_001, mrp: 10_000_000 })).toEqual(['price']);
     expect(fields({ price: 'abc' })).toEqual(['price']);
-    expect(fields({ price: 10_000_000, mrp: null })).toEqual([]);
+    expect(fields({ price: 10_000_000, mrp: 10_000_000 })).toEqual([]);
   });
   it('the draft schema also refuses the same numbers', () => {
     for (const price of [-1, 10_000_001, 'abc']) expect(listingDraftSchema.safeParse({ price }).success, String(price)).toBe(false);
@@ -263,7 +298,7 @@ const OUT1_ROW = {
 const liveProduct = (over: Row = {}): Row => ({
   id: 'voltas-15-aaaaaa', seller_id: ESS_ID, name: 'Voltas 1.5T', category: 'new_ac', brand: 'Voltas', model_number: 'V1', tonnage: '1.5', star_rating: '5',
   price: 40000, mrp: 48000, is_custom_quote: false, description: 'Good AC', cooling_capacity: null, power_consumption: null, refrigerant: null,
-  noise_level: null, dimensions: null, key_features: ['Inverter'], image_url: PHOTO, warranty: '1 year', country_of_origin: 'India', space_type: null,
+  noise_level: null, dimensions: null, key_features: ['Inverter'], image_url: PHOTO, warranty: '1 year', country_of_origin: 'India', manufacturer_name: 'Voltas Ltd', manufacturer_address: 'Voltas House, Mumbai', consumer_care: '1800-266-4545', space_type: null,
   ideal_for: null, stock: 5, in_stock: true, is_published: true, display_order: 10, price_display: '₹40,000', updated_at: '2026-12-01T00:00:00.123456+00:00', ...over,
 });
 
@@ -395,6 +430,46 @@ describe('F3 listing routes', () => {
     expect(actions('ESS_LISTING_APPROVED')[0]).toMatchObject({ entity_type: 'ESS_PRODUCT', actor_profile_id: 'admin-user', details: { productId: sub.productId, revisionId: sub.id } });
   });
 
+  it('PR9 approval passes the 3 legal keys through; the public and admin DTOs carry them', async () => {
+    const sub = await submittedNew();
+    expect(sub.payload).toMatchObject({ manufacturerName: 'Voltas Ltd', manufacturerAddress: GOOD.manufacturerAddress, consumerCare: '1800-266-4545' });
+    expect((await asAdmin('post', `/listings/${sub.id}/approve`, { expectedUpdatedAt: sub.updatedAt })).status).toBe(200);
+    expect(product(sub.productId)).toMatchObject({ manufacturer_name: 'Voltas Ltd', manufacturer_address: GOOD.manufacturerAddress, consumer_care: '1800-266-4545' });
+    const legal = { manufacturerName: 'Voltas Ltd', manufacturerAddress: GOOD.manufacturerAddress, consumerCare: '1800-266-4545' };
+    expect((await publicGet(`/products/${sub.productId}`)).body.data).toMatchObject(legal);
+    expect((await publicGet('/products')).body.data.products[0]).toMatchObject(legal);
+    const admin = (await asStaff('get', '/products')).body.data.products.find((p: any) => p.id === sub.productId);
+    expect(admin).toMatchObject(legal);
+  });
+
+  it('PR9 a product without the new columns (old row) is null in both DTOs', async () => {
+    const row = liveProduct();
+    delete (row as any).manufacturer_name; delete (row as any).manufacturer_address; delete (row as any).consumer_care;
+    db.ess_products.push(row);
+    expect((await publicGet('/products/voltas-15-aaaaaa')).body.data).toMatchObject({ manufacturerName: null, manufacturerAddress: null, consumerCare: null });
+    expect((await asStaff('get', '/products')).body.data.products[0]).toMatchObject({ manufacturerName: null, manufacturerAddress: null, consumerCare: null });
+  });
+
+  it('PR9 submit of a new listing without the legal fields is 422 naming them; a draft saves', async () => {
+    const { manufacturerName, manufacturerAddress, consumerCare, starRating, mrp, ...rest } = GOOD;
+    const created = await asStaff('post', '/listings', { sellerId: OUT1_ID, payload: rest });
+    expect(created.status).toBe(201);
+    const res = await asStaff('post', `/listings/${created.body.data.id}/submit`);
+    expect(res.status).toBe(422);
+    expect(res.body.error.details).toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: 'mrp', message: 'Enter the MRP' }),
+      expect.objectContaining({ field: 'starRating', message: 'Enter the star rating' }),
+      expect.objectContaining({ field: 'manufacturerName', message: 'Enter the manufacturer or importer' }),
+      expect.objectContaining({ field: 'manufacturerAddress', message: 'Enter the manufacturer or importer address' }),
+      expect.objectContaining({ field: 'consumerCare', message: 'Enter the consumer care phone or email' }),
+    ]));
+  });
+
+  it('PR9 an over-long manufacturer name is 422 on save', async () => {
+    const res = await asStaff('post', '/listings', { sellerId: OUT1_ID, payload: { name: 'Draft AC', manufacturerName: 'x'.repeat(201) } });
+    expect(res.status).toBe(422);
+  });
+
   it('F3-08 a pending change keeps the old price public; after approve, the new one', async () => {
     const sub = await submittedChange({ price: 36000 });
     expect(sub).toMatchObject({ kind: 'CHANGE', status: 'SUBMITTED', before: { price: 40000 }, payload: { price: 36000 }, live: { price: 40000 } });
@@ -403,6 +478,17 @@ describe('F3 listing routes', () => {
     expect((await asAdmin('post', `/listings/${sub.id}/approve`, { expectedUpdatedAt: sub.updatedAt })).status).toBe(200);
     expect((await publicGet('/products/voltas-15-aaaaaa')).body.data.price).toBe(36000);
     expect(revision(sub.id).before).toEqual({ price: 40000 });
+  });
+
+  it('PR9 M-1 pinned: a price-only CHANGE on a legacy live product with no legal details CAN be submitted (a CHANGE is judged only on the fields it touches)', async () => {
+    db.ess_products.push(liveProduct({ manufacturer_name: null, manufacturer_address: null, consumer_care: null }));
+    const created = await asStaff('post', '/products/voltas-15-aaaaaa/revisions', { payload: { price: 36000 } });
+    expect(created.status).toBe(201);
+    const sub = await asStaff('post', `/listings/${created.body.data.id}/submit`);
+    expect(sub.status).toBe(200);
+    expect(sub.body.data).toMatchObject({ kind: 'CHANGE', status: 'SUBMITTED', payload: { price: 36000 } });
+    // touching the MRP does judge the MRP (still valid here), but never the untouched legal fields
+    expect(product('voltas-15-aaaaaa')).toMatchObject({ manufacturer_name: null, manufacturer_address: null, consumer_care: null });
   });
 
   it('F3-09 reject: live unchanged, reason stored, a new draft is allowed', async () => {
@@ -455,7 +541,7 @@ describe('F3 listing routes', () => {
     const created = await asStaff('post', '/listings', { sellerId: OUT1_ID, payload: { name: 'Draft AC', price: 100, imageUrl: 'https://example.com/a.jpg' } });
     const res = await asStaff('post', `/listings/${created.body.data.id}/submit`);
     expect(res.status).toBe(422);
-    expect(res.body.error.details.map((d: any) => d.field).sort()).toEqual(['brand', 'category', 'countryOfOrigin', 'imageUrl', 'modelNumber', 'warranty']);
+    expect(res.body.error.details.map((d: any) => d.field).sort()).toEqual(['brand', 'category', 'consumerCare', 'countryOfOrigin', 'imageUrl', 'manufacturerAddress', 'manufacturerName', 'modelNumber', 'mrp', 'starRating', 'warranty']);
     expect(revision(created.body.data.id).status).toBe('DRAFT');
 
     // a legacy live product with an outside photo and no brand: a price-only change still goes for review

@@ -77,6 +77,9 @@ const productBase = z
     spaceType: nullableText(60),
     idealFor: nullableText(120),
     countryOfOrigin: nullableText(80),
+    manufacturerName: nullableText(200),
+    manufacturerAddress: nullableText(500),
+    consumerCare: nullableText(300),
     isPublished: z.boolean().optional(),
     displayOrder: z.number().int().min(0).max(100_000).optional(),
   })
