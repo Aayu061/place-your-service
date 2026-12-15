@@ -43,6 +43,9 @@ export const listingDraftSchema = z
     countryOfOrigin: nullableText(80),
     spaceType: nullableText(60),
     idealFor: nullableText(120),
+    manufacturerName: nullableText(200),
+    manufacturerAddress: nullableText(500),
+    consumerCare: nullableText(300),
   } satisfies Record<(typeof LISTING_APPROVAL_FIELDS)[number], z.ZodType>)
   .strict()
   .superRefine((v, ctx) => {
@@ -101,6 +104,10 @@ export function submitIssues(payload: ListingPayload): SubmitIssue[] {
     ['modelNumber', 'Enter the model number'],
     ['warranty', 'Enter the warranty'],
     ['countryOfOrigin', 'Enter the country of origin'],
+    ['starRating', 'Enter the star rating'],
+    ['manufacturerName', 'Enter the manufacturer or importer'],
+    ['manufacturerAddress', 'Enter the manufacturer or importer address'],
+    ['consumerCare', 'Enter the consumer care phone or email'],
   ];
   for (const [field, message] of required) if (!isText(p[field])) add(field, message);
 
@@ -110,8 +117,10 @@ export function submitIssues(payload: ListingPayload): SubmitIssue[] {
   } else if (p.isCustomQuote !== true && !(typeof price === 'number' && price > 0)) {
     add('price', 'Enter a price above 0, or mark the listing as price on request');
   }
-  if (mrp !== undefined && mrp !== null && !isMoney(mrp)) {
-    add('mrp', `MRP must be a number from 0 to ${MAX_PRICE.toLocaleString('en-IN')}`);
+  if (mrp === undefined || mrp === null || mrp === 0) {
+    add('mrp', 'Enter the MRP');
+  } else if (!isMoney(mrp) || mrp < 1) {
+    add('mrp', `MRP must be a number from 1 to ${MAX_PRICE.toLocaleString('en-IN')}`);
   } else if (typeof price === 'number' && typeof mrp === 'number' && isMoney(price) && price > 0 && price > mrp) {
     add('price', 'Selling price cannot be above the MRP');
   }

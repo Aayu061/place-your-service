@@ -64,6 +64,9 @@ export interface EssProductDto {
   spaceType: string | null;
   idealFor: string | null;
   countryOfOrigin: string | null;
+  manufacturerName: string | null;
+  manufacturerAddress: string | null;
+  consumerCare: string | null;
   displayOrder: number;
   seller: EssSellerDisclosure;
 }
@@ -71,7 +74,7 @@ export interface EssProductDto {
 const PRODUCT_SELECT =
   'id, name, category, brand, model_number, tonnage, star_rating, price, mrp, in_stock, is_custom_quote, description, ' +
   'cooling_capacity, power_consumption, refrigerant, noise_level, dimensions, warranty, key_features, image_url, ' +
-  'space_type, ideal_for, country_of_origin, display_order, is_published, ' +
+  'space_type, ideal_for, country_of_origin, manufacturer_name, manufacturer_address, consumer_care, display_order, is_published, ' +
   'seller:sellers!ess_products_seller_id_fkey(seller_code, legal_name, trade_name, gstin, address, phone, email, ' +
   'grievance_officer_name, grievance_officer_email, grievance_officer_phone, return_policy, is_first_party, status)';
 
@@ -132,6 +135,9 @@ export function mapProduct(row: any, marketplaceOn: boolean): EssProductDto | nu
     spaceType: row.space_type ?? null,
     idealFor: row.ideal_for ?? null,
     countryOfOrigin: row.country_of_origin ?? null,
+    manufacturerName: row.manufacturer_name ?? null,
+    manufacturerAddress: row.manufacturer_address ?? null,
+    consumerCare: row.consumer_care ?? null,
     displayOrder: Number(row.display_order ?? 100),
     seller: mapSeller(seller),
   };

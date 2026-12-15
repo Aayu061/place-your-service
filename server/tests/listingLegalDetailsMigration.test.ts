@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 
-// S14 R1 PR 9: the approve function's field list must match the server's listing approval fields. Task 2 replaces the
-// literal below with LISTING_APPROVAL_FIELDS (essAdmin / listing service).
+// S14 R1 PR 9: the approve function's field list must equal the server's LISTING_APPROVAL_FIELDS (one source of truth).
+import { LISTING_APPROVAL_FIELDS } from '../src/services/marketplace/listingFields.js';
 const MIGRATION = path.join(__dirname, '..', '..', 'supabase', 'migrations', '20261215000000_listing_legal_details.sql');
 const R1_MIGRATION = path.join(__dirname, '..', '..', 'supabase', 'migrations', '20261210000000_marketplace_r1.sql');
 const ROLLBACK = path.join(__dirname, '..', '..', 'supabase', 'rollback', '20261215_listing_legal_details_rollback.sql');
@@ -13,7 +13,7 @@ const R1_FIELDS = [
   'countryOfOrigin', 'spaceType', 'idealFor',
 ];
 const read = (f: string) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n'); // the checkout may use CRLF
-const EXPECTED_FIELDS = [...R1_FIELDS, 'manufacturerName', 'manufacturerAddress', 'consumerCare'];
+const EXPECTED_FIELDS: string[] = [...LISTING_APPROVAL_FIELDS];
 
 /** c_fields of every approve_ess_product_revision definition in a file, as parsed JSON. */
 function cFields(sql: string): Record<string, string>[] {
@@ -34,6 +34,7 @@ describe('listing legal details migration (approve_ess_product_revision fields)'
     expect(all).toHaveLength(1);
     expect(Object.keys(all[0]).sort()).toEqual([...EXPECTED_FIELDS].sort());
     expect(Object.keys(all[0])).toHaveLength(24);
+    expect(EXPECTED_FIELDS).toEqual(expect.arrayContaining(R1_FIELDS));
     expect(all[0]).toMatchObject({
       manufacturerName: 'manufacturer_name', manufacturerAddress: 'manufacturer_address', consumerCare: 'consumer_care',
     });
@@ -59,6 +60,7 @@ describe('listing legal details migration (approve_ess_product_revision fields)'
     const norm = (s: string) => s
       .replace(/c_fields CONSTANT jsonb := '[\s\S]*?';/, 'C_FIELDS')
       .replace(/The 2[14] listing fields/, 'The N listing fields')
+      .replace(/\(as PRODUCT_COLUMNS in server\/src\/services\/essAdmin\.service\.ts;|\(as LISTING_COLUMN in server\/src\/services\/marketplace\/listingFields\.ts;/, '(as COLUMN-MAP;')
       .replace(/ELSE ideal_for END,?[\s\S]*?\n  WHERE id = v_rev\.product_id;/, 'ELSE ideal_for END\n  WHERE id = v_rev.product_id;');
     expect(norm(pr9)).toBe(norm(r1));
     expect(pr9).toContain('The 24 listing fields');

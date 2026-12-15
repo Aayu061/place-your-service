@@ -31,6 +31,9 @@ export const LISTING_APPROVAL_FIELDS = [
   'countryOfOrigin',
   'spaceType',
   'idealFor',
+  'manufacturerName',
+  'manufacturerAddress',
+  'consumerCare',
 ] as const;
 
 export const LISTING_IMMEDIATE_FIELDS = ['stock', 'isPublished'] as const;
@@ -65,6 +68,9 @@ export const LISTING_COLUMN: Record<ListingField, string> = {
   countryOfOrigin: 'country_of_origin',
   spaceType: 'space_type',
   idealFor: 'ideal_for',
+  manufacturerName: 'manufacturer_name',
+  manufacturerAddress: 'manufacturer_address',
+  consumerCare: 'consumer_care',
   stock: 'stock',
   isPublished: 'is_published',
   displayOrder: 'display_order',

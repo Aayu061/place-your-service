@@ -43,7 +43,7 @@ SECURITY INVOKER
 SET search_path TO ''
 AS $function$
 DECLARE
-  -- The 24 listing fields: payload key -> ess_products column (as PRODUCT_COLUMNS in server/src/services/essAdmin.service.ts;
+  -- The 24 listing fields: payload key -> ess_products column (as LISTING_COLUMN in server/src/services/marketplace/listingFields.ts;
   -- stock, isPublished and displayOrder are not listing fields).
   c_fields CONSTANT jsonb := '{
     "name": "name", "category": "category", "brand": "brand", "modelNumber": "model_number", "tonnage": "tonnage",
