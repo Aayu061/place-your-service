@@ -185,7 +185,9 @@ class ListingsService {
     if (q === null) return { revisions: [], page, hasMore: false };
     if (filter.status) q = q.eq('status', filter.status);
     const from = page * REVISION_PAGE_SIZE;
-    // one row more than a page tells whether an older page exists; id breaks created_at ties so pages never overlap
+    // one row more than a page tells whether an older page exists; id breaks created_at ties so the order is fixed.
+    // Offset paging: a revision added between two page loads shifts the rows, so a row can repeat or be skipped
+    // (accepted for the admin screen; use keyset paging on (created_at, id) if that ever matters).
     const { data, error } = await q
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
