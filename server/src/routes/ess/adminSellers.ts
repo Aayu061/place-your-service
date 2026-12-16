@@ -49,7 +49,7 @@ adminSellersRouter.post(
     const { confirmDuplicateGstin, ...input } = req.body;
     sendSuccess(
       res,
-      await sellersService.createFromRequest(req.essActor!, String(req.params.intakeId), input, { confirmDuplicateGstin: confirmDuplicateGstin === true }),
+      await sellersService.createFromRequest(req.essActor!, staffScope(), String(req.params.intakeId), input, { confirmDuplicateGstin: confirmDuplicateGstin === true }),
       201,
     );
   }),
@@ -68,7 +68,7 @@ adminSellersRouter.post(
   validate({ body: sellerCreateSchema }),
   wrap(async (req, res) => {
     const { confirmDuplicateGstin, ...input } = req.body;
-    sendSuccess(res, await sellersService.create(req.essActor!, input, { confirmDuplicateGstin: confirmDuplicateGstin === true }), 201);
+    sendSuccess(res, await sellersService.create(req.essActor!, staffScope(), input, { confirmDuplicateGstin: confirmDuplicateGstin === true }), 201);
   }),
 );
 
@@ -79,7 +79,7 @@ adminSellersRouter.patch(
   validate({ params: sellerIdParamSchema, body: sellerPatchSchema }),
   wrap(async (req, res) => {
     const { confirmDuplicateGstin, ...patch } = req.body;
-    sendSuccess(res, await sellersService.update(req.essActor!, String(req.params.id), patch, { confirmDuplicateGstin: confirmDuplicateGstin === true }));
+    sendSuccess(res, await sellersService.update(req.essActor!, staffScope(), String(req.params.id), patch, { confirmDuplicateGstin: confirmDuplicateGstin === true }));
   }),
 );
 
@@ -87,7 +87,7 @@ adminSellersRouter.post(
   '/:id/verification',
   ...admin,
   validate({ params: sellerIdParamSchema, body: verificationSchema }),
-  wrap(async (req, res) => sendSuccess(res, await sellersService.recordVerification(req.essActor!, String(req.params.id), req.body))),
+  wrap(async (req, res) => sendSuccess(res, await sellersService.recordVerification(req.essActor!, staffScope(), String(req.params.id), req.body))),
 );
 
 adminSellersRouter.post(
@@ -95,6 +95,6 @@ adminSellersRouter.post(
   ...admin,
   validate({ params: sellerIdParamSchema, body: sellerStatusSchema }),
   wrap(async (req, res) =>
-    sendSuccess(res, await sellersService.changeStatus(req.essActor!, String(req.params.id), req.body.to, req.body.reason ?? null)),
+    sendSuccess(res, await sellersService.changeStatus(req.essActor!, staffScope(), String(req.params.id), req.body.to, req.body.reason ?? null)),
   ),
 );

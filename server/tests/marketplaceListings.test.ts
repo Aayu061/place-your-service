@@ -173,6 +173,7 @@ function query(table: string) {
   let payload: any = null;
   let cols = '*';
   let max = Infinity;
+  let offset = 0;
   const rows = () => (db[table] ??= []);
   // Like PostgREST, return only the requested columns (plain comma-separated lists) so a missing column fails a test.
   const project = (rs: Row[]) => {
@@ -218,7 +219,7 @@ function query(table: string) {
     for (const [col, asc] of [...orders].reverse()) {
       matched = [...matched].sort((a, b) => (a[col] === b[col] ? 0 : (a[col] < b[col] ? -1 : 1) * (asc ? 1 : -1)));
     }
-    let out = project(structuredClone(matched.slice(0, max)));
+    let out = project(structuredClone(matched.slice(offset, offset + max)));
     if (table === 'ess_products' && cols.includes('seller:')) {
       out = out.map((r) => ({ ...r, seller: structuredClone(db.sellers.find((s) => s.id === r.seller_id) ?? null) }));
     }
@@ -237,7 +238,7 @@ function query(table: string) {
     or: () => b,
     order: (c: string, o?: { ascending?: boolean }) => (orders.push([c, o?.ascending !== false]), b),
     limit: (n: number) => ((max = n), b),
-    range: () => b,
+    range: (from: number, to: number) => ((offset = from), (max = to - from + 1), b),
     maybeSingle: async () => {
       const r = await run();
       return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
@@ -845,10 +846,40 @@ describe('listingsService scope', () => {
     expect(own.sellerId).toBe(ESS_ID);
     db.ess_products.push(liveProduct({ id: 'out-p', seller_id: OUT1_ID }));
     await expect(listingsService.createChangeDraft(actor, scopeS, 'out-p', { price: 1 })).rejects.toBeInstanceOf(NotFoundError);
-    expect(await listingsService.listRevisions(scopeS, { requestedSellerId: OUT1_ID })).toEqual([]);
-    expect((await listingsService.listRevisions(scopeS, {})).map((r) => r.sellerId)).toEqual([ESS_ID]);
+    expect((await listingsService.listRevisions(scopeS, { requestedSellerId: OUT1_ID })).revisions).toEqual([]);
+    expect((await listingsService.listRevisions(scopeS, {})).revisions.map((r) => r.sellerId)).toEqual([ESS_ID]);
     expect(await listingsService.history(scopeS, 'out-p')).toEqual([]);
   });
+  it('lists revisions 100 per page, newest first, and says when there are more (nothing past 500 is lost)', async () => {
+    for (let i = 0; i < 620; i += 1) {
+      const n = String(i).padStart(4, '0');
+      db.ess_product_revisions.push({
+        id: `rev-${n}`, product_id: `p-${n}`, seller_id: ESS_ID, kind: 'NEW', status: 'SUBMITTED', payload: { name: `AC ${n}` },
+        base_updated_at: null, before: null, author_kind: 'STAFF', created_by: 'staff-1', submitted_at: null, submitted_by: null,
+        reviewed_at: null, reviewed_by: null, review_reason: null, created_at: `2026-12-01T00:00:00.${n}Z`, updated_at: `u-${n}`,
+      });
+    }
+    const all = { kind: 'ALL' } as const;
+    const first = await listingsService.listRevisions(all, { status: 'SUBMITTED' });
+    expect(first.page).toBe(0);
+    expect(first.revisions).toHaveLength(100);
+    expect(first.hasMore).toBe(true);
+    expect(first.revisions[0].productId).toBe('p-0619');
+    const sixth = await listingsService.listRevisions(all, { status: 'SUBMITTED', page: 5 });
+    // page 5 = items 500..599, newest first: past the old 500 cap
+    expect(sixth.revisions).toHaveLength(100);
+    expect(sixth.revisions[0].productId).toBe('p-0119');
+    expect(sixth.revisions.at(-1)!.productId).toBe('p-0020');
+    expect(sixth.hasMore).toBe(true);
+    const last = await listingsService.listRevisions(all, { status: 'SUBMITTED', page: 6 });
+    expect(last.revisions).toHaveLength(20);
+    expect(last.hasMore).toBe(false);
+    expect(last.revisions.at(-1)!.productId).toBe('p-0000');
+    const seen = new Set<string>();
+    for (let page = 0; page <= 6; page += 1) for (const r of (await listingsService.listRevisions(all, { status: 'SUBMITTED', page })).revisions) seen.add(r.id);
+    expect(seen.size).toBe(620);
+  });
+
   it('approve and reject refuse a caller who is not ESS Admin, even called directly', async () => {
     await expect(listingsService.approve(actor, randomUUID(), '2026-12-10T10:00:00+00:00')).rejects.toMatchObject({ statusCode: 403 });
     await expect(listingsService.reject(actor, randomUUID(), 'No', '2026-12-10T10:00:00+00:00')).rejects.toMatchObject({ statusCode: 403 });

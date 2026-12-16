@@ -42,8 +42,9 @@ adminListingsRouter.get(
   ...staff,
   validate({ query: listingsQuerySchema }),
   wrap(async (req, res) => {
-    const { status, sellerId } = req.query as { status?: any; sellerId?: string };
-    sendSuccess(res, { revisions: await listingsService.listRevisions(staffScope(), { status, requestedSellerId: sellerId }) });
+    const { status, sellerId, page } = req.query as { status?: any; sellerId?: string; page?: number | string };
+    // { revisions, page, hasMore }: older ESS-web builds read only `revisions` (the newest page), so they keep working
+    sendSuccess(res, await listingsService.listRevisions(staffScope(), { status, requestedSellerId: sellerId, page: page === undefined ? undefined : Number(page) }));
   }),
 );
 
