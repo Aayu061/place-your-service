@@ -3,7 +3,7 @@
 --
 -- Why: the 7 Dec grants audit (PYS-ESS-docs/plans/r1-grants-audit-2026-12/RESULT.md) found 26 older tables with every
 -- privilege (incl. TRUNCATE, TRIGGER, REFERENCES, MAINTAIN) for anon and authenticated, the sequence ac_asset_code_seq,
--- and 14-17 public functions executable by them (anon can call get_next_essc_code() and use up asset codes). Row rules
+-- and up to 19 public functions executable by them (anon can call get_next_essc_code() and use up asset codes). Row rules
 -- keep anon out of the rows, but not TRUNCATE/REFERENCES/TRIGGER, and nothing needs any of this access:
 --   - the PYS API server uses service_role only (server/src/lib/supabase.ts), which keeps all of its access;
 --   - the PYS dashboard and the ESS admin use Supabase only to sign in (auth), never to read tables or call functions;
