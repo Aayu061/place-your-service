@@ -85,6 +85,7 @@ describe('seller_users migration (static)', () => {
       expect(fn, name).toMatch(/DELETE FROM auth\.sessions WHERE user_id = /);
       expect(fn, name).toMatch(/sessions_valid_after\s*=\s*now\(\)/);
     }
+    expect(fnText(sql, 'reissue_seller_access')).toMatch(/INVALID_EXPIRY[\s\S]*22023/);
   });
 
   it('seller_session_check is read-only (STABLE, no writes)', () => {
@@ -164,6 +165,12 @@ describe('seller-users concurrency script (static, no database)', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('not staging');
     expect(r.stderr).not.toContain('live.example'); // the URL is never echoed
+  });
+  it('never bypasses a guard: no trigger is disabled, sellers are suspended not deleted', () => {
+    const src = read(SCRIPT);
+    expect(src).not.toMatch(/DISABLE TRIGGER|session_replication_role/i);
+    expect(src).not.toMatch(/DELETE FROM public\.sellers/);
+    expect(src).toMatch(/SET status = 'SUSPENDED'/);
   });
   it('refuses to write to staging without the confirm flag', () => {
     const src = read(SCRIPT);

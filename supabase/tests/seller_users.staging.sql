@@ -266,7 +266,8 @@ UPDATE public.seller_users SET must_change_password = false, access_expires_at =
        sessions_valid_after = now() - interval '1 day' WHERE profile_id = pg_temp.p(12)::uuid;
 INSERT INTO r
 SELECT 'R21DB-25 reissue_seller_access sets the flags and a new expiry, moves sessions_valid_after forward and deletes only that person''s auth sessions',
-       CASE WHEN pg_temp.works(pg_temp.reissue_sql(12, (now() + interval '24 hours')::text))
+       CASE WHEN pg_temp.raises(format('SET LOCAL ROLE service_role; SELECT public.reissue_seller_access((SELECT id FROM public.seller_users WHERE profile_id = %L AND revoked_at IS NULL), %L, NULL)', pg_temp.p(12), pg_temp.p(0)), '22023', 'INVALID_EXPIRY%')
+             AND pg_temp.works(pg_temp.reissue_sql(12, (now() + interval '24 hours')::text))
              AND pg_temp.n_sessions(12) = '0' AND pg_temp.n_sessions(13) = '2' AND pg_temp.n_sessions(14) = '1'
              AND pg_temp.cnt(format('profile_id = %L AND revoked_at IS NULL AND must_change_password AND access_expires_at > now() + interval ''23 hours'' AND access_expires_at < now() + interval ''25 hours'' AND sessions_valid_after > now() - interval ''1 day''',
                                     pg_temp.p(12))) = '1'

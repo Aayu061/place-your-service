@@ -11,10 +11,9 @@
 //   3. a revoked person is invited again                             -> succeeds (2 rows, 1 active)
 //   4. a person who is active for another seller                     -> refused (PERSON_IS_SELLER_USER)
 // THE CASES COMMIT: this script WRITES TO STAGING (test auth users, profiles, sellers, seller_users, app_role_grants). Every row
-// it creates carries a marker (email r21ct-...@example.invalid, seller_code R21CT-...), and the finally block removes them and
-// checks that none is left. A seller cannot be deleted while trigger trg_sellers_guard is on, so the clean-up switches that
-// trigger off for ITS OWN transaction only (ALTER TABLE ... DISABLE TRIGGER is transactional), deletes the marked sellers and
-// switches it on again before the transaction ends; the script then checks the trigger is enabled.
+// it creates carries a marker (email r21ct-...@example.invalid, seller_code R21CT-...). The finally block deletes the seller_users
+// rows, role grants, profiles and auth users it made. A seller cannot be deleted (trigger trg_sellers_guard) and no guard is ever
+// bypassed: the R21CT-* test sellers stay on staging as documented leftovers, set to SUSPENDED, and their codes are printed.
 // Output never contains a password, token or URL. It never runs against live (staging-guard.cjs).
 //
 // Usage (from the PYS folder; needs the owner's OK to write to staging):
@@ -77,7 +76,7 @@ async function countLeftovers(C) {
   return {
     users: await q(`SELECT count(*) AS n FROM auth.users WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`),
     profiles: await q(`SELECT count(*) AS n FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`),
-    sellers: await q(`SELECT count(*) AS n FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%'`),
+    activeSellers: await q(`SELECT count(*) AS n FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%' AND status <> 'SUSPENDED'`),
     sellerUsers: await q(`SELECT count(*) AS n FROM public.seller_users WHERE profile_id IN (SELECT id FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}')`),
     grants: await q(`SELECT count(*) AS n FROM public.app_role_grants WHERE profile_id IN (SELECT id FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}')`),
   };
@@ -92,9 +91,8 @@ async function cleanup(C) {
     await C.query(`DELETE FROM public.app_role_grants WHERE profile_id IN ${mine}`);
     await C.query(`DELETE FROM public.staff WHERE profile_id IN ${mine}`);
     await C.query(`DELETE FROM public.activity_logs WHERE seller_id IN (SELECT id FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%')`);
-    await C.query('ALTER TABLE public.sellers DISABLE TRIGGER trg_sellers_guard');
-    await C.query(`DELETE FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%'`);
-    await C.query('ALTER TABLE public.sellers ENABLE TRIGGER trg_sellers_guard');
+    // Sellers cannot be deleted: ACTIVE -> SUSPENDED is an allowed change and ends the test sellers' use.
+    await C.query(`UPDATE public.sellers SET status = 'SUSPENDED' WHERE seller_code LIKE '${SELLER_PREFIX}%' AND status <> 'SUSPENDED'`);
     await C.query(`DELETE FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`);
     await C.query(`DELETE FROM auth.users WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`);
     await C.query('COMMIT');
@@ -104,9 +102,8 @@ async function cleanup(C) {
   }
 }
 
-async function guardTriggerEnabled(C) {
-  const r = await C.query("SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.sellers'::regclass AND tgname = 'trg_sellers_guard'");
-  return r.rows.length === 1 && r.rows[0].tgenabled === 'O';
+async function leftoverSellerCodes(C) {
+  return (await C.query(`SELECT seller_code FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%' ORDER BY seller_code`)).rows.map((r) => r.seller_code);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -234,10 +231,10 @@ async function main() {
       if (C) {
         await cleanup(C);
         const left = await countLeftovers(C);
-        const trigger = await guardTriggerEnabled(C);
-        clean = Object.values(left).every((n) => n === 0) && trigger;
-        console.log(`clean-up: ${JSON.stringify(left)} trg_sellers_guard enabled=${trigger}`);
-        console.log(clean ? 'PASS  every test row removed, seller guard trigger on' : 'FAIL  test rows left behind or the seller guard trigger is not enabled: check staging by hand');
+        clean = Object.values(left).every((n) => n === 0);
+        console.log(`clean-up: ${JSON.stringify(left)}`);
+        console.log(`documented leftovers (SUSPENDED test sellers, cannot be deleted): ${(await leftoverSellerCodes(C)).join(', ') || 'none'}`);
+        console.log(clean ? 'PASS  every test row removed except the SUSPENDED test sellers' : 'FAIL  test rows left behind: check staging by hand');
       }
     } catch (e) {
       console.error('FAIL  clean-up failed:', (e.message || String(e)).split('\n')[0].slice(0, 300), '- run this script again to remove marked rows');
