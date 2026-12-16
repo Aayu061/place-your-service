@@ -3,7 +3,8 @@
 -- Restores, from the copy the migration saved in public._rollback_acl_20261217, exactly the access THIS database had:
 --   tables and sequences: anon and authenticated entries;
 --   functions: PUBLIC, anon, authenticated and service_role entries (the migration added service_role explicitly);
---   postgres default privileges in public for tables, sequences and functions: anon and authenticated entries.
+--   postgres default privileges in public for tables, sequences and functions: anon and authenticated entries;
+--   postgres global default for functions: the PUBLIC EXECUTE entry (built-in default when none was saved).
 -- After each object it compares every entry (all roles, grantor, grant option) with the saved copy and aborts the whole
 -- rollback on any difference. Then drops the copy and removes the migration's history row.
 
@@ -70,6 +71,24 @@ BEGIN
         WHERE p.oid = to_regprocedure(s.name)
       ), saved_set AS (
         SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable FROM aclexplode(s.acl::aclitem[]) a
+      )
+      SELECT (SELECT count(*) FROM (SELECT * FROM now_set EXCEPT SELECT * FROM saved_set) x)
+           + (SELECT count(*) FROM (SELECT * FROM saved_set EXCEPT SELECT * FROM now_set) y) INTO diff;
+
+    ELSIF s.kind = 'default_global' THEN -- name = f: postgres's all-schema default for new functions
+      -- The migration only removed PUBLIC EXECUTE; give it back if the saved effective default had it.
+      EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC';
+      IF EXISTS (SELECT 1 FROM aclexplode(coalesce(s.acl::aclitem[], acldefault('f', 'postgres'::regrole))) a WHERE a.grantee = 0) THEN
+        EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT EXECUTE ON FUNCTIONS TO PUBLIC';
+      END IF;
+      WITH now_set AS (
+        SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable
+        FROM aclexplode(coalesce((SELECT d.defaclacl FROM pg_default_acl d
+                                  WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f'),
+                                 acldefault('f', 'postgres'::regrole))) a
+      ), saved_set AS (
+        SELECT a.grantee, a.grantor, a.privilege_type, a.is_grantable
+        FROM aclexplode(coalesce(s.acl::aclitem[], acldefault('f', 'postgres'::regrole))) a
       )
       SELECT (SELECT count(*) FROM (SELECT * FROM now_set EXCEPT SELECT * FROM saved_set) x)
            + (SELECT count(*) FROM (SELECT * FROM saved_set EXCEPT SELECT * FROM now_set) y) INTO diff;

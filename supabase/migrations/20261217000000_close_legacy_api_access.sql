@@ -9,7 +9,9 @@
 --   - the PYS dashboard and the ESS admin use Supabase only to sign in (auth), never to read tables or call functions;
 --   - nothing reads these tables with the public key.
 -- Kept on purpose: authenticated may still EXECUTE public.get_user_role(uuid), because the two storage rules on
--- service-report-media call it for signed-in users. Row rules (policies) are not changed: without table access they
+-- service-report-media call it for signed-in users with their own id. It cannot be used to look up other users: since
+-- 20261125010000_get_user_role_self_only it returns NULL for an anon/authenticated caller asking about any id but
+-- auth.uid() (reviewed 17 Dec; deliberate, documented exception). Row rules (policies) are not changed: without table access they
 -- are not used, and the rollback does not need to rebuild them.
 --
 -- 1. Saves the exact access list of every object it changes (public._rollback_acl_20261217), first run only.
@@ -18,9 +20,12 @@
 -- 3. Sequences: anon and authenticated lose every privilege (ac_asset_code_seq only; anything else stops it).
 -- 4. Functions (not those of extensions): service_role gets EXECUTE explicitly, then PUBLIC, anon and authenticated
 --    lose it; authenticated gets EXECUTE back on get_user_role(uuid) only.
--- 5. Defaults for objects postgres creates later in public: no more automatic access for anon and authenticated on
---    new tables, sequences and functions. (Supabase's own supabase_admin defaults cannot be changed by postgres; the
---    global PUBLIC EXECUTE default for new functions stays: new migrations keep their explicit REVOKEs.)
+-- 5. Defaults for objects postgres creates later: in public, no more automatic access for anon and authenticated on
+--    new tables, sequences and functions; and, in every schema, new functions created by postgres are no longer
+--    executable by PUBLIC (PostgreSQL's built-in default). Audit 17 Dec: postgres owns 72 own functions, all in public;
+--    no global default entry existed; Supabase's extension event triggers run as supabase_admin, whose defaults
+--    postgres cannot change and this does not touch. New functions in public still get service_role EXECUTE from the
+--    public default; anything else must be granted explicitly by the migration that creates it.
 -- 6. Checks the end state and stops (nothing changed) if anything is still open or service_role lost access.
 --
 -- Run inside ONE transaction, like every migration here: the staging runner and the live paste file wrap it with the
@@ -35,9 +40,10 @@ END $$;
 
 -- 1. Saved copy. acl = the effective access list as text: a NULL list (built-in default) is stored as that default,
 --    so the rollback can restore and compare it exactly. kind 'default' rows: name = object type (r, S, f), acl NULL
---    when postgres had no default-privilege entry for that type in public.
+--    when postgres had no default-privilege entry for that type in public. kind 'default_global' row 'f': postgres's
+--    global (all schemas) default for functions, NULL when there was none (= built-in: PUBLIC and owner EXECUTE).
 CREATE TABLE IF NOT EXISTS public._rollback_acl_20261217 (
-  kind     text NOT NULL CHECK (kind IN ('table', 'sequence', 'function', 'default')),
+  kind     text NOT NULL CHECK (kind IN ('table', 'sequence', 'function', 'default', 'default_global')),
   name     text NOT NULL,
   acl      text,
   saved_at timestamptz NOT NULL DEFAULT now(),
@@ -91,6 +97,11 @@ SELECT 'default', t.objtype, (SELECT d.defaclacl::text FROM pg_default_acl d
 FROM (VALUES ('r'), ('S'), ('f')) t(objtype)
 ON CONFLICT (kind, name) DO NOTHING;
 
+INSERT INTO public._rollback_acl_20261217 (kind, name, acl)
+SELECT 'default_global', 'f', (SELECT d.defaclacl::text FROM pg_default_acl d
+                               WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f')
+ON CONFLICT (kind, name) DO NOTHING;
+
 -- The copy must be usable by the rollback: only the 26 audited tables and ac_asset_code_seq, every saved anon,
 -- authenticated and PUBLIC entry granted by postgres (the rollback can only re-grant those), closed to the API roles.
 DO $$
@@ -115,7 +126,7 @@ BEGIN
   END IF;
   SELECT string_agg(s.kind || ' ' || s.name, ', ') INTO bad
   FROM public._rollback_acl_20261217 s, aclexplode(s.acl::aclitem[]) a
-  WHERE s.kind <> 'default' AND s.acl IS NOT NULL
+  WHERE s.kind IN ('table', 'sequence', 'function') AND s.acl IS NOT NULL
     AND (a.grantee = 0 OR pg_get_userbyid(a.grantee) IN ('anon', 'authenticated'))
     AND pg_get_userbyid(a.grantor) <> current_user;
   IF bad IS NOT NULL THEN
@@ -154,6 +165,7 @@ END $$;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- 6. End state. Any failure: the transaction stops and nothing above is kept.
 DO $$
@@ -209,4 +221,13 @@ BEGIN
   WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = 'public'::regnamespace
     AND a.grantee <> 0 AND pg_get_userbyid(a.grantee) IN ('anon', 'authenticated');
   IF bad IS NOT NULL THEN RAISE EXCEPTION 'postgres default privileges in public still grant anon/authenticated (%); nothing changed', bad; END IF;
+
+  -- New functions created by postgres in any schema: no PUBLIC EXECUTE (effective global default, built-in if no entry).
+  IF EXISTS (SELECT 1 FROM aclexplode(coalesce(
+               (SELECT d.defaclacl FROM pg_default_acl d
+                WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f'),
+               acldefault('f', 'postgres'::regrole))) a
+             WHERE a.grantee = 0) THEN
+    RAISE EXCEPTION 'New functions created by postgres would still be executable by PUBLIC; nothing changed';
+  END IF;
 END $$;
