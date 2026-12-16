@@ -1,0 +1,173 @@
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+
+// S14 R2.1 Task 1: static checks on the seller_users migration and its rollback (the behaviour is checked by
+// supabase/tests/seller_users.staging.sql on staging).
+const ROOT = path.join(__dirname, '..', '..');
+const MIGRATION = path.join(ROOT, 'supabase', 'migrations', '20261218000000_seller_users.sql');
+const ROLLBACK = path.join(ROOT, 'supabase', 'rollback', '20261218_seller_users_rollback.sql');
+const STAGING_TEST = path.join(ROOT, 'supabase', 'tests', 'seller_users.staging.sql');
+const read = (f: string) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n'); // the checkout may use CRLF
+/** The SQL without -- comment lines (so a word in a comment cannot satisfy or break a check). */
+const code = (sql: string) => sql.split('\n').filter((l) => !/^\s*--/.test(l)).join('\n');
+
+const FUNCTIONS: Record<string, string> = {
+  add_seller_user: 'uuid, uuid, text, uuid',
+  revoke_seller_user: 'uuid, uuid',
+  reissue_seller_access: 'uuid, uuid, timestamptz',
+  seller_session_check: 'uuid, uuid',
+  mark_seller_password_changed: 'uuid',
+};
+
+/** One CREATE OR REPLACE FUNCTION public.<name>( ... up to its closing $function$; */
+function fnText(sql: string, name: string): string {
+  const m = sql.match(new RegExp(`CREATE OR REPLACE FUNCTION public\\.${name}\\([\\s\\S]*?\\n\\$function\\$;`));
+  if (!m) throw new Error(`${name} not found`);
+  return m[0];
+}
+
+describe('seller_users migration (static)', () => {
+  const sql = read(MIGRATION);
+  const sqlCode = code(sql);
+
+  it('has no transaction control (the runner and the live paste file wrap it)', () => {
+    const topLevel = sqlCode.replace(/\$function\$[\s\S]*?\$function\$/g, ' '); // function bodies end with END;
+    expect(topLevel).not.toMatch(/(^|;)\s*(BEGIN|COMMIT|ROLLBACK|END|SAVEPOINT)\b/im);
+  });
+
+  it('creates seller_users with RLS on and the stated indexes', () => {
+    expect(sqlCode).toMatch(/CREATE TABLE IF NOT EXISTS public\.seller_users/);
+    expect(sqlCode).toMatch(/ALTER TABLE public\.seller_users ENABLE ROW LEVEL SECURITY/);
+    expect(sqlCode).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS uq_seller_users_active_profile\s+ON public\.seller_users \(profile_id\) WHERE revoked_at IS NULL/);
+    expect(sqlCode).toMatch(/ON public\.seller_users \(seller_id\) WHERE revoked_at IS NULL/);
+    expect(sqlCode).not.toMatch(/CREATE POLICY/);
+  });
+
+  it('gives the API read access only', () => {
+    expect(sqlCode).toContain('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.seller_users FROM service_role');
+    expect(sqlCode).toContain('GRANT SELECT ON TABLE public.seller_users TO service_role');
+    expect(sqlCode).toMatch(/REVOKE ALL ON TABLE public\.seller_users FROM PUBLIC, anon, authenticated/);
+    expect(sqlCode).not.toMatch(/GRANT[^;]*\bON TABLE public\.seller_users TO[^;]*\b(anon|authenticated|PUBLIC)\b/i);
+  });
+
+  for (const [name, args] of Object.entries(FUNCTIONS)) {
+    it(`${name} is SECURITY DEFINER, has an empty search_path, and is granted to service_role only`, () => {
+      const fn = fnText(sql, name);
+      expect(fn).toMatch(/SECURITY DEFINER/);
+      expect(fn).toMatch(/SET search_path = ''/);
+      expect(sqlCode).toContain(`REVOKE EXECUTE ON FUNCTION public.${name}(${args}) FROM PUBLIC, anon, authenticated;`);
+      expect(sqlCode).toContain(`GRANT EXECUTE ON FUNCTION public.${name}(${args}) TO service_role;`);
+    });
+  }
+
+  it('has no dynamic SQL', () => {
+    expect(sqlCode).not.toMatch(/EXECUTE\s+format\(/i);
+    expect(sqlCode).not.toMatch(/\bEXECUTE\s+('|\$)/i);
+  });
+
+  it('add_seller_user locks the seller, then the person, then writes with the session setting', () => {
+    const fn = fnText(sql, 'add_seller_user');
+    const seller = fn.indexOf('FOR UPDATE');
+    const person = fn.indexOf("pg_advisory_xact_lock(hashtextextended('role-membership:'");
+    const setting = fn.indexOf("SET LOCAL marketplace.via_add_seller_user = 'on'");
+    expect(seller).toBeGreaterThan(0);
+    expect(person).toBeGreaterThan(seller);
+    expect(setting).toBeGreaterThan(person);
+    for (const c of ['SELLER_NOT_ACTIVE', 'SELLER_USER_LIMIT', 'PERSON_IS_STAFF', 'PERSON_HAS_ESS_ROLE', 'PERSON_IS_SELLER_USER', 'INVALID_ROLE', 'UNKNOWN_ACTOR']) {
+      expect(fn, c).toContain(c);
+    }
+  });
+
+  it('revoke and reissue end the person\'s auth sessions in the same transaction', () => {
+    for (const name of ['revoke_seller_user', 'reissue_seller_access']) {
+      const fn = fnText(sql, name);
+      expect(fn, name).toMatch(/DELETE FROM auth\.sessions WHERE user_id = /);
+      expect(fn, name).toMatch(/sessions_valid_after\s*=\s*now\(\)/);
+    }
+  });
+
+  it('seller_session_check is read-only (STABLE, no writes)', () => {
+    const fn = fnText(sql, 'seller_session_check');
+    expect(fn).toMatch(/\bSTABLE\b/);
+    expect(fn).not.toMatch(/\b(INSERT|UPDATE|DELETE)\b/);
+  });
+
+  it('refuses a direct insert and guards staff and app_role_grants with the same advisory lock', () => {
+    expect(sqlCode).toContain('USE_ADD_SELLER_USER');
+    expect(sqlCode).toMatch(/CREATE TRIGGER trg_seller_users_insert_guard\s+BEFORE INSERT ON public\.seller_users/);
+    expect(sqlCode).toMatch(/CREATE TRIGGER trg_staff_not_seller_user\s+BEFORE INSERT OR UPDATE ON public\.staff/);
+    expect(sqlCode).toMatch(/CREATE TRIGGER trg_app_role_grants_not_seller_user\s+BEFORE INSERT OR UPDATE ON public\.app_role_grants/);
+    for (const name of ['staff_not_seller_user_guard', 'app_role_grants_not_seller_user_guard']) {
+      const m = sql.match(new RegExp(`CREATE OR REPLACE FUNCTION public\\.${name}\\(\\)[\\s\\S]*?\\n\\$function\\$;`));
+      expect(m, name).not.toBeNull();
+      expect(m![0], name).toMatch(/SECURITY INVOKER/);
+      expect(m![0], name).toMatch(/SET search_path = ''/);
+      expect(m![0], name).toContain("pg_advisory_xact_lock(hashtextextended('role-membership:'");
+      expect(m![0], name).toContain('PERSON_IS_SELLER_USER');
+    }
+  });
+
+  it('adds the audit columns and the seller:access scope (idempotent)', () => {
+    expect(sqlCode).toMatch(/ALTER TABLE public\.activity_logs ADD COLUMN IF NOT EXISTS actor_kind text\s+CHECK \(actor_kind IN \('PYS_STAFF', 'ESS_STAFF', 'SELLER', 'SYSTEM'\)\)/);
+    expect(sqlCode).toMatch(/ALTER TABLE public\.activity_logs ADD COLUMN IF NOT EXISTS seller_id uuid REFERENCES public\.sellers\(id\)/);
+    expect(sqlCode).toMatch(/array_append\(scopes, 'seller:access'\)[\s\S]*client_code = 'ESS_WEB' AND NOT \('seller:access' = ANY \(scopes\)\)/);
+  });
+});
+
+describe('seller_users rollback (static)', () => {
+  const mig = code(read(MIGRATION));
+  const rb = read(ROLLBACK);
+  const rbCode = code(rb);
+
+  it('is one transaction with a guard that refuses when seller_users has rows', () => {
+    expect(rbCode).toMatch(/^\s*BEGIN;/m);
+    expect(rbCode).toMatch(/COMMIT;\s*$/);
+    expect(rbCode).toMatch(/SELECT count\(\*\) INTO n FROM public\.seller_users/);
+    expect(rbCode).toMatch(/rollback refused/);
+  });
+
+  it('drops exactly what the migration creates', () => {
+    const created = (re: RegExp) => [...mig.matchAll(re)].map((m) => m[1]).sort();
+    const dropped = (re: RegExp) => [...rbCode.matchAll(re)].map((m) => m[1]).sort();
+    expect(dropped(/DROP FUNCTION IF EXISTS public\.(\w+)\(/g)).toEqual(
+      created(/CREATE OR REPLACE FUNCTION public\.(\w+)\(/g));
+    expect(dropped(/DROP TRIGGER IF EXISTS (\w+) ON/g)).toEqual(created(/CREATE TRIGGER (\w+)\s/g));
+    expect(dropped(/DROP TABLE IF EXISTS public\.(\w+)/g)).toEqual(created(/CREATE TABLE IF NOT EXISTS public\.(\w+)/g));
+    expect(dropped(/DROP COLUMN IF EXISTS (\w+)/g)).toEqual(created(/ADD COLUMN IF NOT EXISTS (\w+)/g));
+  });
+
+  it('removes seller:access from ESS_WEB and the history row', () => {
+    expect(rbCode).toMatch(/array_remove\(scopes, 'seller:access'\)/);
+    expect(rbCode).toMatch(/DELETE FROM supabase_migrations\.schema_migrations WHERE version = '20261218000000'/);
+  });
+});
+
+describe('seller_users staging test (static)', () => {
+  const t = read(STAGING_TEST);
+  it('declares 30 rows R21DB-01 .. R21DB-30, each once, and rolls everything back', () => {
+    expect(t).toMatch(/^-- expect-rows: 30$/m);
+    const ids = [...t.matchAll(/^SELECT 'R21DB-(\d\d) /gm)].map((m) => m[1]);
+    expect(ids).toEqual(Array.from({ length: 30 }, (_, i) => String(i + 1).padStart(2, '0')));
+    expect(code(t)).not.toMatch(/\bCOMMIT\b/i);
+    expect(code(t).trim()).toMatch(/^BEGIN;/);
+    expect(code(t).trim()).toMatch(/ROLLBACK;$/);
+  });
+});
+
+describe('seller-users concurrency script (static, no database)', () => {
+  const SCRIPT = path.join(ROOT, 'server', 'scripts', 'seller-users-concurrency.staging.cjs');
+  it('refuses a URL that is not the staging project, before any connection', () => {
+    const r = spawnSync(process.execPath, [SCRIPT], {
+      env: { ...process.env, STAGING_DATABASE_URL: 'postgres://x@live.example/postgres' }, encoding: 'utf8', timeout: 20000,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('not staging');
+    expect(r.stderr).not.toContain('live.example'); // the URL is never echoed
+  });
+  it('refuses to write to staging without the confirm flag', () => {
+    const src = read(SCRIPT);
+    expect(src).toContain('--confirm-staging-writes');
+    expect(src).toMatch(/checkStagingUrl/);
+  });
+});
