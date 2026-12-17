@@ -32,6 +32,10 @@
 - `ESS_REVALIDATE_URL`: the ESS website's `/api/revalidate` address
 - `ESS_SITE_URL`: the ESS website's origin (for example `https://extreme-sales-services.vercel.app`, no trailing path). Seller invite links are built on it
 - `PORTAL_ENABLED`: customer website accounts. **Off unless exactly `true`.** See below.
+- `SELLER_PORTAL_ENABLED`: the seller area (S14 R2.1, `/api/v1/ess/seller/*` and ESS-web `/seller`). **Off unless exactly
+  `true`** (trim, any case), read per request; off, every seller route answers 503 `SELLER_PORTAL_DISABLED` while ESS
+  Admin's seller-user routes keep working. Not set on live (absent = off) until the owner's switch-on gate; before
+  switch-on the owner sets Supabase Authentication, Email, Email OTP expiration to `86400` and checks `ESS_SITE_URL`.
 
 ## Customer website accounts (S11 / S11b)
 Contract: `DOCS/architecture/S11b-PORTAL-API-CONTRACT.md`. Rollback scripts: `supabase/rollback/`.

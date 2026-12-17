@@ -115,7 +115,11 @@ async function race(C, A, B, stmtA, stmtB, timeoutMs = POLL_TIMEOUT_MS) {
   for (const S of [A, B]) pids.push(Number((await S.query('SELECT pg_backend_pid() AS p')).rows[0].p));
   await C.query('SELECT pg_advisory_lock($1)', [BARRIER_KEY]);
   let held = true;
-  const release = async () => { if (held) { held = false; await C.query('SELECT pg_advisory_unlock($1)', [BARRIER_KEY]); } };
+  // Set when A and B could not be stopped: from then on the barrier must NEVER open (R-25 / N-1), or a racer could commit.
+  let keepClosed = false;
+  const release = async () => {
+    if (held && !keepClosed) { held = false; await C.query('SELECT pg_advisory_unlock($1)', [BARRIER_KEY]); }
+  };
   try {
     const run = (S, stmt) => (async () => {
       await S.query('BEGIN');
@@ -139,7 +143,13 @@ async function race(C, A, B, stmtA, stmtB, timeoutMs = POLL_TIMEOUT_MS) {
       if (n === 2) break;
       if (Date.now() > deadline) {
         // No race: stop A and B while the barrier is still closed, so neither can commit while the clean-up runs.
-        await stopBoth(C, pids, [pA, pB], timeoutMs);
+        try {
+          await stopBoth(C, pids, [pA, pB], timeoutMs);
+        } catch (e) {
+          // A failed stop keeps the barrier closed for good; the caller aborts the run without any clean-up.
+          keepClosed = true;
+          throw new BarrierHeldError();
+        }
         throw new Error('A and B were not both waiting on the barrier: no race was started');
       }
       await sleep(POLL_MS);
@@ -151,9 +161,29 @@ async function race(C, A, B, stmtA, stmtB, timeoutMs = POLL_TIMEOUT_MS) {
   }
 }
 
+/** A and B could not be stopped after a failed race. The barrier stays closed; the run must abort (exit 1) at once. */
+class BarrierHeldError extends Error {
+  constructor() {
+    super('A and B could not be stopped after a failed race: the barrier stays closed');
+    this.name = 'BarrierHeldError';
+    this.barrierHeld = true;
+  }
+}
+
+// Printed when a race could not be stopped. The process then exits at once: no clean-up runs and the barrier is never
+// released by this script. When the process ends, its connections close; A and B can then never send COMMIT.
+const MANUAL_CLEANUP_TEXT = [
+  'ABORT  A and B could not be stopped after a failed race. The barrier was NOT released and no clean-up was run.',
+  'Clean-up must be done by hand on STAGING:',
+  "  1. SELECT pid, state, query FROM pg_stat_activity WHERE application_name LIKE 'r21ct-%';  (end any left with pg_terminate_backend(pid))",
+  `  2. check for marked rows: emails ${EMAIL_MARKER}...${EMAIL_DOMAIN}, sellers ${SELLER_PREFIX}... (then run this script again: it removes`,
+  '     marked rows before it starts, and suspends the test sellers).',
+].join('\n');
+
 /**
  * Cancels A and B (pg_cancel_backend) until both have ended their transaction with ROLLBACK. The barrier stays closed
- * meanwhile, so neither statement can run. Throws if they do not stop in time (the caller then stops the run).
+ * meanwhile, so neither statement can run. Throws if they do not stop in time (the caller then aborts the run and the
+ * barrier is never released).
  */
 async function stopBoth(C, pids, promises, timeoutMs) {
   let done = false;
@@ -249,6 +279,11 @@ async function main() {
 
     allPass = results.every(Boolean);
   } catch (e) {
+    if (e && e.barrierHeld) {
+      // Never release the barrier and never clean up after a failed stop: abort now (the finally block does not run).
+      console.error(MANUAL_CLEANUP_TEXT);
+      process.exit(1);
+    }
     console.error('ERROR', (e.message || String(e)).split('\n')[0].slice(0, 300));
   } finally {
     // Clean-up and proof that nothing is left, even after an error above.
@@ -273,4 +308,4 @@ async function main() {
 if (require.main === module) {
   main();
 }
-module.exports = { guard, race };
+module.exports = { guard, race, BarrierHeldError, MANUAL_CLEANUP_TEXT };

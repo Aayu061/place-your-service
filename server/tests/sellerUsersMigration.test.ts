@@ -236,4 +236,37 @@ describe('seller-users concurrency script (static, no database)', () => {
     expect(log.indexOf('C: SELECT pg_advisory_unlock')).toBeGreaterThan(log.indexOf('B: ROLLBACK'));
     expect(log.indexOf('C: SELECT pg_advisory_unlock')).toBeGreaterThan(log.indexOf('A: ROLLBACK'));
   });
+
+  it('R-25: if A and B cannot be stopped, the barrier is NEVER released and the run aborts (exit 1, clean-up by hand)', async () => {
+    const { race, BarrierHeldError, MANUAL_CLEANUP_TEXT } = createRequire(__filename)(SCRIPT);
+    const log: string[] = [];
+    // A and B wait on the barrier and ignore every cancel (they never settle).
+    const racer = (name: string, pid: number) => ({
+      query: async (sql: string) => {
+        log.push(`${name}: ${sql.split('(')[0].trim()}`);
+        if (sql.startsWith('SELECT pg_backend_pid')) return { rows: [{ p: pid }] };
+        if (sql.startsWith('SELECT pg_advisory_xact_lock_shared')) return new Promise(() => {});
+        return { rows: [] };
+      },
+    });
+    const C = {
+      query: async (sql: string) => {
+        log.push(`C: ${sql.split('(')[0].trim()}`);
+        if (sql.includes('FROM pg_locks')) return { rows: [{ n: 1 }] };
+        return { rows: [] };
+      },
+    };
+    const err = await race(C, racer('A', 11), racer('B', 22), { sql: 'INSERT A', params: [] }, { sql: 'INSERT B', params: [] }, 300)
+      .then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(BarrierHeldError);
+    expect((err as { barrierHeld: boolean }).barrierHeld).toBe(true);
+    expect(log).toContain('C: SELECT pg_cancel_backend');
+    expect(log).not.toContain('C: SELECT pg_advisory_unlock'); // the barrier stays closed
+    expect(log).not.toContain('A: INSERT A');
+    expect(log).not.toContain('B: INSERT B');
+    expect(MANUAL_CLEANUP_TEXT).toMatch(/clean-up must be done by hand/i);
+    // main() aborts at once with exit 1 on this error: no clean-up, so the finally block (which would run cleanup) is skipped.
+    const src = read(SCRIPT);
+    expect(src).toMatch(/if \(e && e\.barrierHeld\) \{[\s\S]{0,200}console\.error\(MANUAL_CLEANUP_TEXT\);\s*process\.exit\(1\);/);
+  });
 });
