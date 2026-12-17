@@ -45,6 +45,9 @@ const envSchema = z.object({
   // New ESS website endpoint that refreshes cached pages (POST, signed with the ESS_WEB key).
   // Unset until the new site is live: refresh events are then skipped.
   ESS_REVALIDATE_URL: z.string().url('ESS_REVALIDATE_URL must be a valid URL').optional(),
+  // The ESS website's origin (https://...). Seller invite links are built on it (S14 R2.1). Unset: invite and
+  // reissue answer 500 "ESS_SITE_URL is not set." before any account is created.
+  ESS_SITE_URL: z.string().url('ESS_SITE_URL must be a valid URL').optional(),
   // Non-production safety switch: comma list of addresses / @domains that may receive real email (see emailTransport).
   EMAIL_ALLOWED_RECIPIENTS: z.string().optional(),
 });
@@ -85,6 +88,7 @@ function loadEnv(): ServerEnv {
     INTEGRATION_SECRET_KEY:
       process.env.INTEGRATION_SECRET_KEY?.trim() || (isTest ? Buffer.alloc(32, 7).toString('base64') : undefined),
     ESS_REVALIDATE_URL: process.env.ESS_REVALIDATE_URL?.trim() || undefined,
+    ESS_SITE_URL: process.env.ESS_SITE_URL?.trim() || undefined,
     EMAIL_ALLOWED_RECIPIENTS: process.env.EMAIL_ALLOWED_RECIPIENTS?.trim() || undefined,
   };
 

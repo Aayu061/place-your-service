@@ -116,3 +116,15 @@ export type SellerStatusBody = z.infer<typeof sellerStatusSchema>;
 export const sellerIdParamSchema = z.object({ id: z.guid() });
 /** The request (web_intakes row) a seller is created from; the id comes only from the path. */
 export const intakeIdParamSchema = z.object({ intakeId: z.guid() });
+
+/** ESS Admin: invite a seller user (S14 R2.1). The seller comes from the path only; unknown fields are refused. */
+export const sellerUserInviteSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().max(254).email('Enter a valid email address'),
+    fullName: requiredText(2, 120),
+    role: z.enum(['OWNER', 'MEMBER']),
+  })
+  .strict();
+export type SellerUserInviteInput = z.infer<typeof sellerUserInviteSchema>;
+
+export const sellerUserParamSchema = z.object({ id: z.guid(), userId: z.guid() });

@@ -30,6 +30,7 @@
   for hashing customer sign-in codes, and live sign-in codes stop working when it changes. Changing it means
   re-sealing the integration keys; plan it, never rotate it casually.
 - `ESS_REVALIDATE_URL`: the ESS website's `/api/revalidate` address
+- `ESS_SITE_URL`: the ESS website's origin (for example `https://extreme-sales-services.vercel.app`, no trailing path). Seller invite links are built on it
 - `PORTAL_ENABLED`: customer website accounts. **Off unless exactly `true`.** See below.
 
 ## Customer website accounts (S11 / S11b)

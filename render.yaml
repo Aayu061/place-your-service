@@ -55,3 +55,6 @@ services:
         sync: false
       - key: ESS_REVALIDATE_URL
         sync: false
+      # The ESS website's origin; seller invite links are built on it (S14 R2.1).
+      - key: ESS_SITE_URL
+        sync: false
