@@ -1,4 +1,5 @@
 import { spawnSync } from 'child_process';
+import { createRequire } from 'module';
 import fs from 'fs';
 import path from 'path';
 
@@ -61,6 +62,16 @@ describe('seller_users migration (static)', () => {
     });
   }
 
+  it('sets postgres as the owner of the five functions explicitly', () => {
+    for (const [name, args] of Object.entries(FUNCTIONS)) {
+      expect(sqlCode, name).toContain(`ALTER FUNCTION public.${name}(${args}) OWNER TO postgres;`);
+    }
+  });
+
+  it('states the READ COMMITTED assumption of the role-separation lock', () => {
+    expect(sql).toMatch(/assumes READ COMMITTED/);
+  });
+
   it('has no dynamic SQL', () => {
     expect(sqlCode).not.toMatch(/EXECUTE\s+format\(/i);
     expect(sqlCode).not.toMatch(/\bEXECUTE\s+('|\$)/i);
@@ -83,7 +94,11 @@ describe('seller_users migration (static)', () => {
     for (const name of ['revoke_seller_user', 'reissue_seller_access']) {
       const fn = fnText(sql, name);
       expect(fn, name).toMatch(/DELETE FROM auth\.sessions WHERE user_id = /);
-      expect(fn, name).toMatch(/sessions_valid_after\s*=\s*now\(\)/);
+      // The stamp is clock_timestamp() in an UPDATE after the DELETE, never now() (the transaction start).
+      const del = fn.indexOf('DELETE FROM auth.sessions');
+      const stamp = fn.search(/sessions_valid_after\s*=\s*clock_timestamp\(\)/);
+      expect(stamp, name).toBeGreaterThan(del);
+      expect(fn, name).not.toMatch(/sessions_valid_after\s*=\s*now\(\)/);
     }
     expect(fnText(sql, 'reissue_seller_access')).toMatch(/INVALID_EXPIRY[\s\S]*22023/);
   });
@@ -176,5 +191,49 @@ describe('seller-users concurrency script (static, no database)', () => {
     const src = read(SCRIPT);
     expect(src).toContain('--confirm-staging-writes');
     expect(src).toMatch(/checkStagingUrl/);
+  });
+
+  it('case 2 passes only when the loser is refused by the rule itself (P0001 with the reason), not by a deadlock or timeout', () => {
+    const src = read(SCRIPT);
+    expect(src).toMatch(/loser\.state === 'P0001'/);
+    expect(src).toMatch(/\['PERSON_HAS_ESS_ROLE', 'PERSON_IS_SELLER_USER'\]\.includes\(loser\.code\)/);
+  });
+
+  it('a race whose barrier times out stops A and B before the barrier opens: nothing of theirs runs or commits', async () => {
+    const { race } = createRequire(__filename)(SCRIPT);
+    const log: string[] = [];
+    // A and B wait on the barrier until C cancels them; the fake pg_locks never shows both waiting (so the race times out).
+    const waiting: Array<(e: Error) => void> = [];
+    const racer = (name: string, pid: number) => ({
+      query: async (sql: string) => {
+        log.push(`${name}: ${sql.split('(')[0].trim()}`);
+        if (sql.startsWith('SELECT pg_backend_pid')) return { rows: [{ p: pid }] };
+        if (sql.startsWith('SELECT pg_advisory_xact_lock_shared')) {
+          return new Promise((_res, rej) => waiting.push(rej));
+        }
+        return { rows: [] };
+      },
+    });
+    const C = {
+      query: async (sql: string, params?: unknown[]) => {
+        log.push(`C: ${sql.split('(')[0].trim()}`);
+        if (sql.includes('FROM pg_locks')) return { rows: [{ n: 1 }] };
+        if (sql.includes('pg_cancel_backend')) {
+          expect(params).toEqual([[11, 22]]);
+          waiting.splice(0).forEach((rej) => rej(Object.assign(new Error('canceling statement due to user request'), { code: '57014' })));
+        }
+        return { rows: [] };
+      },
+    };
+    await expect(race(C, racer('A', 11), racer('B', 22), { sql: 'INSERT A', params: [] }, { sql: 'INSERT B', params: [] }, 300))
+      .rejects.toThrow('no race was started');
+    expect(log).not.toContain('A: INSERT A');
+    expect(log).not.toContain('B: INSERT B');
+    expect(log.filter((l) => l.endsWith('COMMIT'))).toEqual([]);
+    expect(log).toContain('A: ROLLBACK');
+    expect(log).toContain('B: ROLLBACK');
+    // The barrier opens only after both were cancelled.
+    expect(log.indexOf('C: SELECT pg_advisory_unlock')).toBeGreaterThan(log.indexOf('B: ROLLBACK'));
+    expect(log.indexOf('C: SELECT pg_advisory_unlock')).toBeGreaterThan(log.indexOf('A: ROLLBACK'));
   });
 });

@@ -248,28 +248,29 @@ SELECT 'R21DB-23 an INSERT into seller_users without add_seller_user is refused 
        THEN 'PASS' ELSE 'FAIL' END;
 
 -- ===== Sessions and the password flag (R21DB-24 .. 27)
--- Person 11 and person 12 become seller C's users; their membership starts a day back so a move forward is visible.
+-- Person 11 and person 12 become seller C's users; their membership starts a day back so a move forward is visible. The whole
+-- file is one transaction, so now() is its start: a stamp later than now() proves clock_timestamp() (ruling R-23).
 SELECT pg_temp.works(pg_temp.add(4, 11));
 SELECT pg_temp.works(pg_temp.add(4, 12));
 SELECT pg_temp.works(pg_temp.add(4, 13));
 UPDATE public.seller_users SET sessions_valid_after = now() - interval '1 day' WHERE profile_id = pg_temp.p(11)::uuid;
 INSERT INTO r
-SELECT 'R21DB-24 revoke_seller_user moves sessions_valid_after forward and deletes only that person''s auth sessions',
+SELECT 'R21DB-24 revoke_seller_user moves sessions_valid_after forward (past the transaction start: clock_timestamp after the DELETE) and deletes only that person''s auth sessions',
        CASE WHEN pg_temp.n_sessions(11) = '2' AND pg_temp.n_sessions(12) = '1'
              AND pg_temp.works(pg_temp.revoke_sql(11))
              AND pg_temp.n_sessions(11) = '0' AND pg_temp.n_sessions(12) = '1' AND pg_temp.n_sessions(13) = '2'
-             AND pg_temp.cnt(format('profile_id = %L AND revoked_at IS NOT NULL AND revoked_by = %L AND sessions_valid_after > now() - interval ''1 day''',
+             AND pg_temp.cnt(format('profile_id = %L AND revoked_at IS NOT NULL AND revoked_by = %L AND sessions_valid_after > now()',
                                     pg_temp.p(11), pg_temp.p(0))) = '1'
        THEN 'PASS' ELSE 'FAIL' END;
 
 UPDATE public.seller_users SET must_change_password = false, access_expires_at = NULL,
        sessions_valid_after = now() - interval '1 day' WHERE profile_id = pg_temp.p(12)::uuid;
 INSERT INTO r
-SELECT 'R21DB-25 reissue_seller_access sets the flags and a new expiry, moves sessions_valid_after forward and deletes only that person''s auth sessions',
+SELECT 'R21DB-25 reissue_seller_access sets the flags and a new expiry, moves sessions_valid_after forward (past the transaction start) and deletes only that person''s auth sessions',
        CASE WHEN pg_temp.raises(format('SET LOCAL ROLE service_role; SELECT public.reissue_seller_access((SELECT id FROM public.seller_users WHERE profile_id = %L AND revoked_at IS NULL), %L, NULL)', pg_temp.p(12), pg_temp.p(0)), '22023', 'INVALID_EXPIRY%')
              AND pg_temp.works(pg_temp.reissue_sql(12, (now() + interval '24 hours')::text))
              AND pg_temp.n_sessions(12) = '0' AND pg_temp.n_sessions(13) = '2' AND pg_temp.n_sessions(14) = '1'
-             AND pg_temp.cnt(format('profile_id = %L AND revoked_at IS NULL AND must_change_password AND access_expires_at > now() + interval ''23 hours'' AND access_expires_at < now() + interval ''25 hours'' AND sessions_valid_after > now() - interval ''1 day''',
+             AND pg_temp.cnt(format('profile_id = %L AND revoked_at IS NULL AND must_change_password AND access_expires_at > now() + interval ''23 hours'' AND access_expires_at < now() + interval ''25 hours'' AND sessions_valid_after > now()',
                                     pg_temp.p(12))) = '1'
        THEN 'PASS' ELSE 'FAIL' END;
 

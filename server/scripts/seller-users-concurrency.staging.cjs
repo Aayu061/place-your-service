@@ -7,7 +7,8 @@
 //   the checks and the clean-up.
 // Cases (each prints PASS or FAIL; exit code 1 if any FAIL or any test row is left behind):
 //   1. two parallel invites for the 3rd seat of one seller          -> exactly one succeeds (the other: SELLER_USER_LIMIT)
-//   2. a seller invite and an ESS role grant for one person, at once -> exactly one succeeds
+//   2. a seller invite and an ESS role grant for one person, at once -> exactly one succeeds; the other is refused with
+//      P0001 PERSON_HAS_ESS_ROLE or PERSON_IS_SELLER_USER (a deadlock or a timeout is a FAIL)
 //   3. a revoked person is invited again                             -> succeeds (2 rows, 1 active)
 //   4. a person who is active for another seller                     -> refused (PERSON_IS_SELLER_USER)
 // THE CASES COMMIT: this script WRITES TO STAGING (test auth users, profiles, sellers, seller_users, app_role_grants). Every row
@@ -109,7 +110,9 @@ async function leftoverSellerCodes(C) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The race: A and B each run BEGIN; <statement>; COMMIT (ROLLBACK on error) after the barrier opens.
 // ---------------------------------------------------------------------------------------------------------------------
-async function race(C, A, B, stmtA, stmtB) {
+async function race(C, A, B, stmtA, stmtB, timeoutMs = POLL_TIMEOUT_MS) {
+  const pids = [];
+  for (const S of [A, B]) pids.push(Number((await S.query('SELECT pg_backend_pid() AS p')).rows[0].p));
   await C.query('SELECT pg_advisory_lock($1)', [BARRIER_KEY]);
   let held = true;
   const release = async () => { if (held) { held = false; await C.query('SELECT pg_advisory_unlock($1)', [BARRIER_KEY]); } };
@@ -129,12 +132,16 @@ async function race(C, A, B, stmtA, stmtB) {
     const pA = run(A, stmtA);
     const pB = run(B, stmtB);
     // Both must really be waiting on the barrier before it opens (fail closed: no proof, no race).
-    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
     for (;;) {
       const n = Number((await C.query(
         "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND ((classid::bigint << 32) | objid::bigint) = $1", [BARRIER_KEY])).rows[0].n);
       if (n === 2) break;
-      if (Date.now() > deadline) throw new Error('A and B were not both waiting on the barrier: no race was started');
+      if (Date.now() > deadline) {
+        // No race: stop A and B while the barrier is still closed, so neither can commit while the clean-up runs.
+        await stopBoth(C, pids, [pA, pB], timeoutMs);
+        throw new Error('A and B were not both waiting on the barrier: no race was started');
+      }
       await sleep(POLL_MS);
     }
     await release();
@@ -142,6 +149,21 @@ async function race(C, A, B, stmtA, stmtB) {
   } finally {
     await release().catch(() => {});
   }
+}
+
+/**
+ * Cancels A and B (pg_cancel_backend) until both have ended their transaction with ROLLBACK. The barrier stays closed
+ * meanwhile, so neither statement can run. Throws if they do not stop in time (the caller then stops the run).
+ */
+async function stopBoth(C, pids, promises, timeoutMs) {
+  let done = false;
+  const settled = Promise.allSettled(promises).then(() => { done = true; });
+  const stop = Date.now() + timeoutMs;
+  while (!done && Date.now() < stop) {
+    await C.query('SELECT pg_cancel_backend(p) FROM unnest($1::int[]) AS p', [pids]);
+    await Promise.race([settled, sleep(POLL_MS)]);
+  }
+  if (!done) throw new Error('A and B could not be stopped after a failed race: check staging by hand');
 }
 
 const verdict = (name, pass, detail) => {
@@ -193,8 +215,12 @@ async function main() {
         { sql: "INSERT INTO public.app_role_grants (profile_id, role, granted_by) VALUES ($1, 'ESS_STAFF', $2)", params: [person, actor] });
       const asUser = Number((await C.query('SELECT count(*) AS n FROM public.seller_users WHERE profile_id = $1 AND revoked_at IS NULL', [person])).rows[0].n);
       const asRole = Number((await C.query('SELECT count(*) AS n FROM public.app_role_grants WHERE profile_id = $1 AND revoked_at IS NULL', [person])).rows[0].n);
-      results.push(verdict('2 seller invite and ESS role grant at once: exactly one succeeds',
-        rs.filter((r) => r.ok).length === 1 && asUser + asRole === 1, `${describe(rs)} seller_user=${asUser} ess_role=${asRole}`));
+      // The loser must be refused by the role-separation rule itself (P0001), not by a deadlock or a timeout.
+      const loser = rs.find((r) => !r.ok);
+      const refusedForTheRule = Boolean(loser) && loser.state === 'P0001' && ['PERSON_HAS_ESS_ROLE', 'PERSON_IS_SELLER_USER'].includes(loser.code);
+      results.push(verdict('2 seller invite and ESS role grant at once: exactly one succeeds, the other is refused with the reason',
+        rs.filter((r) => r.ok).length === 1 && refusedForTheRule && asUser + asRole === 1,
+        `${describe(rs)}${loser ? ` loser_state=${loser.state}` : ''} seller_user=${asUser} ess_role=${asRole}`));
     }
 
     // Case 3: re-invite after revoke
@@ -247,4 +273,4 @@ async function main() {
 if (require.main === module) {
   main();
 }
-module.exports = { guard };
+module.exports = { guard, race };

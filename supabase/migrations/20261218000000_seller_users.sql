@@ -12,11 +12,15 @@
 --    grant is written out below.
 -- 2. Role separation: a person with an active staff row or an active ESS role (app_role_grants) can never be a seller user,
 --    and the reverse. Both directions take the same per-person advisory lock, so two sessions that try it at the same moment
---    are serialized and the second sees the first one's row.
+--    are serialized and the second sees the first one's row. This assumes READ COMMITTED (the API and PostgREST default): each
+--    statement after the lock takes a fresh snapshot. Under REPEATABLE READ or SERIALIZABLE the waiter would not see the row.
 -- 3. Ending a seller's sessions: revoke_seller_user and reissue_seller_access delete the person's rows in auth.sessions in the
 --    same transaction (GoTrue refresh tokens belong to a session and are deleted with it). seller_session_check is the
 --    per-request check the API calls with the access token's session_id. It needs SELECT and DELETE on auth.sessions for
 --    postgres (checked on staging, 16 Dec); the live release guard re-checks that.
+--    sessions_valid_after is stamped with clock_timestamp() AFTER the DELETE (not now(), the transaction start), so a session
+--    that a sign-in commits while the DELETE runs is still older than the stamp. The service also gives the person a new
+--    random password before reissue, so no later sign-in can use the old password.
 -- 4. activity_logs gets actor_kind and seller_id (old rows stay NULL). ESS_WEB gets the scope seller:access.
 
 -- ============================================================================
@@ -192,13 +196,16 @@ BEGIN
     RAISE EXCEPTION 'UNKNOWN_ACTOR: the actor is not a known profile' USING ERRCODE = '22023';
   END IF;
   UPDATE public.seller_users
-     SET revoked_at = now(), revoked_by = p_actor, sessions_valid_after = now()
+     SET revoked_at = now(), revoked_by = p_actor
    WHERE id = p_user AND revoked_at IS NULL
   RETURNING * INTO v_row;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'NOT_ACTIVE: this seller user is not active' USING ERRCODE = 'P0001';
   END IF;
   DELETE FROM auth.sessions WHERE user_id = v_row.profile_id;
+  -- The stamp is taken after the DELETE (see the header, point 3).
+  UPDATE public.seller_users SET sessions_valid_after = clock_timestamp() WHERE id = v_row.id
+  RETURNING * INTO v_row;
   RETURN v_row;
 END;
 $function$;
@@ -222,13 +229,16 @@ BEGIN
     RAISE EXCEPTION 'INVALID_EXPIRY: the access expiry is required' USING ERRCODE = '22023';
   END IF;
   UPDATE public.seller_users
-     SET must_change_password = true, access_expires_at = p_expires_at, sessions_valid_after = now()
+     SET must_change_password = true, access_expires_at = p_expires_at
    WHERE id = p_user AND revoked_at IS NULL
   RETURNING * INTO v_row;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'NOT_ACTIVE: this seller user is not active' USING ERRCODE = 'P0001';
   END IF;
   DELETE FROM auth.sessions WHERE user_id = v_row.profile_id;
+  -- The stamp is taken after the DELETE (see the header, point 3).
+  UPDATE public.seller_users SET sessions_valid_after = clock_timestamp() WHERE id = v_row.id
+  RETURNING * INTO v_row;
   RETURN v_row;
 END;
 $function$;
@@ -289,6 +299,13 @@ END;
 $function$;
 REVOKE EXECUTE ON FUNCTION public.mark_seller_password_changed(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.mark_seller_password_changed(uuid) TO service_role;
+
+-- The five functions belong to postgres whoever applies this file (the live release check also asserts it).
+ALTER FUNCTION public.add_seller_user(uuid, uuid, text, uuid) OWNER TO postgres;
+ALTER FUNCTION public.revoke_seller_user(uuid, uuid) OWNER TO postgres;
+ALTER FUNCTION public.reissue_seller_access(uuid, uuid, timestamptz) OWNER TO postgres;
+ALTER FUNCTION public.seller_session_check(uuid, uuid) OWNER TO postgres;
+ALTER FUNCTION public.mark_seller_password_changed(uuid) OWNER TO postgres;
 
 -- ============================================================================
 -- 5. Audit columns (old rows stay NULL) and the website's new scope
