@@ -8,6 +8,10 @@ export interface LogActivityParams {
   entityId?: string | null;
   details?: Record<string, unknown>;
   ipAddress?: string | null;
+  /** Who acted (S14 R2.1). Left out for older callers: the column stays NULL. */
+  actorKind?: 'PYS_STAFF' | 'ESS_STAFF' | 'SELLER' | 'SYSTEM';
+  /** The seller the action belongs to, from the session, never from a request body. */
+  sellerId?: string | null;
 }
 
 /**
@@ -42,6 +46,8 @@ export async function logActivity(params: LogActivityParams): Promise<void> {
       entity_id: params.entityId || null,
       details: cleanDetails,
       ip_address: params.ipAddress || null,
+      ...(params.actorKind ? { actor_kind: params.actorKind } : {}),
+      ...(params.sellerId ? { seller_id: params.sellerId } : {}),
     });
 
     if (error) {
