@@ -12,6 +12,7 @@ import { applySellerFilter, assertInScope, resolveSellerFilter, staffScope, type
 import { dueState, type DueState } from './marketplace/workingDays.js';
 import { canClose, canHandover, canQuote, canTransition, OPEN_LINE_STATUSES } from './marketplace/lineRules.js';
 import { buildHandoverText, handoverIncludesEmail } from './marketplace/handover.js';
+import { isSellerUserRefusal, SELLER_USER_NO_ESS_ROLE } from '../utils/roleSeparation.js';
 
 /**
  * ESS admin area (signed /api/v1/ess/admin routes, ESS Admin / ESS Staff session required).
@@ -667,6 +668,7 @@ class EssAdminService {
       .insert({ profile_id: (profile as any).id, role: input.role, granted_by: actor.profileId });
     if (gErr) {
       if ((gErr as any).code === '23505') throw new ConflictError('This person already has that role.');
+      if (isSellerUserRefusal(gErr)) throw new ConflictError(SELLER_USER_NO_ESS_ROLE);
       dbFail('give the role', gErr);
     }
     await logActivity({

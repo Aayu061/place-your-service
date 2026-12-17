@@ -1,10 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
 import { requireSellerUser } from '../../middleware/sellerActor.js';
-import { sendSuccess } from '../../utils/apiResponse.js';
+import { sendError, sendSuccess } from '../../utils/apiResponse.js';
 import { AppError, BadRequestError } from '../../utils/errors.js';
 import { getSupabaseClient } from '../../lib/supabase.js';
 import { logActivity } from '../../services/audit.service.js';
+import { isSellerPortalEnabled } from '../../services/marketplace/sellerPortal.js';
+import { SELLER_USER_ENTITY } from '../../services/marketplace/sellerUsers.service.js';
 import { logger } from '../../utils/logger.js';
 import { sellerPasswordSchema } from '../../validators/sellerPortal.validator.js';
 
@@ -30,9 +32,19 @@ essSellerRouter.use((_req, res, next) => {
 const signed = requireIntegrationClient('seller:access');
 const firstAccess = { allowBeforePasswordChange: true, allowSuspended: true } as const;
 
+// Every route, now and later, needs the signed ESS request, and then the switch: off, every path under /seller answers
+// 503 before any session lookup (requireSellerUser keeps its own check as a backstop).
+essSellerRouter.use(signed);
+essSellerRouter.use((_req, res, next) => {
+  if (!isSellerPortalEnabled()) {
+    sendError(res, 503, 'SELLER_PORTAL_DISABLED', 'The seller area is not available yet.');
+    return;
+  }
+  next();
+});
+
 essSellerRouter.get(
   '/me',
-  signed,
   requireSellerUser(firstAccess),
   wrap(async (req, res) => {
     const a = req.sellerActor!;
@@ -58,13 +70,17 @@ function limitBody(req: Request, _res: Response, next: NextFunction): void {
   next();
 }
 
+/**
+ * The FIRST password only (after an invite or a reissue). Once it is set this route refuses (409): changing a known
+ * password needs the current one, which is a later phase.
+ */
 essSellerRouter.post(
   '/password',
-  signed,
   requireSellerUser(firstAccess),
   limitBody,
   wrap(async (req, res) => {
     const a = req.sellerActor!;
+    if (!a.mustChangePassword) throw new AppError(409, 'PASSWORD_ALREADY_SET', 'Your password is already set.');
     // 400 with a fixed message from the schema; the value itself is never in it.
     const parsed = sellerPasswordSchema.safeParse(req.body);
     if (!parsed.success) throw new BadRequestError(parsed.error.issues[0]?.message ?? 'Please check the password and try again.');
@@ -86,7 +102,7 @@ essSellerRouter.post(
       actorKind: 'SELLER',
       sellerId: a.sellerId,
       action: 'SELLER_PASSWORD_SET',
-      entityType: 'ESS_SELLER_USER',
+      entityType: SELLER_USER_ENTITY,
       entityId: a.sellerUserId,
     });
     return sendSuccess(res, { ok: true });

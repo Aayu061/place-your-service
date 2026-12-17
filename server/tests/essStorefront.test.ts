@@ -54,6 +54,10 @@ function query(table: string) {
         if (table === 'app_role_grants' && rows().some((r) => r.profile_id === it.profile_id && r.role === it.role && !r.revoked_at)) {
           return { data: null, error: { code: '23505', message: 'duplicate' } };
         }
+        // Stand-in for trg_app_role_grants_not_seller_user (S14 R2.1).
+        if (table === 'app_role_grants' && (db.__sellerUserProfiles as unknown as string[] | undefined)?.includes(it.profile_id)) {
+          return { data: null, error: { code: 'P0001', message: 'PERSON_IS_SELLER_USER: this person is an active seller user and cannot have an ESS role' } };
+        }
         if (table === 'web_intake_items' && db.__failItems) return { data: null, error: { code: '23514', message: 'boom' } };
         const row =
           table === 'web_intakes'
@@ -685,6 +689,15 @@ describe('ESS admin area', () => {
     db.app_role_grants.push({ id: '1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d', profile_id: 'ess-staff-user', role: 'ESS_ADMIN', revoked_at: null });
     const self = await signed('delete', '/api/v1/ess/admin/users/1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d', undefined, asActor('staff-token'));
     expect(self.status).toBe(400);
+  });
+
+  it('an ESS role for a person who is a seller user is refused with the plain reason (409), never a 500 or the database text', async () => {
+    (db as any).__sellerUserProfiles = ['nobody-user'];
+    const res = await signed('post', '/api/v1/ess/admin/users', { email: 'nobody@ess.test', role: 'ESS_STAFF' }, asActor('admin-token'));
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe('This person is a seller user and cannot have an ESS role.');
+    expect(JSON.stringify(res.body)).not.toContain('PERSON_IS_SELLER_USER');
+    expect(db.app_role_grants.some((g) => g.profile_id === 'nobody-user')).toBe(false);
   });
 });
 

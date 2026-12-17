@@ -30,11 +30,16 @@ declare module 'express-serve-static-core' {
 export interface RequireSellerUserOptions {
   /** Let a person who still has to set their first password through (only /me and /password). */
   allowBeforePasswordChange?: boolean;
-  /** Let a person of a SUSPENDED seller through (read-only routes). */
+  /**
+   * Let a person of a seller that is not ACTIVE (SUSPENDED, PENDING_REVIEW or REJECTED) through: only /me and /password,
+   * so the person sees why and can still finish their first password.
+   */
   allowSuspended?: boolean;
 }
 
 const EXPIRED = 'Your session has expired. Please sign in again.';
+const SUSPENDED = 'Your seller account is suspended.';
+const NOT_ACTIVE = 'Your seller account is not active.';
 
 /** The seller id for services always comes from the session, never from the body, query or path. */
 export function sellerScopeOf(actor: SellerActor): SellerScope {
@@ -120,14 +125,16 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
       const m = member as any;
       const mustChangePassword = m.must_change_password === true;
       const accessExpiresAt: string | null = m.access_expires_at ?? null;
-      if (mustChangePassword && accessExpiresAt && Date.now() > new Date(accessExpiresAt).getTime()) {
+      // A first password is due: only inside the window of a link that was delivered. No window (the link step never
+      // finished, NOT_DELIVERED) is closed too: fail closed until ESS reissues.
+      if (mustChangePassword && (!accessExpiresAt || !(Date.now() <= new Date(accessExpiresAt).getTime()))) {
         throw new AppError(403, 'ACCESS_EXPIRED', 'Your first-access link has expired. Ask ESS to send a new one.');
       }
       if (mustChangePassword && !opts.allowBeforePasswordChange) {
         throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', 'Please set your password first.');
       }
-      if (seller.status === 'SUSPENDED' && !opts.allowSuspended) {
-        throw new ForbiddenError('Your seller account is suspended.');
+      if (seller.status !== 'ACTIVE' && !opts.allowSuspended) {
+        throw new ForbiddenError(seller.status === 'SUSPENDED' ? SUSPENDED : NOT_ACTIVE);
       }
 
       req.sellerActor = {
@@ -143,7 +150,13 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
       };
       next();
     } catch (err) {
-      next(err);
+      if (err instanceof AppError) {
+        next(err);
+        return;
+      }
+      // Anything unexpected (a thrown network error, a rejected query) is a refusal too: 401, never a 500.
+      logger.warn('Seller session check failed', { stage: 'UNEXPECTED' });
+      next(new UnauthorizedError(EXPIRED));
     }
   };
 }

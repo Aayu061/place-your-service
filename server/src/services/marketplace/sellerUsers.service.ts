@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { getSupabaseClient } from '../../lib/supabase.js';
 import { env } from '../../config/env.js';
 import { AppError, ConflictError, NotFoundError } from '../../utils/errors.js';
@@ -12,20 +13,23 @@ import type { SellerUserInviteInput } from '../../validators/seller.validator.js
  *
  * The seller_users table is written only by the Task 1 functions (add_seller_user, reissue_seller_access,
  * revoke_seller_user). Invitation is the one-time link only: Supabase generateLink({ type: 'recovery' }) gives a
- * hashed_token that ESS-web verifies; no password is ever set or shown here.
+ * hashed_token that ESS-web verifies. Before each link the person's password is replaced with a random one that nobody
+ * ever sees (not logged, not returned, not kept), so a password someone knew stops working; no password is ever shown.
  *
- * Secrets: the link, its token_hash and any raw generateLink answer never go into a log, an activity row, an error
- * message or a thrown error. Failures are logged as { stage, sellerId, profileId? } only.
+ * Secrets: the link, its token_hash, the random password and any raw generateLink answer never go into a log, an
+ * activity row, an error message or a thrown error. Failures are logged as { stage, sellerId, profileId? } only.
  */
 
-const ENTITY = 'SELLER_USER';
+/** The activity_logs entity type for a seller_users row (one value everywhere, so one person's history stays together). */
+export const SELLER_USER_ENTITY = 'SELLER_USER';
+const ENTITY = SELLER_USER_ENTITY;
 const INVITE_MARKER = 'SELLER_INVITE';
 const ACCESS_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const COLUMNS =
   'id, profile_id, seller_id, role, granted_at, revoked_at, must_change_password, access_expires_at';
 
-type Stage = 'AUTH_USER' | 'MEMBERSHIP' | 'LINK';
+type Stage = 'AUTH_USER' | 'MEMBERSHIP' | 'PASSWORD' | 'LINK';
 type Role = 'OWNER' | 'MEMBER';
 
 interface UserRow {
@@ -185,8 +189,12 @@ async function removeCreatedUser(userId: string): Promise<void> {
 }
 
 /**
- * Makes the one-time link and stamps the 24 hour first-access window (reissue_seller_access also ends old sessions).
- * The link is made first: if it cannot be made, nothing changes for the person. Returns the link; nothing here is logged.
+ * Rotate, link, stamp:
+ * 1. a new random password (nobody ever sees it), so any old password, or one someone learned, stops working;
+ * 2. the one-time link;
+ * 3. the 24 hour first-access window (reissue_seller_access also ends every old session).
+ * If step 1 fails nothing has changed. If step 2 fails only the password has changed (nobody knew the new one).
+ * Returns the link; nothing here is logged.
  */
 async function deliverLink(
   sellerId: string,
@@ -197,6 +205,18 @@ async function deliverLink(
 ): Promise<{ row: UserRow; setPasswordLink: string; expiresAt: string }> {
   const origin = siteOrigin();
   const supabase = getSupabaseClient();
+
+  let rotated = false;
+  try {
+    const { error } = await supabase.auth.admin.updateUserById(row.profile_id, { password: randomBytes(32).toString('base64url') });
+    rotated = !error;
+  } catch {
+    rotated = false;
+  }
+  if (!rotated) {
+    logStage('PASSWORD', sellerId, row.profile_id);
+    throw serverError(failureText);
+  }
 
   let hashedToken: string | undefined;
   try {
@@ -231,6 +251,77 @@ async function deliverLink(
   };
 }
 
+/** Supabase's answer for an email that already has an auth account (the code first; the text only as a fallback). */
+function isEmailTaken(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  if (error.code === 'email_exists') return true;
+  return /already|registered|exists/i.test(error.message ?? '');
+}
+
+/**
+ * A new auth account (no password, invite marker) and its profile. 'EXISTS' when Supabase says the email already has
+ * an account. If the profile cannot be saved, the new account is removed again.
+ */
+async function createInvitedAccount(email: string, fullName: string, sellerId: string): Promise<ProfileRow | 'EXISTS'> {
+  const supabase = getSupabaseClient();
+  let created: { id: string } | null = null;
+  let createError: { code?: string; message?: string } | null = null;
+  try {
+    const res = await supabase.auth.admin.createUser({
+      email,
+      email_confirm: true,
+      app_metadata: { created_for: INVITE_MARKER },
+      user_metadata: { full_name: fullName },
+    });
+    created = res.data?.user ? { id: res.data.user.id } : null;
+    createError = res.error ? { code: (res.error as { code?: string }).code, message: res.error.message } : created ? null : { message: 'no user' };
+  } catch {
+    createError = { message: 'failed' };
+  }
+  if (createError || !created) {
+    if (isEmailTaken(createError)) return 'EXISTS';
+    logStage('AUTH_USER', sellerId);
+    throw serverError('Could not create the account.');
+  }
+  const { data: saved, error: profileError } = await supabase
+    .from('profiles')
+    .upsert({ id: created.id, email, full_name: fullName }, { onConflict: 'id' })
+    .select('id, email, full_name')
+    .single();
+  if (profileError || !saved) {
+    logStage('AUTH_USER', sellerId, created.id);
+    await removeCreatedUser(created.id);
+    throw serverError('Could not create the account.');
+  }
+  return saved as ProfileRow;
+}
+
+/**
+ * For an account that already existed: the row of a half-finished invite to this seller (a retry finishes it), or null
+ * when the account carries the invite marker and has no membership (add it). Anything else is refused.
+ */
+async function pendingRowFor(profile: ProfileRow, sellerId: string): Promise<UserRow | null> {
+  const existing = await activeMembership(profile.id);
+  if (existing) {
+    // A retry or a second press: the person was added here but has not set a password yet. Do not add again.
+    if (existing.seller_id !== sellerId || !existing.must_change_password) throw new ConflictError(REFUSALS.PERSON_IS_SELLER_USER);
+    return existing;
+  }
+  let marker: unknown;
+  try {
+    const { data, error } = await getSupabaseClient().auth.admin.getUserById(profile.id);
+    if (error || !data?.user) throw new Error('lookup');
+    marker = (data.user.app_metadata as Record<string, unknown> | undefined)?.created_for;
+  } catch {
+    logStage('AUTH_USER', sellerId, profile.id);
+    throw serverError('Could not check the account.');
+  }
+  if (marker !== INVITE_MARKER) {
+    throw new ConflictError((await holdsStaffOrEssRole(profile.id)) ? STAFF_TEXT : OTHER_ACCOUNT_TEXT);
+  }
+  return null;
+}
+
 class SellerUsersService {
   async list(sellerId: string): Promise<SellerUserView[]> {
     await loadSeller(sellerId);
@@ -255,61 +346,21 @@ class SellerUsersService {
 
     let profile = await findProfileByEmail(email, sellerId);
     let createdUserId: string | null = null;
-    let row: UserRow | null = null;
 
-    if (profile) {
-      const existing = await activeMembership(profile.id);
-      if (existing) {
-        // A retry or a second press: the person was added here but has not set a password yet. Do not add again.
-        if (existing.seller_id !== sellerId || !existing.must_change_password) throw new ConflictError(REFUSALS.PERSON_IS_SELLER_USER);
-        row = existing;
+    if (!profile) {
+      const made = await createInvitedAccount(email, input.fullName, sellerId);
+      if (made === 'EXISTS') {
+        // Another press for the same email may have made the account a moment ago: read the profile once more.
+        profile = await findProfileByEmail(email, sellerId);
+        if (!profile) throw new ConflictError(OTHER_ACCOUNT_TEXT);
       } else {
-        let marker: unknown;
-        try {
-          const { data, error } = await supabase.auth.admin.getUserById(profile.id);
-          if (error || !data?.user) throw new Error('lookup');
-          marker = (data.user.app_metadata as Record<string, unknown> | undefined)?.created_for;
-        } catch {
-          logStage('AUTH_USER', sellerId, profile.id);
-          throw serverError('Could not check the account.');
-        }
-        if (marker !== INVITE_MARKER) {
-          throw new ConflictError((await holdsStaffOrEssRole(profile.id)) ? STAFF_TEXT : OTHER_ACCOUNT_TEXT);
-        }
+        profile = made;
+        createdUserId = made.id;
       }
-    } else {
-      let created: { id: string } | null = null;
-      let createError: { message?: string } | null = null;
-      try {
-        const res = await supabase.auth.admin.createUser({
-          email,
-          email_confirm: true,
-          app_metadata: { created_for: INVITE_MARKER },
-          user_metadata: { full_name: input.fullName },
-        });
-        created = res.data?.user ? { id: res.data.user.id } : null;
-        createError = res.error ?? (created ? null : { message: 'no user' });
-      } catch {
-        createError = { message: 'failed' };
-      }
-      if (createError || !created) {
-        if (/already|registered|exists/i.test(createError?.message ?? '')) throw new ConflictError(OTHER_ACCOUNT_TEXT);
-        logStage('AUTH_USER', sellerId);
-        throw serverError('Could not create the account.');
-      }
-      createdUserId = created.id;
-      const { data: saved, error: profileError } = await supabase
-        .from('profiles')
-        .upsert({ id: created.id, email, full_name: input.fullName }, { onConflict: 'id' })
-        .select('id, email, full_name')
-        .single();
-      if (profileError || !saved) {
-        logStage('AUTH_USER', sellerId, created.id);
-        await removeCreatedUser(created.id);
-        throw serverError('Could not create the account.');
-      }
-      profile = saved as ProfileRow;
     }
+
+    // An account this call did not create: a half-finished invite of this seller is finished, anything else is refused.
+    let row: UserRow | null = createdUserId ? null : await pendingRowFor(profile, sellerId);
 
     if (!row) {
       const { data, error } = await supabase.rpc('add_seller_user', {
@@ -320,8 +371,10 @@ class SellerUsersService {
       });
       if (error || !data) {
         logStage('MEMBERSHIP', sellerId, profile.id);
-        if (createdUserId) await removeCreatedUser(createdUserId);
         const code = refusalCode(error);
+        // PERSON_IS_SELLER_USER for an account made a moment ago means another press has just added it: it is a live
+        // member now, so it is not removed.
+        if (createdUserId && code !== 'PERSON_IS_SELLER_USER') await removeCreatedUser(createdUserId);
         if (code && REFUSALS[code]) throw new ConflictError(REFUSALS[code]);
         throw serverError('Could not add the seller user.');
       }
@@ -379,7 +432,14 @@ class SellerUsersService {
       entityId: row.id,
       details: {},
     });
-    return toView(data as unknown as UserRow, await loadProfile(row.profile_id));
+    // The revoke is done: a failed profile read only leaves the name and email out of the answer.
+    let profile: ProfileRow | null = null;
+    try {
+      profile = await loadProfile(row.profile_id);
+    } catch {
+      logStage('MEMBERSHIP', sellerId, row.profile_id);
+    }
+    return toView(data as unknown as UserRow, profile);
   }
 }
 

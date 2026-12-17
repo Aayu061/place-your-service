@@ -328,8 +328,11 @@ const MATRIX: MatrixRow[] = [
 ];
 
 /**
- * Actions on seller data that only ESS staff may take, never a seller login (R2). Each refuses a SELLER scope (or a
- * non-admin actor) before reading or writing anything; the tests below prove it.
+ * Actions on seller data that only ESS staff may take, never a seller login (R2). The sellers and listings entries refuse a
+ * SELLER scope (or a non-admin actor) before reading or writing anything; the tests below prove it.
+ * The sellerUsersService entries are different: they take no scope or actor check of their own. Only their ESS Admin
+ * routes (requireEssRole ESS_ADMIN) protect them, so they must never be called from a seller route. (invite and reissue
+ * are not matched by OPERATION_NAME, but the same holds for them.)
  */
 const STAFF_ONLY: Record<string, string> = {
   'sellersService.create': 'adds a seller: requireStaffScope refuses a SELLER scope (403) before any read or write',

@@ -461,5 +461,62 @@ describe('Staff Management API (/api/v1/staff)', () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.staff.isActive).toBe(false);
     });
+
+    it('reactivating a person who is now a seller user is refused with the plain reason (409), never the database text', async () => {
+      const targetStaffId = '33333333-3333-3333-3333-333333333333';
+      const mockSupabase = {
+        auth: {
+          getUser: vi.fn().mockResolvedValue({ data: { user: mockAdminUser }, error: null }),
+        },
+        from: vi.fn().mockImplementation((table: string) => {
+          if (table === 'profiles') {
+            return {
+              select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
+              single: vi.fn().mockResolvedValue({ data: mockAdminProfile, error: null }),
+            };
+          }
+          if (table === 'staff') {
+            return {
+              select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockImplementation((col: string, val: string) => {
+                if (col === 'id' && val === targetStaffId) {
+                  return {
+                    single: vi.fn().mockResolvedValue({
+                      data: {
+                        id: targetStaffId, profile_id: 'seller-person', role: 'STAFF', is_active: false,
+                        created_at: new Date().toISOString(), updated_at: new Date().toISOString(), profiles: mockStaffProfile,
+                      },
+                      error: null,
+                    }),
+                  };
+                }
+                return { single: vi.fn().mockResolvedValue({ data: mockAdminStaff, error: null }) };
+              }),
+              update: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({
+                  error: { code: 'P0001', message: 'PERSON_IS_SELLER_USER: this person is an active seller user and cannot be staff' },
+                }),
+              }),
+            };
+          }
+          if (table === 'activity_logs') {
+            return { insert: vi.fn().mockResolvedValue({ error: null }) };
+          }
+          return {};
+        }),
+      } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>;
+
+      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
+
+      const res = await request(app)
+        .patch(`/api/v1/staff/${targetStaffId}/status`)
+        .set('Authorization', adminAuthToken)
+        .send({ isActive: true });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toBe('This person is a seller user and cannot be staff.');
+      expect(JSON.stringify(res.body)).not.toContain('PERSON_IS_SELLER_USER');
+    });
   });
 });

@@ -145,6 +145,75 @@ describe('requireSellerUser', () => {
     expect(res.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
   });
 
+  it('I-1: a first password due with no window (the link was never delivered) -> 403 ACCESS_EXPIRED, also on first-access routes', async () => {
+    for (const path of ['/default', '/first-access', '/susp-ok']) {
+      const res = await probe(path, TOKENS.notDelivered);
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('ACCESS_EXPIRED');
+    }
+  });
+
+  it('M-3: a seller in PENDING_REVIEW or REJECTED is refused like a suspended one, and let through with allowSuspended', async () => {
+    for (const t of [TOKENS.pending, TOKENS.rejected]) {
+      const refused = await probe('/default', t);
+      expect(refused.status).toBe(403);
+      expect(refused.body.error.message).toBe('Your seller account is not active.');
+      expect((await probe('/susp-ok', t)).status).toBe(200);
+    }
+  });
+
+  it('T2-6: former (inactive) staff are not locked out', async () => {
+    expect((await probe('/default', TOKENS.formerStaff)).status).toBe(200);
+  });
+
+  it('T2-6: a missing seller row -> 403', async () => {
+    fake.db.sellers = fake.db.sellers.filter((x) => x.id !== 'sel-1');
+    const res = await probe('/default', TOKENS.owner);
+    expect(res.status).toBe(403);
+    expect(res.body.error.message).toBe(NO_ACCESS);
+  });
+
+  it.each(['sellers', 'staff', 'app_role_grants', 'profiles'])('T2-6: the %s query answering an error -> 401', async (table) => {
+    const client: any = vi.mocked(getSupabaseClient)();
+    vi.mocked(getSupabaseClient).mockReturnValue({
+      ...client,
+      from: (t: string) => {
+        if (t !== table) return client.from(t);
+        const failing: any = { then: (res: any) => res({ data: null, error: { message: 'down' } }) };
+        for (const m of ['select', 'eq', 'is']) failing[m] = () => failing;
+        failing.maybeSingle = async () => ({ data: null, error: { message: 'down' } });
+        return failing;
+      },
+    });
+    const res = await probe('/default', TOKENS.owner);
+    expect(res.status).toBe(401);
+    expect(res.body.error.message).toBe(EXPIRED);
+  });
+
+  it('T2-2: getUser throwing (a network error) -> 401, not 500', async () => {
+    fake.getUser.mockRejectedValueOnce(new Error('fetch failed'));
+    const res = await probe('/default', TOKENS.owner);
+    expect(res.status).toBe(401);
+    expect(res.body.error.message).toBe(EXPIRED);
+  });
+
+  it('T2-2: a query that rejects instead of answering -> 401, not 500', async () => {
+    const client: any = vi.mocked(getSupabaseClient)();
+    vi.mocked(getSupabaseClient).mockReturnValue({
+      ...client,
+      from: (t: string) => {
+        if (t !== 'staff') return client.from(t);
+        const failing: any = { then: (_res: any, rej: any) => rej(new Error('socket hang up')) };
+        for (const m of ['select', 'eq', 'is']) failing[m] = () => failing;
+        failing.maybeSingle = async () => { throw new Error('socket hang up'); };
+        return failing;
+      },
+    });
+    const res = await probe('/default', TOKENS.owner);
+    expect(res.status).toBe(401);
+    expect(res.body.error.message).toBe(EXPIRED);
+  });
+
   it('a person of a SUSPENDED seller: refused without allowSuspended, let through with it', async () => {
     const refused = await probe('/default', TOKENS.suspended);
     expect(refused.status).toBe(403);
@@ -279,9 +348,35 @@ describe('POST /api/v1/ess/seller/password', () => {
     expectNoSecrets(res, PASSWORD, TOKENS.fresh);
   });
 
-  it('the seller id in the audit row is the session\'s, not the request\'s', async () => {
-    await post(TOKENS.suspended, { password: PASSWORD }); // a suspended seller may still set a password
-    expect(fake.db.activity_logs[0].seller_id).toBe('sel-2');
+  it('the seller id in the audit row is the session\'s, not the request\'s; one entity type (M-1)', async () => {
+    // a suspended seller's new user may still set their first password
+    Object.assign(fake.db.seller_users.find((u) => u.id === 'su-3')!, { must_change_password: true, access_expires_at: new Date(Date.now() + 3600_000).toISOString() });
+    expect((await post(TOKENS.suspended, { password: PASSWORD })).status).toBe(200);
+    expect(fake.db.activity_logs[0]).toMatchObject({ seller_id: 'sel-2', entity_type: 'SELLER_USER', entity_id: 'su-3' });
+  });
+
+  it('I-2: once the first password is set, the route answers 409 PASSWORD_ALREADY_SET and calls nothing', async () => {
+    const res = await post(TOKENS.owner, { password: PASSWORD });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatchObject({ code: 'PASSWORD_ALREADY_SET', message: 'Your password is already set.' });
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(fake.updateUserById).not.toHaveBeenCalled();
+    expect(fake.rpc).not.toHaveBeenCalledWith('mark_seller_password_changed', expect.anything());
+    expect(fake.db.activity_logs).toHaveLength(0);
+    expectNoSecrets(res, PASSWORD, TOKENS.owner);
+  });
+
+  it('T2-3: 72 characters but more than 72 bytes -> 400 with a plain reason, never echoed', async () => {
+    const password = 'é'.repeat(40); // 40 characters, 80 bytes
+    const res = await post(TOKENS.fresh, { password });
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toBe('This password is too long. Some characters count as more than one.');
+    expect(fake.updateUserById).not.toHaveBeenCalled();
+    expectNoSecrets(res, password, TOKENS.fresh);
+  });
+
+  it('T2-3: exactly 72 bytes is accepted', async () => {
+    expect((await post(TOKENS.fresh, { password: 'ab'.repeat(36) })).status).toBe(200);
   });
 
   it('switch off -> 503, nothing changed', async () => {

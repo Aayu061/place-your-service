@@ -26,6 +26,10 @@ export const TOKENS = {
   grantToo: fakeJwt({ sub: 'u-grant', session_id: 'sess-grant' }),
   essStaff: fakeJwt({ sub: 'u-ess', session_id: 'sess-ess' }),
   expired: fakeJwt({ sub: 'u-expired', session_id: 'sess-expired' }),
+  notDelivered: fakeJwt({ sub: 'u-nd', session_id: 'sess-nd' }),
+  pending: fakeJwt({ sub: 'u-pending', session_id: 'sess-pending' }),
+  rejected: fakeJwt({ sub: 'u-rejected', session_id: 'sess-rejected' }),
+  formerStaff: fakeJwt({ sub: 'u-former', session_id: 'sess-former' }),
 };
 
 const QUERY = (db: Record<string, Row[]>, table: string) => {
@@ -84,10 +88,16 @@ export function installSellerDb(): SellerFake {
       { id: 'u-grant', full_name: 'Grant', email: 'grant@seller.test' },
       { id: 'u-ess', full_name: 'ESS Staff', email: 'ess@ess.test' },
       { id: 'u-expired', full_name: 'Late', email: 'late@seller.test' },
+      { id: 'u-nd', full_name: 'Not Delivered', email: 'nd@seller.test' },
+      { id: 'u-pending', full_name: 'Pending Seller', email: 'pending@seller.test' },
+      { id: 'u-rejected', full_name: 'Rejected Seller', email: 'rejected@seller.test' },
+      { id: 'u-former', full_name: 'Former Staff', email: 'former@seller.test' },
     ],
     sellers: [
       { id: 'sel-1', seller_code: 'SEL-0001', legal_name: 'Acme Traders Pvt Ltd', trade_name: 'Acme', status: 'ACTIVE' },
       { id: 'sel-2', seller_code: 'SEL-0002', legal_name: 'Other Co', trade_name: null, status: 'SUSPENDED' },
+      { id: 'sel-3', seller_code: 'SEL-0003', legal_name: 'Waiting Co', trade_name: null, status: 'PENDING_REVIEW' },
+      { id: 'sel-4', seller_code: 'SEL-0004', legal_name: 'Refused Co', trade_name: null, status: 'REJECTED' },
     ],
     seller_users: [
       { id: 'su-1', profile_id: 'u-owner', seller_id: 'sel-1', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
@@ -97,10 +107,15 @@ export function installSellerDb(): SellerFake {
       { id: 'su-5', profile_id: 'u-both', seller_id: 'sel-1', role: 'MEMBER', must_change_password: false, access_expires_at: null, revoked_at: null },
       { id: 'su-6', profile_id: 'u-grant', seller_id: 'sel-1', role: 'MEMBER', must_change_password: false, access_expires_at: null, revoked_at: null },
       { id: 'su-7', profile_id: 'u-expired', seller_id: 'sel-1', role: 'MEMBER', must_change_password: true, access_expires_at: new Date(Date.now() - 3600_000).toISOString(), revoked_at: null },
+      { id: 'su-8', profile_id: 'u-nd', seller_id: 'sel-1', role: 'MEMBER', must_change_password: true, access_expires_at: null, revoked_at: null },
+      { id: 'su-9', profile_id: 'u-pending', seller_id: 'sel-3', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
+      { id: 'su-10', profile_id: 'u-rejected', seller_id: 'sel-4', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
+      { id: 'su-11', profile_id: 'u-former', seller_id: 'sel-1', role: 'MEMBER', must_change_password: false, access_expires_at: null, revoked_at: null },
     ],
     staff: [
       { id: 'st-1', profile_id: 'u-both', role: 'TECHNICIAN', is_active: true },
       { id: 'st-2', profile_id: 'u-ess', role: 'ADMIN', is_active: true },
+      { id: 'st-3', profile_id: 'u-former', role: 'TECHNICIAN', is_active: false },
     ],
     app_role_grants: [{ id: 'g1', profile_id: 'u-grant', role: 'ESS_STAFF', revoked_at: null }],
     activity_logs: [],

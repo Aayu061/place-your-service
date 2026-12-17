@@ -26,9 +26,13 @@ const SECRETS = ['hash-', 'ACTION-LINK-SECRET', 'EMAIL-OTP-SECRET', '/seller/wel
 
 type Row = Record<string, any>;
 let db: Record<string, Row[]>;
-let authUsers: Map<string, { id: string; email: string; app_metadata: Record<string, unknown> }>;
-let counters: { createUser: number; generateLink: number; deleteUser: number; add: number; reissue: number; revoke: number };
-let fail: { createUser?: boolean; profileUpsert?: boolean; add?: string; deleteUser?: boolean; generateLink?: boolean; reissue?: string; revoke?: string; getUserById?: boolean };
+let authUsers: Map<string, { id: string; email: string; app_metadata: Record<string, unknown>; password?: string }>;
+let counters: { createUser: number; generateLink: number; deleteUser: number; add: number; reissue: number; revoke: number; rotate: number };
+let fail: { createUser?: boolean; profileUpsert?: boolean; add?: string; deleteUser?: boolean; generateLink?: boolean; reissue?: string; revoke?: string; getUserById?: boolean; rotate?: boolean; profileSelect?: boolean };
+/** The order of the three delivery steps: 'rotate' (new random password), 'link', 'stamp' (reissue_seller_access). */
+let order: string[];
+/** Every random password the service set: none may ever reach a log, an activity row or an error. */
+let rotatedPasswords: string[];
 let logged: string[];
 let nextId: number;
 let linkSeq: number;
@@ -60,6 +64,7 @@ function query(table: string) {
       else rows().push({ ...payload });
       return { data: rows().find((r) => r.id === payload.id), error: null };
     }
+    if (op === 'select' && table === 'profiles' && fail.profileSelect) return { data: null, error: { message: 'profiles down' } };
     const matched = rows().filter((r) => filters.every((f) => f(r)));
     if (op === 'update') matched.forEach((r) => Object.assign(r, payload));
     return { data: matched, error: null };
@@ -104,6 +109,7 @@ function rpc(fn: string, a: any) {
   }
   if (fn === 'reissue_seller_access') {
     counters.reissue++;
+    order.push('stamp');
     if (fail.reissue) return refuse(fail.reissue);
     const row = db.seller_users.find((u) => u.id === a.p_user && active(u));
     if (!row) return refuse('NOT_ACTIVE');
@@ -146,8 +152,18 @@ const auth = {
       db.profiles = db.profiles.filter((p) => p.id !== id);
       return { data: {}, error: null };
     }),
+    updateUserById: vi.fn(async (id: string, attrs: any) => {
+      counters.rotate++;
+      order.push('rotate');
+      rotatedPasswords.push(attrs.password);
+      if (fail.rotate) return { data: { user: null }, error: { message: `password rejected: ${attrs.password}` } };
+      const u = authUsers.get(id);
+      if (u) u.password = attrs.password;
+      return { data: { user: { id } }, error: null };
+    }),
     generateLink: vi.fn(async (a: any) => {
       counters.generateLink++;
+      order.push('link');
       if (fail.generateLink) return { data: null, error: { message: 'link failed' } };
       return {
         data: {
@@ -163,8 +179,10 @@ const auth = {
 function install() {
   nextId = 100;
   linkSeq = 0;
-  counters = { createUser: 0, generateLink: 0, deleteUser: 0, add: 0, reissue: 0, revoke: 0 };
+  counters = { createUser: 0, generateLink: 0, deleteUser: 0, add: 0, reissue: 0, revoke: 0, rotate: 0 };
   fail = {};
+  order = [];
+  rotatedPasswords = [];
   logged = [];
   authUsers = new Map();
   tokens = {};
@@ -215,7 +233,7 @@ function expectNoSecrets(thrown: unknown[] = []) {
     activity: db.activity_logs.map((r) => r.details),
     thrown: thrown.map((e: any) => ({ message: e?.message, code: e?.code, details: e?.details })),
   });
-  for (const s of SECRETS) expect(everything).not.toContain(s);
+  for (const s of [...SECRETS, ...rotatedPasswords]) expect(everything).not.toContain(s);
 }
 
 beforeEach(() => {
@@ -249,7 +267,7 @@ describe('invite', () => {
     expect(members()).toHaveLength(2);
     expect(db.profiles.find((p) => p.email === 'new@seller.test')).toMatchObject({ full_name: 'New Person' });
     expect(db.activity_logs).toHaveLength(1);
-    expect(db.activity_logs[0]).toMatchObject({ action: 'SELLER_USER_INVITED', actor_profile_id: 'admin-1', seller_id: SELLER, actor_kind: 'ESS_STAFF', details: { role: 'MEMBER', email: 'new@seller.test' } });
+    expect(db.activity_logs[0]).toMatchObject({ action: 'SELLER_USER_INVITED', entity_type: 'SELLER_USER', actor_profile_id: 'admin-1', seller_id: SELLER, actor_kind: 'ESS_STAFF', details: { role: 'MEMBER', email: 'new@seller.test' } });
     expectNoSecrets();
   });
 
@@ -272,7 +290,6 @@ describe('invite', () => {
     ['SELLER_USER_LIMIT', 'This seller already has 3 users.'],
     ['PERSON_IS_STAFF', 'This email belongs to PYS or ESS staff and cannot be a seller user.'],
     ['PERSON_HAS_ESS_ROLE', 'This email belongs to PYS or ESS staff and cannot be a seller user.'],
-    ['PERSON_IS_SELLER_USER', 'This person is already a user of a seller.'],
   ])('add_seller_user refusing %s answers 409 and cleans up the new account', async (code, text) => {
     fail.add = code;
     const e = await rejection(sellerUsersService.invite(SELLER, INPUT, ADMIN));
@@ -281,6 +298,63 @@ describe('invite', () => {
     expect(counters.deleteUser).toBe(1);
     expect(authUsers.size).toBe(3);
     expectNoSecrets([e]);
+  });
+
+  it('add_seller_user refusing PERSON_IS_SELLER_USER answers 409 and does NOT remove the account (another press made it a member)', async () => {
+    fail.add = 'PERSON_IS_SELLER_USER';
+    const e = await rejection(sellerUsersService.invite(SELLER, INPUT, ADMIN));
+    expect(e).toMatchObject({ statusCode: 409, message: 'This person is already a user of a seller.' });
+    expect(counters.deleteUser).toBe(0);
+    expect(logged.some((l) => l.includes('SELLER_INVITE_CLEANUP_PENDING'))).toBe(false);
+    expectNoSecrets([e]);
+  });
+
+  it('I-1: the delivery order is rotate (a random password), then link, then stamp', async () => {
+    const out = await sellerUsersService.invite(SELLER, INPUT, ADMIN);
+    expect(order).toEqual(['rotate', 'link', 'stamp']);
+    expect(auth.admin.updateUserById).toHaveBeenCalledWith(out.user.profileId, { password: expect.any(String) });
+    expect(rotatedPasswords[0]).toMatch(/^[A-Za-z0-9_-]{43}$/); // 32 random bytes, base64url
+    expect(JSON.stringify(out)).not.toContain(rotatedPasswords[0]);
+    expectNoSecrets();
+  });
+
+  describe('two presses for a new email at the same moment (T3-1)', () => {
+    it('createUser says the email exists (code email_exists) because the other press just made it: the profile is read again and the pending member is finished', async () => {
+      auth.admin.createUser.mockImplementationOnce(async (a: any) => {
+        counters.createUser++;
+        // The other press got there first: account, profile and pending membership exist now.
+        authUsers.set('auth-other', { id: 'auth-other', email: a.email, app_metadata: { created_for: 'SELLER_INVITE' } });
+        db.profiles.push({ id: 'auth-other', email: a.email, full_name: 'New Person' });
+        db.seller_users.push({ id: 'su-other-press', profile_id: 'auth-other', seller_id: SELLER, role: 'MEMBER', granted_at: 'g', revoked_at: null, must_change_password: true, access_expires_at: null });
+        return { data: { user: null }, error: { code: 'email_exists', message: 'Conflict' } } as any;
+      });
+      const out = await sellerUsersService.invite(SELLER, INPUT, ADMIN);
+      expect(out.user.id).toBe('su-other-press');
+      expect(counters.add).toBe(0);
+      expect(counters.deleteUser).toBe(0);
+      expect(db.seller_users.filter((u) => u.profile_id === 'auth-other')).toHaveLength(1);
+      expect(out.setPasswordLink).toBe(link(1));
+    });
+
+    it('the other press made the account but has not added it yet: this press adds it, once', async () => {
+      auth.admin.createUser.mockImplementationOnce(async (a: any) => {
+        counters.createUser++;
+        authUsers.set('auth-other', { id: 'auth-other', email: a.email, app_metadata: { created_for: 'SELLER_INVITE' } });
+        db.profiles.push({ id: 'auth-other', email: a.email, full_name: 'New Person' });
+        return { data: { user: null }, error: { code: 'email_exists', message: 'A user with this email address has already been registered' } } as any;
+      });
+      const out = await sellerUsersService.invite(SELLER, INPUT, ADMIN);
+      expect(out.user.profileId).toBe('auth-other');
+      expect(counters.add).toBe(1);
+      expect(members()).toHaveLength(2);
+    });
+
+    it('email_exists is recognised by its code even when the text says nothing (no profile: another kind of account)', async () => {
+      auth.admin.createUser.mockResolvedValueOnce({ data: { user: null }, error: { code: 'email_exists', message: 'Conflict' } } as any);
+      const e = await rejection(sellerUsersService.invite(SELLER, INPUT, ADMIN));
+      expect(e).toMatchObject({ statusCode: 409, message: 'This email already has an account; ask PYS Admin.' });
+      expect(counters.add).toBe(0);
+    });
   });
 
   it('refuses a seller that is not ACTIVE before creating any account', async () => {
@@ -483,6 +557,38 @@ describe('reissue', () => {
     expectNoSecrets();
   });
 
+  it('I-1: rotates the password before the link and the stamp, so the old password stops working', async () => {
+    authUsers.get('owner-p')!.password = 'the-old-password-1';
+    const out = await sellerUsersService.reissue(SELLER, 'su-owner', ADMIN);
+    expect(order).toEqual(['rotate', 'link', 'stamp']);
+    expect(auth.admin.updateUserById).toHaveBeenCalledWith('owner-p', { password: expect.any(String) });
+    expect(authUsers.get('owner-p')!.password).not.toBe('the-old-password-1');
+    expect(JSON.stringify(out)).not.toContain(rotatedPasswords[0]);
+    expectNoSecrets();
+  });
+
+  it('I-1: a failed rotation changes nothing: no link, no stamp, the fixed text, no secret', async () => {
+    fail.rotate = true;
+    const e = await rejection(sellerUsersService.reissue(SELLER, 'su-owner', ADMIN));
+    expect(e).toMatchObject({ statusCode: 500, message: 'Could not make the link. Try Reissue access again.' });
+    expect(counters.generateLink).toBe(0);
+    expect(counters.reissue).toBe(0);
+    expect(db.seller_users.find((u) => u.id === 'su-owner')).toMatchObject({ must_change_password: false, access_expires_at: null });
+    expect(db.activity_logs).toHaveLength(0);
+    const entry = logged.map((l) => JSON.parse(l)).find((l) => l.stage);
+    expect(entry).toMatchObject({ stage: 'PASSWORD', sellerId: SELLER, profileId: 'owner-p' });
+    expectNoSecrets([e]);
+  });
+
+  it('I-1: a failed rotation on invite is "not finished" and nothing else runs', async () => {
+    fail.rotate = true;
+    const e = await rejection(sellerUsersService.invite(SELLER, INPUT, ADMIN));
+    expect(e.message).toBe('Invitation not finished. Press Reissue access.');
+    expect(counters.generateLink).toBe(0);
+    expect(counters.reissue).toBe(0);
+    expectNoSecrets([e]);
+  });
+
   it('works for a member who has a password too (they set a new one)', async () => {
     const out = await sellerUsersService.reissue(SELLER, 'su-owner', ADMIN);
     expect(out.user.mustChangePassword).toBe(true);
@@ -534,6 +640,13 @@ describe('revoke', () => {
     expect(out).toMatchObject({ id: 'su-owner', state: 'REVOKED' });
     expect(out.revokedAt).toBeTruthy();
     expect(db.activity_logs[0]).toMatchObject({ action: 'SELLER_USER_REVOKED', entity_id: 'su-owner', seller_id: SELLER, details: {} });
+  });
+
+  it('a failed profile read after a successful revoke still answers the REVOKED user (without name and email)', async () => {
+    fail.profileSelect = true;
+    const out = await sellerUsersService.revoke(SELLER, 'su-owner', ADMIN);
+    expect(out).toMatchObject({ id: 'su-owner', state: 'REVOKED', name: null, email: null });
+    expect(db.activity_logs[0]).toMatchObject({ action: 'SELLER_USER_REVOKED' });
   });
 
   it('a second revoke is 404', async () => {

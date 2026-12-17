@@ -50,6 +50,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('router-level switch and signature (T2-1)', () => {
+  it('switch off: any path under /seller answers 503, also one with no route, before any session lookup', async () => {
+    vi.stubEnv('SELLER_PORTAL_ENABLED', 'false');
+    const db = vi.mocked(getSupabaseClient)() as any;
+    for (const [m, p] of [['GET', '/me'], ['GET', '/not-a-route'], ['POST', '/password']]) {
+      const res = await send(m, p, { token: TOKENS.owner });
+      expect(res.status, `${m} ${p}`).toBe(503);
+      expect(res.body.error.code).toBe('SELLER_PORTAL_DISABLED');
+      expect(res.headers['cache-control']).toBe('no-store');
+    }
+    expect(db.auth.getUser).not.toHaveBeenCalled();
+  });
+
+  it('an unsigned request is 401 even for a path with no route, switch on or off', async () => {
+    for (const v of ['true', 'false']) {
+      vi.stubEnv('SELLER_PORTAL_ENABLED', v);
+      expect((await send('GET', '/not-a-route', { signed: false })).status).toBe(401);
+    }
+  });
+});
+
 describe('seller route access table', () => {
   it('every route is in the table and every table entry has a route', () => {
     const routes = walk((essSellerRouter as any).stack).sort();
@@ -74,6 +95,12 @@ describe('seller route access table', () => {
     });
     it('an ESS staff session -> 403', async () => {
       expect((await send(method, path, { token: TOKENS.essStaff })).status).toBe(403);
+    });
+    it('a customer-portal session token sent as the actor token (getUser refuses it) -> 401', async () => {
+      const db = vi.mocked(getSupabaseClient)() as any;
+      const res = await send(method, path, { token: 'portal-session-token-ab12cd34' });
+      expect(res.status).toBe(401);
+      expect(db.auth.getUser).toHaveBeenCalledWith('portal-session-token-ab12cd34');
     });
     it('a customer-portal session token (wrong header) -> 401', async () => {
       const url = `${ROOT}${path}`;
