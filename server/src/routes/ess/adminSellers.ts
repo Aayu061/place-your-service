@@ -4,6 +4,7 @@ import { requireEssRole } from '../../middleware/essActor.js';
 import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { sellersService } from '../../services/marketplace/sellers.service.js';
+import { sellerUsersService } from '../../services/marketplace/sellerUsers.service.js';
 import { staffScope } from '../../services/marketplace/scope.js';
 import {
   intakeIdParamSchema,
@@ -11,6 +12,8 @@ import {
   sellerIdParamSchema,
   sellerPatchSchema,
   sellerStatusSchema,
+  sellerUserInviteSchema,
+  sellerUserParamSchema,
   verificationSchema,
 } from '../../validators/seller.validator.js';
 
@@ -97,4 +100,45 @@ adminSellersRouter.post(
   wrap(async (req, res) =>
     sendSuccess(res, await sellersService.changeStatus(req.essActor!, staffScope(), String(req.params.id), req.body.to, req.body.reason ?? null)),
   ),
+);
+
+/**
+ * Seller users (S14 R2.1), ESS Admin only. The seller id is the path id; a user id of another seller is a 404.
+ * Invite and reissue answers carry the one-time link, so every answer here is no-store.
+ */
+const noStore = (_req: Request, res: Response, next: NextFunction) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+};
+
+adminSellersRouter.get(
+  '/:id/users',
+  noStore,
+  ...admin,
+  validate({ params: sellerIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, { users: await sellerUsersService.list(String(req.params.id)) })),
+);
+
+adminSellersRouter.post(
+  '/:id/users',
+  noStore,
+  ...admin,
+  validate({ params: sellerIdParamSchema, body: sellerUserInviteSchema }),
+  wrap(async (req, res) => sendSuccess(res, await sellerUsersService.invite(String(req.params.id), req.body, req.essActor!), 201)),
+);
+
+adminSellersRouter.post(
+  '/:id/users/:userId/reissue',
+  noStore,
+  ...admin,
+  validate({ params: sellerUserParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await sellerUsersService.reissue(String(req.params.id), String(req.params.userId), req.essActor!))),
+);
+
+adminSellersRouter.delete(
+  '/:id/users/:userId',
+  noStore,
+  ...admin,
+  validate({ params: sellerUserParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, { user: await sellerUsersService.revoke(String(req.params.id), String(req.params.userId), req.essActor!) })),
 );

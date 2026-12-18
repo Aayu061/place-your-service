@@ -3,6 +3,7 @@ import { StaffMember, UserRole } from '../types/index.js';
 import { ConflictError, NotFoundError, BadRequestError, ForbiddenError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
+import { isSellerUserRefusal, SELLER_USER_NO_STAFF } from '../utils/roleSeparation.js';
 
 export interface CreateStaffPayload {
   email: string;
@@ -252,6 +253,7 @@ export class StaffService {
       .eq('id', staffId);
 
     if (staffError) {
+      if (isSellerUserRefusal(staffError)) throw new ConflictError(SELLER_USER_NO_STAFF);
       logger.error('Failed to update staff active status', { error: staffError.message });
       throw new BadRequestError(`Failed to update staff status: ${staffError.message}`);
     }

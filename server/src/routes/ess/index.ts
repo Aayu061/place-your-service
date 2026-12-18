@@ -15,6 +15,7 @@ import {
 } from '../../validators/ess.validator.js';
 import { essAdminRouter } from './admin.js';
 import { essPortalRouter, isPortalEnabled } from './portal.js';
+import { essSellerRouter } from './seller.js';
 import { customerAccountService } from '../../services/customerAccount.service.js';
 import { logger } from '../../utils/logger.js';
 
@@ -145,3 +146,4 @@ essApiRouter.post(
 
 essApiRouter.use('/admin', essAdminRouter);
 essApiRouter.use('/portal', essPortalRouter);
+essApiRouter.use('/seller', essSellerRouter);

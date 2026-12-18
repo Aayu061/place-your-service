@@ -7,6 +7,7 @@ import { essAdminService } from '../src/services/essAdmin.service.js';
 import { essSiteService } from '../src/services/essSite.service.js';
 import { sellersService } from '../src/services/marketplace/sellers.service.js';
 import { listingsService } from '../src/services/marketplace/listings.service.js';
+import { sellerUsersService } from '../src/services/marketplace/sellerUsers.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { ForbiddenError, NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
@@ -327,14 +328,19 @@ const MATRIX: MatrixRow[] = [
 ];
 
 /**
- * Actions on seller data that only ESS staff may take, never a seller login (R2). Each refuses a SELLER scope (or a
- * non-admin actor) before reading or writing anything; the tests below prove it.
+ * Actions on seller data that only ESS staff may take, never a seller login (R2). The sellers and listings entries refuse a
+ * SELLER scope (or a non-admin actor) before reading or writing anything; the tests below prove it.
+ * The sellerUsersService entries are different: they take no scope or actor check of their own. Only their ESS Admin
+ * routes (requireEssRole ESS_ADMIN) protect them, so they must never be called from a seller route. (invite and reissue
+ * are not matched by OPERATION_NAME, but the same holds for them.)
  */
 const STAFF_ONLY: Record<string, string> = {
   'sellersService.create': 'adds a seller: requireStaffScope refuses a SELLER scope (403) before any read or write',
   'sellersService.createFromRequest': 'adds a seller from a dealer request: requireStaffScope refuses a SELLER scope (403) first',
   'listingsService.approve': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
   'listingsService.reject': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
+  'sellerUsersService.list': 'seller logins (R2.1): reached only by the ESS Admin route (requireEssRole ESS_ADMIN); the seller id is the path id, never a seller login',
+  'sellerUsersService.revoke': 'seller logins (R2.1): ESS Admin route only; the user must belong to the path seller (another seller is a 404, sellerUsers.test.ts)',
 };
 
 /** Private helpers that write a row a public method has already loaded inside the caller's scope. */
@@ -379,7 +385,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService, listingsService };
+const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService, listingsService, sellerUsersService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 
