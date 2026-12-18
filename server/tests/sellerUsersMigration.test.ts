@@ -187,6 +187,19 @@ describe('seller-users concurrency script (static, no database)', () => {
     expect(src).not.toMatch(/DELETE FROM public\.sellers/);
     expect(src).toMatch(/SET status = 'SUSPENDED'/);
   });
+  it('R-26: never deletes from activity_logs (append-only), profiles or auth.users; never disables a trigger', () => {
+    const src = read(SCRIPT);
+    expect(src).not.toMatch(/DELETE\s+FROM\s+(public\.)?activity_logs/i);
+    expect(src).not.toMatch(/DELETE\s+FROM\s+(public\.)?profiles/i);
+    expect(src).not.toMatch(/DELETE\s+FROM\s+auth\.users/i);
+    expect(src).not.toMatch(/TRUNCATE/i);
+    expect(src).not.toMatch(/DISABLE\s+TRIGGER|session_replication_role/i);
+    // What must be gone is deleted and counted; the end check also proves no kept test user has a password.
+    for (const t of ['public.seller_users', 'public.app_role_grants', 'public.staff', 'auth.sessions']) {
+      expect(src).toContain(`DELETE FROM ${t} WHERE`);
+    }
+    expect(src).toMatch(/usersWithPassword/);
+  });
   it('refuses to write to staging without the confirm flag', () => {
     const src = read(SCRIPT);
     expect(src).toContain('--confirm-staging-writes');
@@ -265,8 +278,62 @@ describe('seller-users concurrency script (static, no database)', () => {
     expect(log).not.toContain('A: INSERT A');
     expect(log).not.toContain('B: INSERT B');
     expect(MANUAL_CLEANUP_TEXT).toMatch(/clean-up must be done by hand/i);
-    // main() aborts at once with exit 1 on this error: no clean-up, so the finally block (which would run cleanup) is skipped.
+    // main() aborts with exit 1 on this error, after the text is flushed: no clean-up, so the finally block is skipped.
     const src = read(SCRIPT);
-    expect(src).toMatch(/if \(e && e\.barrierHeld\) \{[\s\S]{0,200}console\.error\(MANUAL_CLEANUP_TEXT\);\s*process\.exit\(1\);/);
+    expect(src).toMatch(/if \(e && e\.barrierHeld\) \{[\s\S]{0,200}await abortWithText\(MANUAL_CLEANUP_TEXT\);\s*\}/);
+  });
+
+  it('the abort text is fully written before the process exits, and the caller never goes on to its clean-up', async () => {
+    const { abortWithText, MANUAL_CLEANUP_TEXT } = createRequire(__filename)(SCRIPT);
+    const events: string[] = [];
+    let written = '';
+    // A slow stream (like a POSIX pipe): the write completes later, through its callback.
+    const stream = { write: (chunk: string, cb: () => void) => { setTimeout(() => { written += chunk; events.push('flushed'); cb(); }, 50); return false; } };
+    const exit = (code: number) => { events.push(`exit ${code}`); };
+    let resumed = false;
+    void abortWithText(MANUAL_CLEANUP_TEXT, stream, exit, 5000).then(() => { resumed = true; });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(events).toEqual(['flushed', 'exit 1']);
+    expect(written).toBe(`${MANUAL_CLEANUP_TEXT}\n`);
+    expect(resumed).toBe(false); // never returns, so the caller's finally (clean-up) never runs
+  });
+
+  it('the abort still exits if the write never completes (fallback timer)', async () => {
+    const { abortWithText } = createRequire(__filename)(SCRIPT);
+    const events: string[] = [];
+    const stream = { write: () => false }; // the callback never fires
+    void abortWithText('text', stream, (code: number) => events.push(`exit ${code}`), 30);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(events).toEqual(['exit 1']);
+  });
+});
+
+describe('seller_users rollback staging check (static, no database)', () => {
+  const RB_TEST = path.join(ROOT, 'supabase', 'tests', 'seller_users_rollback.staging.sql');
+  const RB_SNAPSHOT = path.join(ROOT, 'supabase', 'tests', 'seller_users_rollback.snapshot.sql');
+  const lib = createRequire(__filename)(path.join(ROOT, 'server', 'scripts', 'staging-sql-test-lib.cjs'));
+
+  it('the runner accepts the files exactly as the documented command passes them (7 rows, always rolled back)', () => {
+    expect(lib.checkTestFile(read(RB_TEST))).toEqual({ expectedRows: 7 });
+    expect(() => lib.checkPreludeFile(read(RB_SNAPSHOT))).not.toThrow();
+    expect(() => lib.preludeBody(read(ROLLBACK))).not.toThrow();
+    expect(lib.parseArgs(['--prelude', RB_SNAPSHOT, '--prelude-body', ROLLBACK, RB_TEST])).toEqual({
+      preludes: [{ file: RB_SNAPSHOT, body: false }, { file: ROLLBACK, body: true }], testFile: RB_TEST,
+    });
+    const src = read(RB_TEST);
+    expect(src).toContain('--prelude supabase/tests/seller_users_rollback.snapshot.sql');
+    expect(src).toContain('--prelude-body supabase/rollback/20261218_seller_users_rollback.sql');
+  });
+
+  it('has the six rollback-check rows plus the snapshot precondition, each a PASS/FAIL row', () => {
+    const src = code(read(RB_TEST));
+    for (const n of ['00', '01', '02', '03', '04', '05', '06']) expect(src).toMatch(new RegExp(`INSERT INTO r SELECT 'SUR-${n} `));
+    expect(src.match(/THEN 'PASS' ELSE 'FAIL' END;/g)).toHaveLength(7);
+    for (const name of ['add_seller_user', 'revoke_seller_user', 'reissue_seller_access', 'seller_session_check', 'mark_seller_password_changed',
+      'seller_users_insert_guard', 'staff_not_seller_user_guard', 'app_role_grants_not_seller_user_guard',
+      'trg_staff_not_seller_user', 'trg_app_role_grants_not_seller_user', 'trg_seller_users_insert_guard',
+      "'seller:access'", "'schema_migrations 20261218000000'", "'_staging_applied_migrations 20261218000000_seller_users.sql'"]) {
+      expect(src).toContain(name);
+    }
   });
 });

@@ -103,10 +103,31 @@ describe('seller-sessions staging script (refusals only, no network)', () => {
     expect(src).not.toMatch(/DISABLE TRIGGER|session_replication_role/i);
     expect(src).not.toMatch(/DELETE FROM public\.sellers/);
     expect(src).toMatch(/SET status = 'SUSPENDED'/);
+    expect(src).not.toMatch(/DISABLE\s+TRIGGER/i);
     // No console line prints a token, a link, a password or an email variable.
     const printing = src.split('\n').filter((l) => /console\.(log|error)/.test(l));
     for (const l of printing) {
       expect(l).not.toMatch(/\.access\b|\.refresh\b|setPasswordLink|P1\b|P2\b|adminPassword|sellerEmail|adminEmail|token_hash/);
     }
+  });
+
+  it('R-26: the clean-up never deletes from activity_logs (append-only), profiles or auth.users, and never disables a trigger', () => {
+    const src = fs.readFileSync(SCRIPT, 'utf8');
+    expect(src).not.toMatch(/DELETE\s+FROM\s+(public\.)?activity_logs/i);
+    expect(src).not.toMatch(/DELETE\s+FROM\s+(public\.)?profiles/i);
+    expect(src).not.toMatch(/DELETE\s+FROM\s+auth\.users/i);
+    expect(src).not.toMatch(/TRUNCATE/i);
+    expect(src).not.toMatch(/DISABLE\s+TRIGGER|session_replication_role/i);
+    // What it does instead: delete seller users, grants and sessions; ban the test users with a new unseen password.
+    for (const t of ['public.seller_users', 'public.app_role_grants', 'auth.sessions']) {
+      expect(src).toContain(`DELETE FROM ${t} WHERE`);
+    }
+    expect(src).toMatch(/updateUserById\(id, \{ ban_duration: '876000h', password: randomPassword\(\) \}\)/);
+    // The exit-1 check counts only what must be gone (unbanned users, not kept profiles or activity rows).
+    const left = src.slice(src.indexOf('async function countLeftovers'), src.indexOf('async function countKept'));
+    for (const k of ['grants:', 'sellerUsers:', 'sessions:', 'activeSellers:', 'unbannedUsers:']) expect(left).toContain(k);
+    expect(left).not.toMatch(/profiles:|activity_logs/);
+    // The start-of-run clean-up uses the same function, so leftovers of earlier runs never block a re-run.
+    expect(src).toMatch(/const earlier = await cleanup\(C, cfg\.emailDomain, auth\)/);
   });
 });

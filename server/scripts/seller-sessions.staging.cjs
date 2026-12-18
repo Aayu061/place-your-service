@@ -23,9 +23,24 @@
 //
 // THIS SCRIPT WRITES TO STAGING: a test ESS Admin (auth user, profile, ESS_ADMIN grant), a test seller, a test seller user
 // (through the local PYS admin routes), their sessions and activity rows. Every row is marked (email r21ss-...@<reserved
-// domain>, seller_code R21SS-...). The finally block deletes every marked row it may delete. A seller cannot be deleted
-// (trg_sellers_guard) and no guard is ever bypassed (ruling R-3): the R21SS-* test sellers stay on staging as documented
-// leftovers, set to SUSPENDED, and their codes are printed.
+// domain>, seller_code R21SS-...).
+// CLEAN-UP (start of every run, for leftovers of earlier runs, and again at the end; ruling R-3 / R-26). No guard or trigger
+// is ever bypassed or disabled. It:
+//   * bans every marked auth user that is not banned yet (GoTrue admin API, ban_duration 876000h) and gives it a new random
+//     password that is never printed or kept, so nobody can sign in as a test user again;
+//   * deletes the marked seller_users rows, the marked app_role_grants rows and the marked users' auth.sessions (their
+//     refresh tokens go with them);
+//   * sets the R21SS-* sellers SUSPENDED (a seller cannot be deleted: trg_sellers_guard).
+// DOCUMENTED LEFTOVERS (kept on staging on purpose, counts printed at the end):
+//   * the R21SS-* sellers, SUSPENDED (codes printed);
+//   * the marked profiles and auth users, banned and with an unknown password: activity_logs is append-only
+//     (trg_activity_logs_append_only) and activity_logs.actor_profile_id is ON DELETE RESTRICT, so a person with activity
+//     rows can never be removed;
+//   * the activity_logs rows the run wrote (SELLER_USER_INVITED, SELLER_ACCESS_REISSUED, the revoke row, SELLER_PASSWORD_SET).
+// This script never deletes from activity_logs, profiles or auth.users. Each run uses new emails (a new run id), so the
+// kept profiles and users of earlier runs never get in the way of a re-run.
+// NOTE: once this script has run, the activity_logs rows above hold seller_id, so the seller_users rollback on this
+// database is refused (it would lose data). Run the rollback staging check (Step 2) BEFORE this script.
 // Output never contains a password, token, link, token_hash or email: only HTTP statuses, error codes and ids.
 // It never runs against live: every URL and key is checked before anything is opened.
 //
@@ -185,34 +200,55 @@ function markers(domain) {
   return { like, mine, sellers };
 }
 
-// Removes every marked row (this run's and any left by a crashed run). One transaction. Never touches a guard.
-async function cleanup(C, domain) {
+// Ends every marked test identity (this run's and any left by an earlier run). Never deletes from activity_logs, profiles
+// or auth.users and never touches a guard or trigger (see CLEAN-UP in the header). Returns the number of failed bans.
+async function cleanup(C, domain, auth) {
   const { like, mine, sellers } = markers(domain);
+  // 1. Ban first, so no new session can start while the sessions are deleted below.
+  const toBan = (await C.query(
+    `SELECT id FROM auth.users WHERE email LIKE '${like}' AND (banned_until IS NULL OR banned_until <= now())`)).rows.map((r) => r.id);
+  let banFailures = 0;
+  for (const id of toBan) {
+    const r = await auth.admin().updateUserById(id, { ban_duration: '876000h', password: randomPassword() });
+    if (r.error) banFailures += 1;
+  }
+  // 2. One transaction for the rows that may go.
   await C.query('BEGIN');
   try {
     await C.query(`DELETE FROM public.seller_users WHERE profile_id IN ${mine} OR seller_id IN ${sellers}`);
     await C.query(`DELETE FROM public.app_role_grants WHERE profile_id IN ${mine}`);
-    await C.query(`DELETE FROM public.activity_logs WHERE seller_id IN ${sellers} OR actor_profile_id IN ${mine}`);
+    await C.query(`DELETE FROM auth.sessions WHERE user_id IN (SELECT id FROM auth.users WHERE email LIKE '${like}')`);
     // Sellers cannot be deleted: ACTIVE -> SUSPENDED is an allowed change and ends the test sellers' use.
     await C.query(`UPDATE public.sellers SET status = 'SUSPENDED' WHERE seller_code LIKE '${SELLER_PREFIX}%' AND status <> 'SUSPENDED'`);
-    await C.query(`DELETE FROM public.profiles WHERE email LIKE '${like}'`);
-    await C.query(`DELETE FROM auth.users WHERE email LIKE '${like}'`); // their sessions and refresh tokens go with them
     await C.query('COMMIT');
   } catch (e) {
     await C.query('ROLLBACK').catch(() => {});
     throw e;
   }
+  return banFailures;
 }
 
+// Only what must be gone: every count must be 0.
 async function countLeftovers(C, domain) {
-  const { like, mine } = markers(domain);
+  const { like, mine, sellers } = markers(domain);
   const q = async (sql) => Number((await C.query(sql)).rows[0].n);
   return {
-    users: await q(`SELECT count(*) AS n FROM auth.users WHERE email LIKE '${like}'`),
-    profiles: await q(`SELECT count(*) AS n FROM public.profiles WHERE email LIKE '${like}'`),
-    activeSellers: await q(`SELECT count(*) AS n FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%' AND status <> 'SUSPENDED'`),
-    sellerUsers: await q(`SELECT count(*) AS n FROM public.seller_users WHERE profile_id IN ${mine}`),
     grants: await q(`SELECT count(*) AS n FROM public.app_role_grants WHERE profile_id IN ${mine}`),
+    sellerUsers: await q(`SELECT count(*) AS n FROM public.seller_users WHERE profile_id IN ${mine} OR seller_id IN ${sellers}`),
+    sessions: await q(`SELECT count(*) AS n FROM auth.sessions WHERE user_id IN (SELECT id FROM auth.users WHERE email LIKE '${like}')`),
+    activeSellers: await q(`SELECT count(*) AS n FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%' AND status <> 'SUSPENDED'`),
+    unbannedUsers: await q(`SELECT count(*) AS n FROM auth.users WHERE email LIKE '${like}' AND (banned_until IS NULL OR banned_until <= now())`),
+  };
+}
+
+// What is kept on purpose (documented leftovers, see the header): counts only.
+async function countKept(C, domain) {
+  const { like, mine, sellers } = markers(domain);
+  const q = async (sql) => Number((await C.query(sql)).rows[0].n);
+  return {
+    profiles: await q(`SELECT count(*) AS n FROM public.profiles WHERE email LIKE '${like}'`),
+    bannedUsers: await q(`SELECT count(*) AS n FROM auth.users WHERE email LIKE '${like}' AND banned_until > now()`),
+    activityRows: await q(`SELECT count(*) AS n FROM public.activity_logs WHERE seller_id IN ${sellers} OR actor_profile_id IN ${mine}`),
   };
 }
 
@@ -246,7 +282,8 @@ async function main() {
     C = await connect(cfg.dbUrl);
     const pre = await C.query("SELECT to_regprocedure('public.seller_session_check(uuid, uuid)') AS f");
     must('migration 20261218000000 is on staging (public.seller_session_check exists)', Boolean(pre.rows[0].f));
-    await cleanup(C, cfg.emailDomain); // leftovers of an earlier crashed run
+    const earlier = await cleanup(C, cfg.emailDomain, auth); // leftovers of earlier runs (kept rows are left alone)
+    must('end the test identities of earlier runs (ban)', earlier === 0, `failed bans=${earlier}`);
 
     // --- Test ESS Admin (staging only, through the staging service key) and a test seller (direct, marked) ---
     const adminEmail = email('admin');
@@ -381,16 +418,18 @@ async function main() {
     let clean = false;
     try {
       if (C) {
-        await cleanup(C, cfg.emailDomain);
+        const banFailures = await cleanup(C, cfg.emailDomain, auth);
         const left = await countLeftovers(C, cfg.emailDomain);
-        clean = Object.values(left).every((n) => n === 0);
-        console.log(`clean-up: ${JSON.stringify(left)}`);
+        clean = banFailures === 0 && Object.values(left).every((n) => n === 0);
+        console.log(`clean-up (all must be 0): ${JSON.stringify({ ...left, banFailures })}`);
         const codes = (await C.query(`SELECT seller_code FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%' ORDER BY seller_code`)).rows.map((r) => r.seller_code);
         console.log(`documented leftovers (SUSPENDED test sellers, cannot be deleted): ${codes.join(', ') || 'none'}`);
-        console.log(clean ? 'PASS  every test row removed except the SUSPENDED test sellers' : 'FAIL  test rows left behind: check staging by hand');
+        console.log(`documented leftovers (kept on purpose: profiles, banned auth users, append-only activity rows): ${JSON.stringify(await countKept(C, cfg.emailDomain))}`);
+        console.log(clean ? 'PASS  clean-up done: no grant, seller user or session left, every test user banned, every test seller SUSPENDED'
+          : 'FAIL  test rows left behind: check staging by hand');
       }
     } catch (e) {
-      console.error('FAIL  clean-up failed:', (e.message || String(e)).split('\n')[0].slice(0, 300), '- run this script again to remove marked rows');
+      console.error('FAIL  clean-up failed:', (e.message || String(e)).split('\n')[0].slice(0, 300), '- run this script again: it ends the marked test identities before it starts');
     }
     if (C) await C.end().catch(() => {});
     process.exitCode = allPass && clean ? 0 : 1;

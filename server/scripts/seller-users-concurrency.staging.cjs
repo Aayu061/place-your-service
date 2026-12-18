@@ -12,9 +12,16 @@
 //   3. a revoked person is invited again                             -> succeeds (2 rows, 1 active)
 //   4. a person who is active for another seller                     -> refused (PERSON_IS_SELLER_USER)
 // THE CASES COMMIT: this script WRITES TO STAGING (test auth users, profiles, sellers, seller_users, app_role_grants). Every row
-// it creates carries a marker (email r21ct-...@example.invalid, seller_code R21CT-...). The finally block deletes the seller_users
-// rows, role grants, profiles and auth users it made. A seller cannot be deleted (trigger trg_sellers_guard) and no guard is ever
-// bypassed: the R21CT-* test sellers stay on staging as documented leftovers, set to SUSPENDED, and their codes are printed.
+// it creates carries a marker (email r21ct-...@example.invalid, seller_code R21CT-...). The clean-up (before the run, for leftovers
+// of earlier runs, and in the finally block) deletes the marked seller_users rows, role grants, staff rows and the marked users'
+// auth.sessions, and sets the R21CT-* sellers SUSPENDED. No guard or trigger is ever bypassed or disabled (rulings R-3, R-26).
+// DOCUMENTED LEFTOVERS (kept on staging on purpose, counts printed at the end):
+//   * the R21CT-* sellers, SUSPENDED (a seller cannot be deleted: trg_sellers_guard; codes printed);
+//   * the marked profiles and auth users. They are made straight in SQL with no password and no identity, so nobody can sign
+//     in as them (the end check proves none has a password). They are not deleted because activity_logs is append-only
+//     (trg_activity_logs_append_only) and activity_logs.actor_profile_id is ON DELETE RESTRICT: if any activity row ever
+//     names one of them, a delete would fail and roll back the whole clean-up.
+// This script never deletes from activity_logs, profiles or auth.users. Each run uses new emails (a new run id).
 // Output never contains a password, token or URL. It never runs against live (staging-guard.cjs).
 //
 // Usage (from the PYS folder; needs the owner's OK to write to staging):
@@ -72,30 +79,43 @@ async function makeSeller(C, run, label) {
 const addSql = 'SELECT public.add_seller_user($1, $2, $3, $4)';
 async function addNow(C, seller, person, actor, role = 'MEMBER') { await C.query(addSql, [seller, person, role, actor]); }
 
+const MINE = `(SELECT id FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}')`;
+const MINE_USERS = `(SELECT id FROM auth.users WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}')`;
+const MINE_SELLERS = `(SELECT id FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%')`;
+
+// Only what must be gone: every count must be 0.
 async function countLeftovers(C) {
   const q = async (sql) => Number((await C.query(sql)).rows[0].n);
   return {
-    users: await q(`SELECT count(*) AS n FROM auth.users WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`),
-    profiles: await q(`SELECT count(*) AS n FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`),
+    grants: await q(`SELECT count(*) AS n FROM public.app_role_grants WHERE profile_id IN ${MINE}`),
+    sellerUsers: await q(`SELECT count(*) AS n FROM public.seller_users WHERE profile_id IN ${MINE} OR seller_id IN ${MINE_SELLERS}`),
+    staff: await q(`SELECT count(*) AS n FROM public.staff WHERE profile_id IN ${MINE}`),
+    sessions: await q(`SELECT count(*) AS n FROM auth.sessions WHERE user_id IN ${MINE_USERS}`),
     activeSellers: await q(`SELECT count(*) AS n FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%' AND status <> 'SUSPENDED'`),
-    sellerUsers: await q(`SELECT count(*) AS n FROM public.seller_users WHERE profile_id IN (SELECT id FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}')`),
-    grants: await q(`SELECT count(*) AS n FROM public.app_role_grants WHERE profile_id IN (SELECT id FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}')`),
+    usersWithPassword: await q(`SELECT count(*) AS n FROM auth.users WHERE id IN ${MINE_USERS} AND coalesce(encrypted_password, '') <> ''`),
   };
 }
 
-// Removes every marked row (this run's and any left by a crashed run). One transaction on C.
+// What is kept on purpose (documented leftovers, see the header): counts only.
+async function countKept(C) {
+  const q = async (sql) => Number((await C.query(sql)).rows[0].n);
+  return {
+    profiles: await q(`SELECT count(*) AS n FROM public.profiles WHERE id IN ${MINE}`),
+    authUsers: await q(`SELECT count(*) AS n FROM auth.users WHERE id IN ${MINE_USERS}`),
+  };
+}
+
+// Ends every marked test row that may go (this run's and any left by an earlier run). One transaction on C. Never deletes
+// from activity_logs, profiles or auth.users and never touches a guard or trigger (see the header).
 async function cleanup(C) {
   await C.query('BEGIN');
   try {
-    const mine = `(SELECT id FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}')`;
-    await C.query(`DELETE FROM public.seller_users WHERE profile_id IN ${mine} OR seller_id IN (SELECT id FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%')`);
-    await C.query(`DELETE FROM public.app_role_grants WHERE profile_id IN ${mine}`);
-    await C.query(`DELETE FROM public.staff WHERE profile_id IN ${mine}`);
-    await C.query(`DELETE FROM public.activity_logs WHERE seller_id IN (SELECT id FROM public.sellers WHERE seller_code LIKE '${SELLER_PREFIX}%')`);
+    await C.query(`DELETE FROM public.seller_users WHERE profile_id IN ${MINE} OR seller_id IN ${MINE_SELLERS}`);
+    await C.query(`DELETE FROM public.app_role_grants WHERE profile_id IN ${MINE}`);
+    await C.query(`DELETE FROM public.staff WHERE profile_id IN ${MINE}`);
+    await C.query(`DELETE FROM auth.sessions WHERE user_id IN ${MINE_USERS}`);
     // Sellers cannot be deleted: ACTIVE -> SUSPENDED is an allowed change and ends the test sellers' use.
     await C.query(`UPDATE public.sellers SET status = 'SUSPENDED' WHERE seller_code LIKE '${SELLER_PREFIX}%' AND status <> 'SUSPENDED'`);
-    await C.query(`DELETE FROM public.profiles WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`);
-    await C.query(`DELETE FROM auth.users WHERE email LIKE '${EMAIL_MARKER}%${EMAIL_DOMAIN}'`);
     await C.query('COMMIT');
   } catch (e) {
     await C.query('ROLLBACK').catch(() => {});
@@ -176,8 +196,8 @@ const MANUAL_CLEANUP_TEXT = [
   'ABORT  A and B could not be stopped after a failed race. The barrier was NOT released and no clean-up was run.',
   'Clean-up must be done by hand on STAGING:',
   "  1. SELECT pid, state, query FROM pg_stat_activity WHERE application_name LIKE 'r21ct-%';  (end any left with pg_terminate_backend(pid))",
-  `  2. check for marked rows: emails ${EMAIL_MARKER}...${EMAIL_DOMAIN}, sellers ${SELLER_PREFIX}... (then run this script again: it removes`,
-  '     marked rows before it starts, and suspends the test sellers).',
+  `  2. check for marked rows: emails ${EMAIL_MARKER}...${EMAIL_DOMAIN}, sellers ${SELLER_PREFIX}... (then run this script again: before it starts`,
+  '     it removes the marked seller users, grants, staff rows and sessions, and suspends the test sellers).',
 ].join('\n');
 
 /**
@@ -194,6 +214,21 @@ async function stopBoth(C, pids, promises, timeoutMs) {
     await Promise.race([settled, sleep(POLL_MS)]);
   }
   if (!done) throw new Error('A and B could not be stopped after a failed race: check staging by hand');
+}
+
+/**
+ * The abort path (R-25): writes the text to stderr and exits 1 only once the text is flushed (on POSIX a piped stderr is
+ * asynchronous, so a plain write followed by process.exit could cut it off). Fallback exit after 2 s if the write never
+ * completes. It never returns: the caller's finally block (the clean-up) does not run, and the barrier is never released.
+ */
+async function abortWithText(text, stream = process.stderr, exit = process.exit, fallbackMs = 2000) {
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, fallbackMs);
+    stream.write(`${text}\n`, () => { clearTimeout(timer); resolve(); });
+  });
+  exit(1);
+  // Only reached if exit is a test stub: never let the caller go on to its clean-up.
+  await new Promise(() => {});
 }
 
 const verdict = (name, pass, detail) => {
@@ -281,8 +316,7 @@ async function main() {
   } catch (e) {
     if (e && e.barrierHeld) {
       // Never release the barrier and never clean up after a failed stop: abort now (the finally block does not run).
-      console.error(MANUAL_CLEANUP_TEXT);
-      process.exit(1);
+      await abortWithText(MANUAL_CLEANUP_TEXT);
     }
     console.error('ERROR', (e.message || String(e)).split('\n')[0].slice(0, 300));
   } finally {
@@ -295,7 +329,9 @@ async function main() {
         clean = Object.values(left).every((n) => n === 0);
         console.log(`clean-up: ${JSON.stringify(left)}`);
         console.log(`documented leftovers (SUSPENDED test sellers, cannot be deleted): ${(await leftoverSellerCodes(C)).join(', ') || 'none'}`);
-        console.log(clean ? 'PASS  every test row removed except the SUSPENDED test sellers' : 'FAIL  test rows left behind: check staging by hand');
+        console.log(`documented leftovers (kept on purpose: password-less profiles and auth users): ${JSON.stringify(await countKept(C))}`);
+        console.log(clean ? 'PASS  clean-up done: no seller user, grant, staff row or session left, no test user with a password, every test seller SUSPENDED'
+          : 'FAIL  test rows left behind: check staging by hand');
       }
     } catch (e) {
       console.error('FAIL  clean-up failed:', (e.message || String(e)).split('\n')[0].slice(0, 300), '- run this script again to remove marked rows');
@@ -308,4 +344,4 @@ async function main() {
 if (require.main === module) {
   main();
 }
-module.exports = { guard, race, BarrierHeldError, MANUAL_CLEANUP_TEXT };
+module.exports = { guard, race, BarrierHeldError, MANUAL_CLEANUP_TEXT, abortWithText };
