@@ -102,9 +102,9 @@ const hasColumn = async (db: PGlite) => (await db.query<{ n: number }>(
   `SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ess_products' AND column_name = 'taken_down_by_kind'`)).rows[0].n === 1;
 
 /** A database with R2.1 applied (its history row included). */
-async function r21db(): Promise<PGlite> {
+async function r21db(base = BASE): Promise<PGlite> {
   const db = new PGlite();
-  await db.exec(BASE);
+  await db.exec(base);
   await db.exec(`BEGIN;\n${read(R21)}\n;INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('20261218000000', 'seller_users');\nCOMMIT;`);
   return db;
 }
@@ -281,6 +281,32 @@ describe('seller_listings migration and rollback (static)', () => {
     expect(header).toContain(norm('Loses who took each product down (the moderation actor kind); whether it is hidden is kept. Run only after reverting ESS-web and PYS.'));
     expect(() => lib.preludeBody(rb)).not.toThrow();
   });
+});
+
+describe('seller_listings staging test (PGlite dry run, as run-staging-sql-test.cjs runs it)', () => {
+  it('gives 10 rows, all PASS, with the migration as a prelude inside the test transaction', async () => {
+    // The base fixture with other ids and codes, so the staging file's own fixture rows (22000000-…, R22A, R22S) do not clash.
+    const db = await r21db(BASE.replace(/22000000-/g, '23000000-').replace(/'R22([AS])'/g, "'B22$1'"));
+    try {
+      const t = read(STAGING_TEST);
+      const { expectedRows } = lib.checkTestFile(t);
+      const prelude = read(MIGRATION);
+      lib.checkPreludeFile(prelude);
+      await db.exec('BEGIN');
+      await db.exec(prelude);
+      const results = await db.exec(lib.withoutLeadingBegin(t)); // ends with the test file's ROLLBACK
+      const rows = results.flatMap((r) => r.rows as Record<string, unknown>[])
+        .filter((row) => typeof row.result === 'string') as { test: string; result: string }[];
+      const { ok, problems } = lib.evaluate(rows, expectedRows);
+      expect(rows.filter((r) => r.result !== 'PASS')).toEqual([]);
+      expect(problems).toEqual([]);
+      expect(ok).toBe(true);
+      expect(rows).toHaveLength(10);
+      expect(await hasColumn(db)).toBe(false); // everything was rolled back
+    } finally {
+      await db.close();
+    }
+  }, 60_000);
 });
 
 describe('seller_listings staging test (static)', () => {

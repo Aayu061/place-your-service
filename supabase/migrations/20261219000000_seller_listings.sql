@@ -23,6 +23,7 @@
 -- ============================================================================
 DO $guard$
 BEGIN
+  PERFORM 1 FROM public.sellers WHERE is_first_party FOR UPDATE;  -- add_seller_user locks the seller row first, so no invite slips in
   IF EXISTS (SELECT 1
                FROM public.seller_users u
                JOIN public.sellers s ON s.id = u.seller_id

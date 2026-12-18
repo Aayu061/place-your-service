@@ -128,7 +128,7 @@ SELECT 'R22DB-04 add_seller_user refuses the first-party seller (P0001 SELLER_IS
 INSERT INTO r
 SELECT 'R22DB-05 add_seller_user still adds an OWNER to an ordinary ACTIVE seller',
        CASE WHEN pg_temp.works(pg_temp.add(pg_temp.sl(1), 1, 'OWNER'))
-             AND pg_temp.val(format($q$SELECT concat_ws('|', role, granted_by, must_change_password, revoked_at IS NULL)
+             AND pg_temp.val(format($q$SELECT concat_ws('|', role, granted_by, must_change_password::text, (revoked_at IS NULL)::text)
                                         FROM public.seller_users WHERE seller_id = %L AND profile_id = %L$q$, pg_temp.sl(1), pg_temp.p(1)))
                  = 'OWNER|' || pg_temp.p(0) || '|true|true'
        THEN 'PASS' ELSE 'FAIL' END;
@@ -168,7 +168,7 @@ SELECT 'R22DB-08 the R2.1 refusals are unchanged: SELLER_NOT_ACTIVE, INVALID_ROL
 INSERT INTO r
 SELECT 'R22DB-09 one add_seller_user only; the R2.1 named-argument call still returns the new seller_users row',
        CASE WHEN (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'add_seller_user') = 1
-             AND pg_temp.val(format($q$SELECT concat_ws('|', a.seller_id, a.profile_id, a.role, a.must_change_password, a.revoked_at IS NULL)
+             AND pg_temp.val(format($q$SELECT concat_ws('|', a.seller_id, a.profile_id, a.role, a.must_change_password::text, (a.revoked_at IS NULL)::text)
                                          FROM public.add_seller_user(p_seller => %L, p_profile => %L, p_role => 'MEMBER', p_actor => %L) a$q$,
                                      pg_temp.sl(1), pg_temp.p(3), pg_temp.p(0)))
                  = pg_temp.sl(1) || '|' || pg_temp.p(3) || '|MEMBER|true|true'
@@ -180,7 +180,7 @@ INSERT INTO r
 SELECT 'R22DB-10 R2.1 product writes that do not name the column still work (insert gives NULL; is_published updates)',
        CASE WHEN pg_temp.works($q$INSERT INTO public.ess_products (id, name) VALUES ('r22-p5', 'r22 test product 5')$q$)
              AND pg_temp.works($q$SET LOCAL ROLE service_role; UPDATE public.ess_products SET is_published = false WHERE id = 'r22-p5'; RESET ROLE$q$)
-             AND pg_temp.val($q$SELECT concat_ws('|', is_published, coalesce(taken_down_by_kind, 'NULL')) FROM public.ess_products WHERE id = 'r22-p5'$q$)
+             AND pg_temp.val($q$SELECT concat_ws('|', is_published::text, coalesce(taken_down_by_kind, 'NULL')) FROM public.ess_products WHERE id = 'r22-p5'$q$)
                  = 'false|NULL'
        THEN 'PASS' ELSE 'FAIL' END;
 
