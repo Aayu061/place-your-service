@@ -1,14 +1,25 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
-import { requireSellerUser } from '../../middleware/sellerActor.js';
+import { requireSellerUser, sellerScopeOf } from '../../middleware/sellerActor.js';
+import { validate } from '../../middleware/validate.js';
 import { sendError, sendSuccess } from '../../utils/apiResponse.js';
-import { AppError, BadRequestError } from '../../utils/errors.js';
+import { AppError, BadRequestError, NotFoundError } from '../../utils/errors.js';
 import { getSupabaseClient } from '../../lib/supabase.js';
 import { logActivity } from '../../services/audit.service.js';
 import { isSellerPortalEnabled } from '../../services/marketplace/sellerPortal.js';
+import { listingsService, sellerListingActor } from '../../services/marketplace/listings.service.js';
 import { SELLER_USER_ENTITY } from '../../services/marketplace/sellerUsers.service.js';
 import { logger } from '../../utils/logger.js';
 import { sellerPasswordSchema } from '../../validators/sellerPortal.validator.js';
+import { productIdParamSchema } from '../../validators/ess.validator.js';
+import {
+  revisionIdParamSchema,
+  sellerChangeDraftSchema,
+  sellerListingCreateSchema,
+  sellerListingEditSchema,
+  sellerListingsQuerySchema,
+  stockSchema,
+} from '../../validators/listing.validator.js';
 
 /**
  * S14 R2.1: the seller area (/api/v1/ess/seller). Every route needs the ESS server's signed request (scope
@@ -107,4 +118,114 @@ essSellerRouter.post(
     });
     return sendSuccess(res, { ok: true });
   }),
+);
+
+/* ------------------------------------------------------------------ R2.2: listings and inventory */
+
+/*
+ * The same listingsService as the admin routes, with the session's seller scope and seller actor: the seller id comes
+ * only from req.sellerActor, never from the body, query or path (another seller's id is 404). A seller that is not
+ * ACTIVE may read (GET) but every write is 403. There is no approve, reject or display-order route here.
+ */
+const seller = requireSellerUser({ readOnlyWhenNotActive: true });
+const scopeOf = (req: Request) => sellerScopeOf(req.sellerActor!);
+const actorOf = (req: Request) => sellerListingActor(req.sellerActor!);
+const id = (req: Request) => String(req.params.id);
+
+essSellerRouter.get(
+  '/products',
+  seller,
+  wrap(async (req, res) => sendSuccess(res, { products: await listingsService.listProducts(scopeOf(req)) })),
+);
+
+essSellerRouter.get(
+  '/products/:id/history',
+  seller,
+  validate({ params: productIdParamSchema }),
+  wrap(async (req, res) => {
+    const revisions = await listingsService.history(scopeOf(req), id(req));
+    // Every product of an outside seller came through a revision, so none in scope means the product is not theirs
+    // (or does not exist): 404, as for every other id route.
+    if (revisions.length === 0) throw new NotFoundError('Product not found');
+    return sendSuccess(res, { revisions });
+  }),
+);
+
+essSellerRouter.get(
+  '/listings',
+  seller,
+  validate({ query: sellerListingsQuerySchema }),
+  wrap(async (req, res) => {
+    const { status, page } = req.query as { status?: any; page?: number | string };
+    return sendSuccess(res, await listingsService.listRevisions(scopeOf(req), { status, page: page === undefined ? undefined : Number(page) }));
+  }),
+);
+
+essSellerRouter.get(
+  '/listings/:id',
+  seller,
+  validate({ params: revisionIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.getRevision(scopeOf(req), id(req)))),
+);
+
+essSellerRouter.post(
+  '/listings',
+  seller,
+  validate({ body: sellerListingCreateSchema }),
+  wrap(async (req, res) => {
+    const a = req.sellerActor!;
+    return sendSuccess(res, await listingsService.createNewDraft(sellerListingActor(a), sellerScopeOf(a), { sellerId: a.sellerId, payload: req.body.payload }), 201);
+  }),
+);
+
+essSellerRouter.post(
+  '/products/:id/revisions',
+  seller,
+  validate({ params: productIdParamSchema, body: sellerChangeDraftSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.createChangeDraft(actorOf(req), scopeOf(req), id(req), req.body.payload), 201)),
+);
+
+essSellerRouter.patch(
+  '/listings/:id',
+  seller,
+  validate({ params: revisionIdParamSchema, body: sellerListingEditSchema }),
+  wrap(async (req, res) =>
+    sendSuccess(res, await listingsService.editDraft(actorOf(req), scopeOf(req), id(req), req.body.payload, req.body.expectedUpdatedAt)),
+  ),
+);
+
+essSellerRouter.post(
+  '/listings/:id/submit',
+  seller,
+  validate({ params: revisionIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.submit(actorOf(req), scopeOf(req), id(req)))),
+);
+
+essSellerRouter.post(
+  '/listings/:id/withdraw',
+  seller,
+  validate({ params: revisionIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.withdraw(actorOf(req), scopeOf(req), id(req)))),
+);
+
+/* Immediate changes: no revision, no approval. A seller cannot put back what ESS took down (409 TAKEN_DOWN_BY_ESS). */
+essSellerRouter.put(
+  '/products/:id/stock',
+  seller,
+  validate({ params: productIdParamSchema, body: stockSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.setStock(actorOf(req), scopeOf(req), id(req), req.body.stock))),
+);
+
+essSellerRouter.post(
+  '/products/:id/take-down',
+  seller,
+  validate({ params: productIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.setPublished(actorOf(req), scopeOf(req), id(req), false))),
+);
+
+essSellerRouter.post(
+  '/products/:id/put-back',
+  seller,
+  validate({ params: productIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.setPublished(actorOf(req), scopeOf(req), id(req), true))),
 );

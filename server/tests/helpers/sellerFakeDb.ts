@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { getSupabaseClient } from '../../src/lib/supabase.js';
 import { sealSecret } from '../../src/utils/secretBox.js';
 import { signRequest } from '../../src/utils/integrationSignature.js';
@@ -31,22 +32,91 @@ export const TOKENS = {
   rejected: fakeJwt({ sub: 'u-rejected', session_id: 'sess-rejected' }),
   formerStaff: fakeJwt({ sub: 'u-former', session_id: 'sess-former' }),
   firstParty: fakeJwt({ sub: 'u-fp', session_id: 'sess-fp' }),
+  /** R2.2: the owner of a second ACTIVE seller (sel-5), for "seller A ≠ seller B" tests. */
+  otherSeller: fakeJwt({ sub: 'u-other', session_id: 'sess-other', iat: 1 }),
 };
+
+/**
+ * R2.2 listing fixtures: one live product and one approved NEW revision for sel-1 (Acme), sel-2 (suspended) and sel-5
+ * (another active seller). Revision ids are UUIDs (the routes check the id shape).
+ */
+export const LISTING = {
+  acmeProduct: 'acme-split-15',
+  suspProduct: 'other-split-10',
+  otherProduct: 'bright-split-20',
+  acmeRevision: '0a000000-0000-4000-8000-000000000001',
+  suspRevision: '0a000000-0000-4000-8000-000000000002',
+  otherRevision: '0a000000-0000-4000-8000-000000000005',
+} as const;
+
+const LISTING_TABLES = ['ess_products', 'ess_product_revisions'];
+const OPEN_STATUSES = ['DRAFT', 'SUBMITTED'];
+let stampN = 0;
+const stamp = () => `2026-12-21T10:00:00.${String(++stampN).padStart(6, '0')}+00:00`;
+
+function liveRow(id: string, sellerId: string, name: string): Row {
+  return {
+    id, seller_id: sellerId, name, category: 'new_ac', brand: 'Voltas', model_number: `M-${id}`, tonnage: '1.5', star_rating: '5',
+    price: 40000, mrp: 48000, is_custom_quote: false, description: 'Good AC', key_features: ['Inverter'], image_url: null,
+    warranty: '1 year', country_of_origin: 'India', manufacturer_name: 'Voltas Ltd', manufacturer_address: 'Voltas House, Mumbai',
+    consumer_care: '1800-266-4545', stock: 5, in_stock: true, is_published: true, taken_down_by_kind: null, display_order: 10,
+    updated_at: '2026-12-01T00:00:00.123456+00:00',
+  };
+}
+function approvedRevision(id: string, productId: string, sellerId: string, author: string): Row {
+  return {
+    id, product_id: productId, seller_id: sellerId, kind: 'NEW', payload: { name: productId }, status: 'APPROVED', base_updated_at: null,
+    before: {}, author_kind: 'SELLER', created_by: author, submitted_at: '2026-11-30T00:00:00+00:00', submitted_by: author,
+    reviewed_at: '2026-12-01T00:00:00+00:00', reviewed_by: 'u-ess', review_reason: null,
+    created_at: '2026-11-30T00:00:00.000001+00:00', updated_at: '2026-12-01T00:00:00.000001+00:00',
+  };
+}
 
 const QUERY = (db: Record<string, Row[]>, table: string) => {
   const filters: Array<(r: Row) => boolean> = [];
+  const orders: Array<[string, boolean]> = [];
   let op: 'select' | 'insert' | 'update' = 'select';
   let payload: any = null;
+  let max = Infinity;
+  let offset = 0;
   const rows = () => (db[table] ??= []);
+  // R2.2: the two listing tables behave a little more like PostgREST (copies out, revision defaults, the one-open-draft
+  // index, updated_at moved on every write). Every other table keeps the R2.1 behaviour (live rows out).
+  const listing = LISTING_TABLES.includes(table);
+  const out = (rs: Row[]) => (listing ? structuredClone(rs) : rs);
   const run = async () => {
     if (op === 'insert') {
       const items = Array.isArray(payload) ? payload : [payload];
+      if (table === 'ess_product_revisions') {
+        const made: Row[] = [];
+        for (const it of items) {
+          if (rows().some((r) => r.product_id === it.product_id && OPEN_STATUSES.includes(r.status))) {
+            return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "uq_revisions_one_open"' } };
+          }
+          const at = stamp();
+          made.push({
+            id: randomUUID(), status: 'DRAFT', before: null, base_updated_at: null, author_kind: 'STAFF', submitted_at: null, submitted_by: null,
+            reviewed_at: null, reviewed_by: null, review_reason: null, created_at: at, updated_at: at, ...it,
+          });
+        }
+        rows().push(...made);
+        return { data: out(made), error: null };
+      }
       rows().push(...items);
       return { data: items, error: null };
     }
-    const matched = rows().filter((r) => filters.every((f) => f(r)));
-    if (op === 'update') matched.forEach((r) => Object.assign(r, payload));
-    return { data: matched, error: null };
+    let matched = rows().filter((r) => filters.every((f) => f(r)));
+    if (op === 'update') {
+      matched.forEach((r) => {
+        Object.assign(r, payload);
+        if (listing) r.updated_at = stamp();
+      });
+      return { data: out(matched), error: null };
+    }
+    for (const [col, asc] of [...orders].reverse()) {
+      matched = [...matched].sort((a, b) => (a[col] === b[col] ? 0 : (a[col] < b[col] ? -1 : 1) * (asc ? 1 : -1)));
+    }
+    return { data: out(matched.slice(offset, offset + max)), error: null };
   };
   const b: any = {
     select: () => b,
@@ -54,10 +124,15 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
     update: (p: any) => ((op = 'update'), (payload = p), b),
     eq: (c: string, v: any) => (filters.push((r) => r[c] === v), b),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
+    in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),
+    order: (c: string, o?: { ascending?: boolean }) => (orders.push([c, o?.ascending !== false]), b),
+    limit: (n: number) => ((max = n), b),
+    range: (from: number, to: number) => ((offset = from), (max = to - from + 1), b),
     maybeSingle: async () => {
       const r = await run();
       return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
     },
+    single: async () => b.maybeSingle(),
     then: (res: any, rej: any) => run().then(res, rej),
   };
   return b;
@@ -94,6 +169,7 @@ export function installSellerDb(): SellerFake {
       { id: 'u-rejected', full_name: 'Rejected Seller', email: 'rejected@seller.test' },
       { id: 'u-former', full_name: 'Former Staff', email: 'former@seller.test' },
       { id: 'u-fp', full_name: 'First Party', email: 'fp@seller.test' },
+      { id: 'u-other', full_name: 'Bina Other', email: 'bina@other.test' },
     ],
     sellers: [
       { id: 'sel-1', seller_code: 'SEL-0001', legal_name: 'Acme Traders Pvt Ltd', trade_name: 'Acme', status: 'ACTIVE' },
@@ -102,6 +178,7 @@ export function installSellerDb(): SellerFake {
       { id: 'sel-4', seller_code: 'SEL-0004', legal_name: 'Refused Co', trade_name: null, status: 'REJECTED' },
       // ESS's own seller: can never have seller users (R2.2); a row here can only come from before the migration guard
       { id: 'sel-ess', seller_code: 'ESS', legal_name: 'Extreme Sales & Services', trade_name: null, status: 'ACTIVE', is_first_party: true },
+      { id: 'sel-5', seller_code: 'SEL-0005', legal_name: 'Bright Cool LLP', trade_name: 'Bright Cool', status: 'ACTIVE' },
     ],
     seller_users: [
       { id: 'su-1', profile_id: 'u-owner', seller_id: 'sel-1', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
@@ -116,6 +193,7 @@ export function installSellerDb(): SellerFake {
       { id: 'su-10', profile_id: 'u-rejected', seller_id: 'sel-4', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
       { id: 'su-11', profile_id: 'u-former', seller_id: 'sel-1', role: 'MEMBER', must_change_password: false, access_expires_at: null, revoked_at: null },
       { id: 'su-12', profile_id: 'u-fp', seller_id: 'sel-ess', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
+      { id: 'su-13', profile_id: 'u-other', seller_id: 'sel-5', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
     ],
     staff: [
       { id: 'st-1', profile_id: 'u-both', role: 'TECHNICIAN', is_active: true },
@@ -124,6 +202,16 @@ export function installSellerDb(): SellerFake {
     ],
     app_role_grants: [{ id: 'g1', profile_id: 'u-grant', role: 'ESS_STAFF', revoked_at: null }],
     activity_logs: [],
+    ess_products: [
+      liveRow(LISTING.acmeProduct, 'sel-1', 'Acme Split 1.5T'),
+      liveRow(LISTING.suspProduct, 'sel-2', 'Other Split 1T'),
+      liveRow(LISTING.otherProduct, 'sel-5', 'Bright Split 2T'),
+    ],
+    ess_product_revisions: [
+      approvedRevision(LISTING.acmeRevision, LISTING.acmeProduct, 'sel-1', 'u-owner'),
+      approvedRevision(LISTING.suspRevision, LISTING.suspProduct, 'sel-2', 'u-susp'),
+      approvedRevision(LISTING.otherRevision, LISTING.otherProduct, 'sel-5', 'u-other'),
+    ],
   };
   const bySub = new Map(Object.values(TOKENS).map((t) => [t, JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString()).sub as string]));
   const getUser = vi.fn(async (token: string) =>

@@ -163,3 +163,14 @@ export const listingRejectSchema = z
   .strict();
 export const stockSchema = z.object({ stock: z.number().int().min(0).max(100_000) }).strict();
 export const displayOrderSchema = z.object({ displayOrder: z.number().int().min(0).max(100_000) }).strict();
+
+/*
+ * S14 R2.2: the seller routes (/api/v1/ess/seller). The seller id always comes from the session: a body never carries
+ * one (`.strict()` refuses it, and `listingDraftSchema` refuses `sellerId`, `displayOrder`, `stock` and `isPublished`
+ * inside the payload), and the list query has no `sellerId` (an unknown query key is dropped, so it is never used).
+ * The stock body is `stockSchema`, as for staff.
+ */
+export const sellerListingCreateSchema = z.object({ payload: listingDraftSchema }).strict();
+export const sellerChangeDraftSchema = z.object({ payload: listingDraftSchema }).strict();
+export const sellerListingEditSchema = z.object({ payload: listingDraftSchema, expectedUpdatedAt }).strict();
+export const sellerListingsQuerySchema = listingsQuerySchema.omit({ sellerId: true });

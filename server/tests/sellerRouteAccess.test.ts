@@ -5,12 +5,38 @@ import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essSellerRouter } from '../src/routes/ess/seller.js';
 import { integrationService } from '../src/services/integration.service.js';
 import { signRequest } from '../src/utils/integrationSignature.js';
-import { KEY_ID, SECRET, TOKENS, installSellerDb } from './helpers/sellerFakeDb.js';
+import { KEY_ID, LISTING, SECRET, TOKENS, installSellerDb, type SellerFake } from './helpers/sellerFakeDb.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 
 /** Every route on the seller router. A route missing here (or an entry with no route) fails the first test. */
-const SELLER_ACCESS: string[] = ['GET /me', 'POST /password'];
+const SELLER_ACCESS: string[] = [
+  'GET /me',
+  'POST /password',
+  // R2.2 seller listings and inventory (12 routes; Task 5 adds POST /product-photos/upload-link with its route)
+  'GET /products',
+  'GET /products/:id/history',
+  'GET /listings',
+  'GET /listings/:id',
+  'POST /listings',
+  'POST /products/:id/revisions',
+  'PATCH /listings/:id',
+  'POST /listings/:id/submit',
+  'POST /listings/:id/withdraw',
+  'PUT /products/:id/stock',
+  'POST /products/:id/take-down',
+  'POST /products/:id/put-back',
+];
+/** The two R2.1 routes a person reaches before the first password and while the seller is not active. */
+const FIRST_ACCESS = new Set(['GET /me', 'POST /password']);
+const LISTING_ROUTES = SELLER_ACCESS.filter((k) => !FIRST_ACCESS.has(k));
+
+/** A concrete path: the :id of a route becomes a product or revision of the given seller (sel-1 unless said). */
+function concrete(path: string, seller: 'acme' | 'susp' = 'acme'): string {
+  return path
+    .replace('/listings/:id', `/listings/${seller === 'acme' ? LISTING.acmeRevision : LISTING.suspRevision}`)
+    .replace('/products/:id', `/products/${seller === 'acme' ? LISTING.acmeProduct : LISTING.suspProduct}`);
+}
 
 function mountPath(layer: any): string {
   const src: string = layer.regexp?.source ?? '';
@@ -40,9 +66,10 @@ function send(method: string, path: string, opts: { signed?: boolean; token?: st
   return r;
 }
 
+let fake: SellerFake;
 beforeEach(() => {
   vi.stubEnv('SELLER_PORTAL_ENABLED', 'true');
-  installSellerDb();
+  fake = installSellerDb();
   integrationService.clearCache();
 });
 afterEach(() => {
@@ -79,7 +106,8 @@ describe('seller route access table', () => {
   });
 
   describe.each(SELLER_ACCESS)('%s', (key) => {
-    const [method, path] = key.split(' ');
+    const [method, pattern] = key.split(' ');
+    const path = concrete(pattern);
     it('unsigned -> 401', async () => {
       expect((await send(method, path, { signed: false, token: TOKENS.owner })).status).toBe(401);
     });
@@ -117,5 +145,63 @@ describe('seller route access table', () => {
       expect((await send(method, path, { token: TOKENS.gone })).status).toBe(401);
       expect((await send(method, path, { token: TOKENS.stale })).status).toBe(401);
     });
+    it('switch off -> 503 SELLER_PORTAL_DISABLED, before any session lookup', async () => {
+      vi.stubEnv('SELLER_PORTAL_ENABLED', 'false');
+      const res = await send(method, path, { token: TOKENS.owner });
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe('SELLER_PORTAL_DISABLED');
+      expect(fake.getUser).not.toHaveBeenCalled();
+    });
+  });
+});
+
+/** Everything a write could touch: the two listing tables and the audit log. */
+const writable = () => structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs });
+
+describe('seller listing routes: first password and non-active sellers (R2.2)', () => {
+  describe.each(LISTING_ROUTES)('%s', (key) => {
+    const [method, pattern] = key.split(' ');
+    const isRead = method === 'GET';
+
+    it('a seller still on the first password -> 403 PASSWORD_CHANGE_REQUIRED', async () => {
+      const res = await send(method, concrete(pattern), { token: TOKENS.fresh });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
+    });
+
+    it(isRead ? 'a suspended seller can read it: 200, no-store' : 'a suspended seller -> 403 "suspended", and nothing is written', async () => {
+      const before = writable();
+      const res = await send(method, concrete(pattern, 'susp'), { token: TOKENS.suspended });
+      expect(res.headers['cache-control']).toBe('no-store');
+      if (isRead) {
+        expect(res.status).toBe(200);
+      } else {
+        expect(res.status).toBe(403);
+        expect(res.body.error.message).toBe('Your seller account is suspended.');
+      }
+      expect(writable()).toEqual(before);
+    });
+
+    it(isRead ? 'a pending or rejected seller can read it too' : 'a pending or rejected seller -> 403 "not active", and nothing is written', async () => {
+      const before = writable();
+      for (const token of [TOKENS.pending, TOKENS.rejected]) {
+        const res = await send(method, concrete(pattern, 'susp'), { token });
+        if (isRead) {
+          // the ids are the suspended seller's (another seller to them): a by-id read is 404, a list is 200
+          expect(res.status).toBe(pattern.includes(':id') ? 404 : 200);
+        } else {
+          expect(res.status).toBe(403);
+          expect(res.body.error.message).toBe('Your seller account is not active.');
+        }
+      }
+      expect(writable()).toEqual(before);
+    });
+  });
+
+  it('a suspended seller\'s GETs answer its own rows', async () => {
+    const products = await send('GET', '/products', { token: TOKENS.suspended });
+    expect(products.body.data.products.map((p: any) => p.productId)).toEqual([LISTING.suspProduct]);
+    const listings = await send('GET', '/listings', { token: TOKENS.suspended });
+    expect(listings.body.data.revisions.map((r: any) => r.id)).toEqual([LISTING.suspRevision]);
   });
 });
