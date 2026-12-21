@@ -27,6 +27,11 @@ const GOOD = {
   price: 39000, mrp: 45000, imageUrl: PHOTO,
   starRating: '5', manufacturerName: 'Voltas Ltd', manufacturerAddress: 'Voltas House, Chinchpokli, Mumbai 400033', consumerCare: '1800-266-4545',
 };
+/** Seller A's payload: since Task 5 a seller may only send its own folder's photo for review (sellerCode OUTA). */
+const GOOD_A = {
+  ...GOOD,
+  imageUrl: `${env.SUPABASE_URL}/storage/v1/object/public/ess-product-photos/sellers/OUTA/2026-12-19/0b1c2d3e-0000-4000-8000-00000000000a.jpg`,
+};
 
 const ESS_ID = randomUUID();
 const A_ID = randomUUID();
@@ -204,7 +209,7 @@ async function changeDraft(actor: ListingActor, payload: Row = { price: 36000 })
 /* ================================================================== tests */
 describe('seller author and audit', () => {
   it('1. seller draft stores author_kind SELLER and created_by = seller profile (submitted_by too)', async () => {
-    const view = await listingsService.createNewDraft(asA1, scopeA, { sellerId: A_ID, payload: GOOD });
+    const view = await listingsService.createNewDraft(asA1, scopeA, { sellerId: A_ID, payload: GOOD_A });
     const row = revision(view.id);
     expect(row).toMatchObject({ author_kind: 'SELLER', created_by: 'seller-a1', seller_id: A_ID, kind: 'NEW', status: 'DRAFT' });
     expect(view).toMatchObject({ authorKind: 'SELLER', createdBy: 'seller-a1', createdByName: 'Asha Seller', sellerId: A_ID });
@@ -222,7 +227,7 @@ describe('seller author and audit', () => {
   });
 
   it('2. seller writes log actorKind SELLER and the session sellerId (draft, submit, withdraw, stock, take-down, put-back)', async () => {
-    const created = await listingsService.createNewDraft(asA1, scopeA, { sellerId: A_ID, payload: GOOD });
+    const created = await listingsService.createNewDraft(asA1, scopeA, { sellerId: A_ID, payload: GOOD_A });
     await listingsService.submit(asA1, scopeA, created.id);
     await listingsService.withdraw(asA1, scopeA, created.id);
     const change = await changeDraft(asA1);

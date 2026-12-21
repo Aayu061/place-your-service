@@ -101,21 +101,40 @@ export interface ProductPhoto {
   createdAt: string | null;
 }
 
+/**
+ * S14 R2.2: a seller's photos live in `sellers/<seller_code>/<IST date>/<uuid>.<ext>` of the same bucket. The code comes
+ * only from the seller's session; `sellers_guard` keeps it unchanged forever, so old photos always match their owner.
+ */
+export const SELLER_CODE_PATTERN = /^[A-Z0-9][A-Z0-9-]{1,30}$/;
+
+/** Type and size checked before storage is asked; the path is always chosen here, never by the caller. */
+async function signProductPhotoUpload(folder: string, input: { contentType: string; sizeBytes: number }): Promise<ProductPhotoUpload> {
+  const ext = PRODUCT_PHOTO_TYPES[input.contentType.toLowerCase()];
+  if (!ext) throw new BadRequestError('Use a JPEG, PNG or WebP photo.');
+  if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0 || input.sizeBytes > PRODUCT_PHOTO_MAX_BYTES) {
+    throw new BadRequestError('The photo must be smaller than 5 MB.');
+  }
+  const path = `${folder}${getIstTodayIso()}/${randomUUID()}.${ext}`;
+  const bucket = getSupabaseClient().storage.from(ESS_PRODUCT_PHOTOS_BUCKET);
+  const { data, error } = await bucket.createSignedUploadUrl(path);
+  if (error || !data) throw new BadRequestError(`Could not prepare the upload: ${error?.message || 'storage error'}`);
+  return { path, signedUrl: data.signedUrl, token: data.token, publicUrl: bucket.getPublicUrl(path).data.publicUrl };
+}
+
 export const productPhotoStorage = {
+  /** ESS staff: an ESS date folder. */
   async createUploadLink(input: { contentType: string; sizeBytes: number }): Promise<ProductPhotoUpload> {
-    const ext = PRODUCT_PHOTO_TYPES[input.contentType.toLowerCase()];
-    if (!ext) throw new BadRequestError('Use a JPEG, PNG or WebP photo.');
-    if (!Number.isFinite(input.sizeBytes) || input.sizeBytes <= 0 || input.sizeBytes > PRODUCT_PHOTO_MAX_BYTES) {
-      throw new BadRequestError('The photo must be smaller than 5 MB.');
-    }
-    const path = `${getIstTodayIso()}/${randomUUID()}.${ext}`;
-    const bucket = getSupabaseClient().storage.from(ESS_PRODUCT_PHOTOS_BUCKET);
-    const { data, error } = await bucket.createSignedUploadUrl(path);
-    if (error || !data) throw new BadRequestError(`Could not prepare the upload: ${error?.message || 'storage error'}`);
-    return { path, signedUrl: data.signedUrl, token: data.token, publicUrl: bucket.getPublicUrl(path).data.publicUrl };
+    return signProductPhotoUpload('', input);
   },
 
-  /** Newest first; folders are the upload dates (YYYY-MM-DD). */
+  /** A seller user: that seller's own folder. `sellerCode` is the session's (req.sellerActor), never the request's. */
+  async createSellerUploadLink(sellerCode: string, input: { contentType: string; sizeBytes: number }): Promise<ProductPhotoUpload> {
+    // a code outside the database rule would mean a broken session: refuse (500), never build a path from it
+    if (!SELLER_CODE_PATTERN.test(sellerCode)) throw new Error('Seller photo upload: the session seller code is not valid');
+    return signProductPhotoUpload(`sellers/${sellerCode}/`, input);
+  },
+
+  /** Newest first; folders are the upload dates (YYYY-MM-DD). Only ESS date folders: never `sellers/`. */
   async list(limit = 200): Promise<ProductPhoto[]> {
     const bucket = getSupabaseClient().storage.from(ESS_PRODUCT_PHOTOS_BUCKET);
     const { data: days, error } = await bucket.list('', { limit: 400, sortBy: { column: 'name', order: 'desc' } });

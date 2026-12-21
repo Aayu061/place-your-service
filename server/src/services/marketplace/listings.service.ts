@@ -6,7 +6,7 @@ import { logActivity } from '../audit.service.js';
 import { slugify } from '../essAdmin.service.js';
 import type { EssActor } from '../../middleware/essActor.js';
 import type { SellerActor } from '../../middleware/sellerActor.js';
-import { listingDraftSchema, submitIssues, type ListingPayload } from '../../validators/listing.validator.js';
+import { isListingPhotoUrl, listingDraftSchema, submitIssues, type ListingPayload, type PhotoOwner } from '../../validators/listing.validator.js';
 import { LISTING_APPROVAL_FIELDS, LISTING_COLUMN, type ListingApprovalField, type ListingField } from './listingFields.js';
 import { applySellerFilter, assertInScope, resolveSellerFilter, staffScope, type SellerScope } from './scope.js';
 
@@ -340,7 +340,9 @@ class ListingsService {
       relevant = new Set(Object.keys(cur.payload));
       if (['price', 'mrp', 'isCustomQuote'].some((k) => relevant!.has(k))) for (const k of ['price', 'mrp', 'isCustomQuote']) relevant.add(k);
     }
-    const issues = submitIssues(candidate).filter((i) => relevant === null || relevant.has(i.field));
+    // a seller may only use a photo of its own folder (the session's seller code; checkActorScope + load keep it the row's seller)
+    const photoOwner: PhotoOwner | undefined = actor.kind === 'SELLER' ? { sellerCode: actor.seller.sellerCode } : undefined;
+    const issues = submitIssues(candidate, photoOwner).filter((i) => relevant === null || relevant.has(i.field));
     if (issues.length > 0) {
       throw new ValidationError('This listing is not ready to send for review', issues.map((i) => ({ field: i.field, message: i.message, code: 'invalid' })));
     }
@@ -368,6 +370,7 @@ class ListingsService {
   /** ESS Admin. Approves exactly the version the admin saw (`expectedUpdatedAt`); the database function does everything else. */
   async approve(actor: EssActor, id: string, expectedUpdatedAt: string): Promise<RevisionView> {
     if (!isAdmin(actor)) throw new ForbiddenError('Only an ESS Admin can approve a listing.');
+    await this.checkSellerPhoto(id);
     const { data, error } = await getSupabaseClient().rpc('approve_ess_product_revision', {
       p_revision: id,
       p_actor: actor.profileId,
@@ -498,6 +501,35 @@ class ListingsService {
   }
 
   /* ------------------------------------------------------------------ internals */
+
+  /**
+   * S14 R2.2: before ESS approves a SELLER-authored revision, its photo must still be inside that revision's seller's own
+   * folder (409 PHOTO_NOT_SELLERS otherwise). This does not trust that submit checked it: the revision and the seller code
+   * are read here. A revision changed after this read is refused by the database function (its updated_at no longer
+   * matches expectedUpdatedAt), so the version checked is the version approved. An unknown id is left to the function (404).
+   */
+  private async checkSellerPhoto(id: string): Promise<void> {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase.from(REVISIONS).select('id, author_kind, seller_id, payload').eq('id', id).maybeSingle();
+    if (error) {
+      if (error.code === '22P02') throw new NotFoundError('Listing not found');
+      failDb(error, 'load the listing');
+    }
+    if (!data || sideOf(data as { author_kind?: string | null }) !== 'SELLER') return;
+    const payload = ((data as { payload?: unknown }).payload ?? {}) as Record<string, unknown>;
+    if (!('imageUrl' in payload) || payload.imageUrl === null) return;
+    const { data: seller, error: sellerError } = await supabase
+      .from('sellers')
+      .select('id, seller_code')
+      .eq('id', (data as { seller_id: string }).seller_id)
+      .maybeSingle();
+    if (sellerError) failDb(sellerError, 'load the seller');
+    const code = (seller as { seller_code?: unknown } | null)?.seller_code;
+    const image = payload.imageUrl;
+    if (typeof code !== 'string' || typeof image !== 'string' || !isListingPhotoUrl(image, { sellerCode: code })) {
+      throw new AppError(409, 'PHOTO_NOT_SELLERS', 'This photo does not belong to the seller. Reject the listing.');
+    }
+  }
 
   /**
    * One guarded update of a product (it must still be exactly as read). It never touches approval fields, so an open change

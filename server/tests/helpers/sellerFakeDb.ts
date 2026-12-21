@@ -138,11 +138,41 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
   return b;
 };
 
+/** R2.2 Task 5: a stand-in for Supabase storage (never the real one). `listing[prefix]` is what `list(prefix)` returns. */
+export interface FakeStorage {
+  buckets: string[];
+  listing: Record<string, Array<{ name: string; created_at?: string }>>;
+  createSignedUploadUrl: ReturnType<typeof vi.fn>;
+  list: ReturnType<typeof vi.fn>;
+}
+
+function fakeStorage(): { storage: FakeStorage; client: { from: (bucket: string) => unknown } } {
+  const buckets: string[] = [];
+  const listing: FakeStorage['listing'] = {};
+  const createSignedUploadUrl = vi.fn(async (path: string) => ({ data: { signedUrl: `https://x.supabase.co/upload/${path}?token=t`, token: 't' }, error: null }));
+  const list = vi.fn(async (prefix: string) => ({ data: listing[prefix] ?? [], error: null }));
+  const storage: FakeStorage = { buckets, listing, createSignedUploadUrl, list };
+  return {
+    storage,
+    client: {
+      from: (bucket: string) => {
+        buckets.push(bucket);
+        return {
+          createSignedUploadUrl,
+          list,
+          getPublicUrl: (path: string) => ({ data: { publicUrl: `https://x.supabase.co/storage/v1/object/public/${bucket}/${path}` } }),
+        };
+      },
+    },
+  };
+}
+
 export interface SellerFake {
   db: Record<string, Row[]>;
   rpc: ReturnType<typeof vi.fn>;
   updateUserById: ReturnType<typeof vi.fn>;
   getUser: ReturnType<typeof vi.fn>;
+  storage: FakeStorage;
 }
 
 /** Installs the fake database + Supabase client. The caller must `vi.mock('../src/lib/supabase.js', ...)`. */
@@ -229,12 +259,14 @@ export function installSellerDb(): SellerFake {
     return { data: null, error: { message: 'unknown rpc' } };
   });
   const updateUserById = vi.fn(async () => ({ data: {}, error: null }));
+  const { storage, client: storageClient } = fakeStorage();
   vi.mocked(getSupabaseClient).mockReturnValue({
     from: (t: string) => QUERY(db, t),
     rpc,
     auth: { getUser, admin: { updateUserById } },
+    storage: storageClient,
   } as any);
-  return { db, rpc, updateUserById, getUser };
+  return { db, rpc, updateUserById, getUser, storage };
 }
 
 export function signedSend(method: string, url: string, app: any, request: any, opts: { token?: string; body?: unknown; signed?: boolean } = {}) {

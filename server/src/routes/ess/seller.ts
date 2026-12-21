@@ -6,12 +6,13 @@ import { sendError, sendSuccess } from '../../utils/apiResponse.js';
 import { AppError, BadRequestError, NotFoundError } from '../../utils/errors.js';
 import { getSupabaseClient } from '../../lib/supabase.js';
 import { logActivity } from '../../services/audit.service.js';
+import { productPhotoStorage } from '../../services/mediaStorage.service.js';
 import { isSellerPortalEnabled } from '../../services/marketplace/sellerPortal.js';
 import { listingsService, sellerListingActor } from '../../services/marketplace/listings.service.js';
 import { SELLER_USER_ENTITY } from '../../services/marketplace/sellerUsers.service.js';
 import { logger } from '../../utils/logger.js';
 import { sellerPasswordSchema } from '../../validators/sellerPortal.validator.js';
-import { productIdParamSchema } from '../../validators/ess.validator.js';
+import { productIdParamSchema, productPhotoUploadSchema } from '../../validators/ess.validator.js';
 import {
   revisionIdParamSchema,
   sellerChangeDraftSchema,
@@ -228,4 +229,16 @@ essSellerRouter.post(
   seller,
   validate({ params: productIdParamSchema }),
   wrap(async (req, res) => sendSuccess(res, await listingsService.setPublished(actorOf(req), scopeOf(req), id(req), true))),
+);
+
+/*
+ * R2.2 Task 5: a one-time upload link into the seller's own photo folder, sellers/<seller_code>/<IST date>/<uuid>.<ext>.
+ * The code comes only from the session; any other field of the body (a path, a code, a folder) is dropped by the schema
+ * and never used. Type and the 5 MB limit as for the admin link.
+ */
+essSellerRouter.post(
+  '/product-photos/upload-link',
+  seller,
+  validate({ body: productPhotoUploadSchema }),
+  wrap(async (req, res) => sendSuccess(res, await productPhotoStorage.createSellerUploadLink(req.sellerActor!.sellerCode, req.body), 201)),
 );

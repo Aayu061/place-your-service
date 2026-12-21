@@ -13,7 +13,7 @@ vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 const SELLER_ACCESS: string[] = [
   'GET /me',
   'POST /password',
-  // R2.2 seller listings and inventory (12 routes; Task 5 adds POST /product-photos/upload-link with its route)
+  // R2.2 seller listings and inventory (12 routes), and the seller photo upload link (Task 5)
   'GET /products',
   'GET /products/:id/history',
   'GET /listings',
@@ -26,6 +26,7 @@ const SELLER_ACCESS: string[] = [
   'PUT /products/:id/stock',
   'POST /products/:id/take-down',
   'POST /products/:id/put-back',
+  'POST /product-photos/upload-link',
 ];
 /** The two R2.1 routes a person reaches before the first password and while the seller is not active. */
 const FIRST_ACCESS = new Set(['GET /me', 'POST /password']);
@@ -155,8 +156,9 @@ describe('seller route access table', () => {
   });
 });
 
-/** Everything a write could touch: the two listing tables and the audit log. */
-const writable = () => structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs });
+/** Everything a write could touch: the two listing tables, the audit log and the photo storage (upload links). */
+const writable = () =>
+  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, u: fake.storage.createSignedUploadUrl.mock.calls });
 
 describe('seller listing routes: first password and non-active sellers (R2.2)', () => {
   describe.each(LISTING_ROUTES)('%s', (key) => {

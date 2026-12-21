@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { ESS_PRODUCT_PHOTOS_BUCKET } from '../services/mediaStorage.service.js';
+import { ESS_PRODUCT_PHOTOS_BUCKET, SELLER_CODE_PATTERN } from '../services/mediaStorage.service.js';
 import { LISTING_APPROVAL_FIELDS } from '../services/marketplace/listingFields.js';
 
 /**
@@ -68,12 +68,24 @@ export function photoUrlPrefix(): string {
   return `${env.SUPABASE_URL.replace(/\/+$/, '')}/storage/v1/object/public/${ESS_PRODUCT_PHOTOS_BUCKET}/`;
 }
 
+/** Whose photo a listing must use: a seller's payload may only use that seller's own folder. */
+export interface PhotoOwner {
+  sellerCode: string;
+}
+
+const UUID_NAME = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
 /**
  * True for exactly one kind of address: a JPEG, PNG or WebP file in the public product-photo bucket of this
  * project's storage. The address is parsed, never prefix-matched, so `..`, `%2e`, a backslash, a query or a
  * fragment cannot steer it into another folder, bucket or site.
+ *
+ * With `owner` (S14 R2.2, a seller's payload) the path must be exactly
+ * `/storage/v1/object/public/ess-product-photos/sellers/<code>/<yyyy-mm-dd>/<uuid>.<jpg|png|webp>`, the shape the seller
+ * upload link makes: never another seller's folder, never an ESS date folder. Without it, the staff rule (any photo file
+ * of the bucket).
  */
-export function isListingPhotoUrl(value: string): boolean {
+export function isListingPhotoUrl(value: string, owner?: PhotoOwner): boolean {
   if (/\.\.|%2e|\\/i.test(value)) return false;
   let url: URL;
   let base: URL;
@@ -84,16 +96,27 @@ export function isListingPhotoUrl(value: string): boolean {
     return false;
   }
   if (url.origin !== base.origin || url.search || url.hash) return false;
-  if (!url.pathname.startsWith(`/storage/v1/object/public/${ESS_PRODUCT_PHOTOS_BUCKET}/`)) return false;
+  const bucketPath = `/storage/v1/object/public/${ESS_PRODUCT_PHOTOS_BUCKET}/`;
+  if (!url.pathname.startsWith(bucketPath)) return false;
+  if (owner) {
+    if (url.username || url.password) return false;
+    if (typeof owner.sellerCode !== 'string' || !SELLER_CODE_PATTERN.test(owner.sellerCode)) return false;
+    // the code is [A-Z0-9-] only (checked above), so it is safe inside the pattern
+    const exact = new RegExp(`^/sellers/${owner.sellerCode}/\\d{4}-\\d{2}-\\d{2}/${UUID_NAME}\\.(jpg|png|webp)$`);
+    return exact.test(url.pathname.slice(bucketPath.length - 1));
+  }
   const last = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
   return /\.(jpe?g|png|webp)$/i.test(last);
 }
 
+export const SELLER_PHOTO_TEXT = 'Use a photo you uploaded for this seller.';
+
 /**
  * What is still wrong with a listing before it may go for review. Tolerates any value types (a draft is only
- * zod-checked field by field), so a wrong type is reported, never thrown.
+ * zod-checked field by field), so a wrong type is reported, never thrown. `photoOwner` (a seller's submit) narrows the
+ * photo rule to that seller's own folder.
  */
-export function submitIssues(payload: ListingPayload): SubmitIssue[] {
+export function submitIssues(payload: ListingPayload, photoOwner?: PhotoOwner): SubmitIssue[] {
   const p = payload as Record<string, unknown>;
   const issues: SubmitIssue[] = [];
   const add = (field: string, message: string) => issues.push({ field, message });
@@ -131,8 +154,8 @@ export function submitIssues(payload: ListingPayload): SubmitIssue[] {
   }
 
   const image = p.imageUrl;
-  if (!isText(image) || !isListingPhotoUrl(image)) {
-    add('imageUrl', 'Use a photo uploaded to the ESS product photos');
+  if (!isText(image) || !isListingPhotoUrl(image, photoOwner)) {
+    add('imageUrl', photoOwner ? SELLER_PHOTO_TEXT : 'Use a photo uploaded to the ESS product photos');
   }
   return issues;
 }
