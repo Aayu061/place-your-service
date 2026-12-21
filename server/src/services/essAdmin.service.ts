@@ -125,6 +125,7 @@ function mapAdminProduct(row: any) {
     manufacturerAddress: row.manufacturer_address ?? null,
     consumerCare: row.consumer_care ?? null,
     isPublished: row.is_published !== false,
+    takenDownBy: (row.taken_down_by_kind ?? null) as 'STAFF' | 'SELLER' | null,
     displayOrder: Number(row.display_order ?? 100),
     seller: seller ? mapSeller(seller) : null,
     updatedAt: row.updated_at ?? null,
