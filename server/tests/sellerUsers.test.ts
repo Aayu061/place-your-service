@@ -44,6 +44,7 @@ const MSG: Record<string, string> = {
   PERSON_HAS_ESS_ROLE: 'PERSON_HAS_ESS_ROLE: this person has an active ESS role',
   PERSON_IS_SELLER_USER: 'PERSON_IS_SELLER_USER: this person is already an active seller user',
   NOT_ACTIVE: 'NOT_ACTIVE: this seller user is not active',
+  SELLER_IS_FIRST_PARTY: "SELLER_IS_FIRST_PARTY: ESS's own seller cannot have seller users",
 };
 const refuse = (code: string) => ({ data: null, error: { message: MSG[code] ?? `${code}: refused`, code: 'P0001' } });
 
@@ -98,6 +99,7 @@ function rpc(fn: string, a: any) {
     counters.add++;
     if (fail.add) return refuse(fail.add);
     const seller = db.sellers.find((s) => s.id === a.p_seller);
+    if (seller?.is_first_party) return refuse('SELLER_IS_FIRST_PARTY');
     if (seller?.status !== 'ACTIVE') return refuse('SELLER_NOT_ACTIVE');
     if (staffActive(a.p_profile)) return refuse('PERSON_IS_STAFF');
     if (db.app_role_grants.some((g) => g.profile_id === a.p_profile && g.revoked_at == null)) return refuse('PERSON_HAS_ESS_ROLE');
@@ -191,6 +193,7 @@ function install() {
       { id: SELLER, status: 'ACTIVE' },
       { id: OTHER_SELLER, status: 'ACTIVE' },
       { id: 'sel-susp', status: 'SUSPENDED' },
+      { id: 'sel-ess', status: 'ACTIVE', is_first_party: true },
     ],
     profiles: [
       { id: 'admin-1', full_name: 'Admin', email: 'admin@ess.test' },
@@ -354,6 +357,34 @@ describe('invite', () => {
       const e = await rejection(sellerUsersService.invite(SELLER, INPUT, ADMIN));
       expect(e).toMatchObject({ statusCode: 409, message: 'This email already has an account; ask PYS Admin.' });
       expect(counters.add).toBe(0);
+    });
+  });
+
+  describe('R2.2 first-party seller', () => {
+    const FIRST_PARTY = { statusCode: 409, code: 'SELLER_IS_FIRST_PARTY', message: "ESS's own seller cannot have seller users." };
+
+    it('invite onto the first-party seller -> 409 SELLER_IS_FIRST_PARTY before any account is made', async () => {
+      const e = await rejection(sellerUsersService.invite('sel-ess', INPUT, ADMIN));
+      expect(e).toMatchObject(FIRST_PARTY);
+      expect(counters).toMatchObject({ createUser: 0, add: 0, generateLink: 0, rotate: 0 });
+      expect(members('sel-ess')).toHaveLength(0);
+      expect(db.activity_logs).toHaveLength(0);
+    });
+
+    it('also for an existing account (no lookup, no add)', async () => {
+      const e = await rejection(sellerUsersService.invite('sel-ess', { ...INPUT, email: 'customer@mail.test' }, ADMIN));
+      expect(e).toMatchObject(FIRST_PARTY);
+      expect(counters.add).toBe(0);
+      expect(auth.admin.getUserById).not.toHaveBeenCalled();
+    });
+
+    it('the database code SELLER_IS_FIRST_PARTY from add_seller_user is mapped to the same 409, and the new account is removed', async () => {
+      fail.add = 'SELLER_IS_FIRST_PARTY';
+      const e = await rejection(sellerUsersService.invite(SELLER, INPUT, ADMIN));
+      expect(e).toMatchObject(FIRST_PARTY);
+      expect(counters.deleteUser).toBe(1);
+      expect(authUsers.size).toBe(3);
+      expectNoSecrets([e]);
     });
   });
 
@@ -792,6 +823,16 @@ describe('ESS Admin routes', () => {
     expect(ok.body.data.user.state).toBe('REVOKED');
     expect((await call('DELETE', `/${SELLER_UUID}/users/${USER_UUID}`)).status).toBe(404);
     expect((await call('DELETE', `/${SELLER_UUID}/users/${OTHER_USER_UUID}`)).status).toBe(404);
+  });
+
+  it('POST onto the first-party seller -> 409 SELLER_IS_FIRST_PARTY, no-store, nothing created', async () => {
+    const FP_UUID = '55555555-5555-4555-8555-555555555555';
+    db.sellers.push({ id: FP_UUID, status: 'ACTIVE', is_first_party: true });
+    const res = await call('POST', `/${FP_UUID}/users`, { token: 'admin-token', body: INPUT });
+    expect(res.status).toBe(409);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body.error).toMatchObject({ code: 'SELLER_IS_FIRST_PARTY', message: "ESS's own seller cannot have seller users." });
+    expect(counters.createUser).toBe(0);
   });
 
   it('ESS Staff (not Admin) is refused on all four routes', async () => {

@@ -6,7 +6,7 @@ import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essAdminService } from '../src/services/essAdmin.service.js';
 import { essSiteService } from '../src/services/essSite.service.js';
 import { sellersService } from '../src/services/marketplace/sellers.service.js';
-import { listingsService } from '../src/services/marketplace/listings.service.js';
+import { listingsService, staffListingActor } from '../src/services/marketplace/listings.service.js';
 import { sellerUsersService } from '../src/services/marketplace/sellerUsers.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { ForbiddenError, NotFoundError } from '../src/utils/errors.js';
@@ -228,6 +228,16 @@ const MATRIX: MatrixRow[] = [
     },
   },
   {
+    op: 'listingsService.listProducts',
+    kind: 'list',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, requestedSellerId }) {
+      // R2.2: the seller's own product list takes no requested id at all; asked "for X" it must still show none of X's rows
+      const ids = (await listingsService.listProducts(scope)).map((p) => db.ess_products.find((r) => r.id === p.productId)!.seller_id as string);
+      return requestedSellerId ? ids.filter((id) => id === requestedSellerId) : ids;
+    },
+  },
+  {
     op: 'listingsService.getRevision',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
@@ -241,7 +251,7 @@ const MATRIX: MatrixRow[] = [
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
       const rev = revOf(targetSellerId);
-      await (listingsService.editDraft as any)(actor, scope, rev.id, { price: 1700 }, rev.updated_at, smuggled);
+      await (listingsService.editDraft as any)(staffListingActor(actor), scope, rev.id, { price: 1700 }, rev.updated_at, smuggled);
     },
   },
   {
@@ -249,7 +259,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (listingsService.submit as any)(actor, scope, revOf(targetSellerId).id, smuggled);
+      await (listingsService.submit as any)(staffListingActor(actor), scope, revOf(targetSellerId).id, smuggled);
     },
   },
   {
@@ -257,7 +267,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (listingsService.withdraw as any)(actor, scope, revOf(targetSellerId).id, smuggled);
+      await (listingsService.withdraw as any)(staffListingActor(actor), scope, revOf(targetSellerId).id, smuggled);
     },
   },
   {
@@ -265,7 +275,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (listingsService.setStock as any)(actor, scope, `p-${targetSellerId}`, 3, smuggled);
+      await (listingsService.setStock as any)(staffListingActor(actor), scope, `p-${targetSellerId}`, 3, smuggled);
     },
   },
   {
@@ -273,7 +283,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (listingsService.setPublished as any)(actor, scope, `p-${targetSellerId}`, false, smuggled);
+      await (listingsService.setPublished as any)(staffListingActor(actor), scope, `p-${targetSellerId}`, false, smuggled);
     },
   },
   {
@@ -282,7 +292,7 @@ const MATRIX: MatrixRow[] = [
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
       // the seller id in the body only narrows the scope: another seller's id is "not found"
-      await (listingsService.createNewDraft as any)(actor, scope, { sellerId: targetSellerId, payload: { name: 'New AC', price: 30000 } }, smuggled);
+      await (listingsService.createNewDraft as any)(staffListingActor(actor), scope, { sellerId: targetSellerId, payload: { name: 'New AC', price: 30000 } }, smuggled);
     },
   },
   {
@@ -290,7 +300,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (listingsService.createChangeDraft as any)(actor, scope, `p-${targetSellerId}`, { price: 1600 }, smuggled);
+      await (listingsService.createChangeDraft as any)(staffListingActor(actor), scope, `p-${targetSellerId}`, { price: 1600 }, smuggled);
     },
   },
   {

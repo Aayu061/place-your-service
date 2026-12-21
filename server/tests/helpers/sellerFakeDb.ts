@@ -30,6 +30,7 @@ export const TOKENS = {
   pending: fakeJwt({ sub: 'u-pending', session_id: 'sess-pending' }),
   rejected: fakeJwt({ sub: 'u-rejected', session_id: 'sess-rejected' }),
   formerStaff: fakeJwt({ sub: 'u-former', session_id: 'sess-former' }),
+  firstParty: fakeJwt({ sub: 'u-fp', session_id: 'sess-fp' }),
 };
 
 const QUERY = (db: Record<string, Row[]>, table: string) => {
@@ -92,12 +93,15 @@ export function installSellerDb(): SellerFake {
       { id: 'u-pending', full_name: 'Pending Seller', email: 'pending@seller.test' },
       { id: 'u-rejected', full_name: 'Rejected Seller', email: 'rejected@seller.test' },
       { id: 'u-former', full_name: 'Former Staff', email: 'former@seller.test' },
+      { id: 'u-fp', full_name: 'First Party', email: 'fp@seller.test' },
     ],
     sellers: [
       { id: 'sel-1', seller_code: 'SEL-0001', legal_name: 'Acme Traders Pvt Ltd', trade_name: 'Acme', status: 'ACTIVE' },
       { id: 'sel-2', seller_code: 'SEL-0002', legal_name: 'Other Co', trade_name: null, status: 'SUSPENDED' },
       { id: 'sel-3', seller_code: 'SEL-0003', legal_name: 'Waiting Co', trade_name: null, status: 'PENDING_REVIEW' },
       { id: 'sel-4', seller_code: 'SEL-0004', legal_name: 'Refused Co', trade_name: null, status: 'REJECTED' },
+      // ESS's own seller: can never have seller users (R2.2); a row here can only come from before the migration guard
+      { id: 'sel-ess', seller_code: 'ESS', legal_name: 'Extreme Sales & Services', trade_name: null, status: 'ACTIVE', is_first_party: true },
     ],
     seller_users: [
       { id: 'su-1', profile_id: 'u-owner', seller_id: 'sel-1', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
@@ -111,6 +115,7 @@ export function installSellerDb(): SellerFake {
       { id: 'su-9', profile_id: 'u-pending', seller_id: 'sel-3', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
       { id: 'su-10', profile_id: 'u-rejected', seller_id: 'sel-4', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
       { id: 'su-11', profile_id: 'u-former', seller_id: 'sel-1', role: 'MEMBER', must_change_password: false, access_expires_at: null, revoked_at: null },
+      { id: 'su-12', profile_id: 'u-fp', seller_id: 'sel-ess', role: 'OWNER', must_change_password: false, access_expires_at: null, revoked_at: null },
     ],
     staff: [
       { id: 'st-1', profile_id: 'u-both', role: 'TECHNICIAN', is_active: true },

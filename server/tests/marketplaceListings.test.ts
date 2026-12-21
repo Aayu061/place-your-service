@@ -7,7 +7,7 @@ import { getSupabaseClient } from '../src/lib/supabase.js';
 import { sealSecret } from '../src/utils/secretBox.js';
 import { signRequest } from '../src/utils/integrationSignature.js';
 import { integrationService } from '../src/services/integration.service.js';
-import { listingsService } from '../src/services/marketplace/listings.service.js';
+import { listingsService, staffListingActor } from '../src/services/marketplace/listings.service.js';
 import { LISTING_COLUMN, type ListingField } from '../src/services/marketplace/listingFields.js';
 import { NotFoundError } from '../src/utils/errors.js';
 import type { EssActor } from '../src/middleware/essActor.js';
@@ -607,6 +607,53 @@ describe('F3 listing routes', () => {
     expect(actions('ESS_PRODUCT_PUT_BACK')).toHaveLength(1);
   });
 
+  it('R2.2 a staff take-down records STAFF and the answer says so; put-back clears it (staff may put back a seller take-down)', async () => {
+    db.ess_products.push(liveProduct({ seller_id: OUT1_ID }));
+    const down = await asStaff('post', '/products/voltas-15-aaaaaa/take-down');
+    expect(down.body.data).toMatchObject({ isPublished: false, takenDownBy: 'STAFF' });
+    expect(product('voltas-15-aaaaaa').taken_down_by_kind).toBe('STAFF');
+    const up = await asStaff('post', '/products/voltas-15-aaaaaa/put-back');
+    expect(up.body.data).toMatchObject({ isPublished: true, takenDownBy: null });
+    Object.assign(product('voltas-15-aaaaaa'), { is_published: false, taken_down_by_kind: 'SELLER' });
+    expect((await asStaff('post', '/products/voltas-15-aaaaaa/put-back')).status).toBe(200);
+    expect(product('voltas-15-aaaaaa')).toMatchObject({ is_published: true, taken_down_by_kind: null });
+  });
+
+  it('R2.2 the admin routes cannot edit, send or withdraw a seller\'s draft (409), but ESS Admin can approve or reject it', async () => {
+    db.ess_products.push(liveProduct({ seller_id: OUT1_ID }));
+    const TEXT = 'This draft belongs to the seller. Approve or reject it.';
+    const sellerDraft = (status: string): Row => ({
+      id: randomUUID(), product_id: 'voltas-15-aaaaaa', seller_id: OUT1_ID, kind: 'CHANGE', payload: { price: 36000 }, status,
+      base_updated_at: '2026-12-01T00:00:00.123456+00:00', before: null, author_kind: 'SELLER', created_by: 'seller-person',
+      submitted_at: null, submitted_by: null, reviewed_at: null, reviewed_by: null, review_reason: null, created_at: stamp(), updated_at: stamp(),
+    });
+    const draft = sellerDraft('DRAFT');
+    db.ess_product_revisions.push(draft);
+    const before = structuredClone(draft);
+    for (const res of [
+      await asStaff('patch', `/listings/${draft.id}`, { payload: { price: 1 }, expectedUpdatedAt: draft.updated_at }),
+      await asStaff('post', `/listings/${draft.id}/submit`),
+      await asStaff('post', `/listings/${draft.id}/withdraw`),
+      await asStaff('post', '/products/voltas-15-aaaaaa/revisions', { payload: { price: 30000 } }),
+    ]) {
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toBe(TEXT);
+    }
+    expect(revision(draft.id)).toEqual(before);
+    expect(db.ess_product_revisions).toHaveLength(1);
+
+    draft.status = 'SUBMITTED';
+    const approved = await asAdmin('post', `/listings/${draft.id}/approve`, { expectedUpdatedAt: draft.updated_at });
+    expect(approved.status).toBe(200);
+    expect(approved.body.data).toMatchObject({ status: 'APPROVED', authorKind: 'SELLER' });
+    const second = sellerDraft('SUBMITTED');
+    second.base_updated_at = product('voltas-15-aaaaaa').updated_at;
+    db.ess_product_revisions.push(second);
+    const rejected = await asAdmin('post', `/listings/${second.id}/reject`, { reason: 'Wrong price', expectedUpdatedAt: second.updated_at });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.data).toMatchObject({ status: 'REJECTED', reviewReason: 'Wrong price' });
+  });
+
   it('stock must be a whole number from 0 to 100000, and nothing else is accepted in the body', async () => {
     db.ess_products.push(liveProduct());
     for (const body of [{ stock: -1 }, { stock: 1.5 }, { stock: 100001 }, { stock: '3' }, {}, { stock: 1, isPublished: false }]) {
@@ -725,7 +772,7 @@ describe('F3 listing routes', () => {
     expect((await asStaff('get', '/listings?sellerId=not-a-uuid')).status).toBe(422);
     const one = await asStaff('get', `/listings/${a.id}`);
     expect(Object.keys(one.body.data).sort()).toEqual([
-      'baseUpdatedAt', 'before', 'createdAt', 'createdBy', 'createdByName', 'id', 'kind', 'live', 'payload', 'productId', 'reviewReason', 'reviewedAt',
+      'authorKind', 'baseUpdatedAt', 'before', 'createdAt', 'createdBy', 'createdByName', 'id', 'kind', 'live', 'payload', 'productId', 'reviewReason', 'reviewedAt',
       'reviewedBy', 'reviewedByName', 'sellerId', 'sellerName', 'status', 'submittedAt', 'submittedBy', 'updatedAt',
     ]);
     expect(one.body.data).toMatchObject({ submittedBy: 'ess-staff-user', before: null });
@@ -840,12 +887,12 @@ describe('listingsService scope', () => {
   const actor: EssActor = { profileId: 'ess-staff-user', email: null, name: null, roles: ['ESS_STAFF'], isPysAdmin: false };
   it('a SELLER scope cannot draft for, read or change another seller\'s records, whatever sellerId is asked for', async () => {
     const scopeS = { kind: 'SELLER', sellerId: ESS_ID } as const;
-    await expect(listingsService.createNewDraft(actor, scopeS, { sellerId: OUT1_ID, payload: { name: 'Draft AC' } })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(listingsService.createNewDraft(staffListingActor(actor), scopeS, { sellerId: OUT1_ID, payload: { name: 'Draft AC' } })).rejects.toBeInstanceOf(NotFoundError);
     expect(db.ess_product_revisions).toHaveLength(0);
-    const own = await listingsService.createNewDraft(actor, scopeS, { sellerId: ESS_ID, payload: { name: 'Draft AC' } });
+    const own = await listingsService.createNewDraft(staffListingActor(actor), scopeS, { sellerId: ESS_ID, payload: { name: 'Draft AC' } });
     expect(own.sellerId).toBe(ESS_ID);
     db.ess_products.push(liveProduct({ id: 'out-p', seller_id: OUT1_ID }));
-    await expect(listingsService.createChangeDraft(actor, scopeS, 'out-p', { price: 1 })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(listingsService.createChangeDraft(staffListingActor(actor), scopeS, 'out-p', { price: 1 })).rejects.toBeInstanceOf(NotFoundError);
     expect((await listingsService.listRevisions(scopeS, { requestedSellerId: OUT1_ID })).revisions).toEqual([]);
     expect((await listingsService.listRevisions(scopeS, {})).revisions.map((r) => r.sellerId)).toEqual([ESS_ID]);
     expect(await listingsService.history(scopeS, 'out-p')).toEqual([]);
