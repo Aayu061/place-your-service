@@ -229,7 +229,7 @@ describe('the photo file itself is checked', () => {
       expect((await listingsService.submit(act, staffScope(), id)).status, good).toBe('SUBMITTED');
       await listingsService.withdraw(act, staffScope(), id);
     }
-    for (const bad of [OTHERS, OTHERS.replace('sellers/SEL-0005/', 'sellers%2FSEL-0005%2F'), OTHERS.replace('/sellers/', '//sellers/'), `${BASE}a%3Fb.jpg`]) {
+    for (const bad of [OTHERS, OTHERS.replace('sellers/SEL-0005/', 'sellers%2FSEL-0005%2F'), OTHERS.replace('/sellers/', '//sellers/'), `${BASE}a%3Fb.jpg`, `${BASE}2026-12-23/%61.jpg`]) {
       const id = await draft(bad);
       await expect(listingsService.submit(act, staffScope(), id), bad).rejects.toMatchObject({ statusCode: 422 });
       Object.assign(revision(id), { status: 'SUBMITTED' });

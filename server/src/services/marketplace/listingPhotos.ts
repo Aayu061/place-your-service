@@ -20,6 +20,8 @@ const SELLER_FOLDER = /^sellers\//i;
 export async function photoProblem(value: unknown, by: { authorKind: 'STAFF' | 'SELLER'; sellerCode: string | null }): Promise<PhotoProblem | null> {
   const refused: PhotoProblem = { kind: 'NOT_ALLOWED', message: by.authorKind === 'SELLER' ? SELLER_PHOTO_TEXT : STAFF_PHOTO_TEXT };
   if (typeof value !== 'string' || !isListingPhotoUrl(value)) return refused;
+  // No encoded letters at all: the photo delete (productPhotos.service.ts) finds uses by the plain address.
+  if (value.includes('%')) return refused;
   const path = listingPhotoPath(value);
   if (path === null || !PLAIN_PATH.test(path)) return refused;
   // A seller must use its own folder. ESS staff may use any ESS photo, but never one of another seller's.
