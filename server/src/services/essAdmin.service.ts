@@ -11,6 +11,7 @@ import { businessIdentitySchema, type EnquiryCloseReason } from '../validators/e
 import { applySellerFilter, assertInScope, resolveSellerFilter, staffScope, type SellerScope } from './marketplace/scope.js';
 import { dueState, type DueState } from './marketplace/workingDays.js';
 import { canClose, canHandover, canQuote, canTransition, OPEN_LINE_STATUSES } from './marketplace/lineRules.js';
+import { takenDownBy } from './marketplace/takenDown.js';
 import { buildHandoverText, handoverIncludesEmail } from './marketplace/handover.js';
 import { isSellerUserRefusal, SELLER_USER_NO_ESS_ROLE } from '../utils/roleSeparation.js';
 
@@ -125,7 +126,7 @@ function mapAdminProduct(row: any) {
     manufacturerAddress: row.manufacturer_address ?? null,
     consumerCare: row.consumer_care ?? null,
     isPublished: row.is_published !== false,
-    takenDownBy: (row.taken_down_by_kind ?? null) as 'STAFF' | 'SELLER' | null,
+    takenDownBy: takenDownBy(row),
     displayOrder: Number(row.display_order ?? 100),
     seller: seller ? mapSeller(seller) : null,
     updatedAt: row.updated_at ?? null,

@@ -11,6 +11,8 @@ const products = [
   { ...base, id: 'p-staff', taken_down_by_kind: 'STAFF' },
   { ...base, id: 'p-seller', taken_down_by_kind: 'SELLER' },
   { ...base, id: 'p-live', is_published: true, taken_down_by_kind: null },
+  { ...base, id: 'p-hidden-null', taken_down_by_kind: null }, // hidden by an API server without the column
+  { ...base, id: 'p-shown-stale', is_published: true, taken_down_by_kind: 'STAFF' }, // put back by one
   { ...base, id: 'p-old' }, // column absent from the row
 ];
 
@@ -26,9 +28,11 @@ beforeEach(() => {
 });
 
 describe('essAdminService.listProducts takenDownBy', () => {
-  it('is STAFF, SELLER or null per product', async () => {
+  it('is read with the shown state: shown -> null, hidden with no value -> STAFF', async () => {
     const list = await essAdminService.listProducts();
     const by = Object.fromEntries(list.map((p) => [p.id, p.takenDownBy]));
-    expect(by).toEqual({ 'p-staff': 'STAFF', 'p-seller': 'SELLER', 'p-live': null, 'p-old': null });
+    expect(by).toEqual({
+      'p-staff': 'STAFF', 'p-seller': 'SELLER', 'p-live': null, 'p-hidden-null': 'STAFF', 'p-shown-stale': null, 'p-old': 'STAFF',
+    });
   });
 });

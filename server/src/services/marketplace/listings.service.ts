@@ -7,6 +7,7 @@ import { slugify } from '../essAdmin.service.js';
 import type { EssActor } from '../../middleware/essActor.js';
 import type { SellerActor } from '../../middleware/sellerActor.js';
 import { isListingPhotoUrl, listingDraftSchema, submitIssues, type ListingPayload, type PhotoOwner } from '../../validators/listing.validator.js';
+import { takenDownBy } from './takenDown.js';
 import { LISTING_APPROVAL_FIELDS, LISTING_COLUMN, type ListingApprovalField, type ListingField } from './listingFields.js';
 import { applySellerFilter, assertInScope, resolveSellerFilter, staffScope, type SellerScope } from './scope.js';
 
@@ -127,7 +128,6 @@ const SELLER_DRAFT_TEXT = 'This draft belongs to the seller. Approve or reject i
 const profileOf = (actor: ListingActor) => (actor.kind === 'STAFF' ? actor.staff.profileId : actor.seller.profileId);
 /** author_kind is NOT NULL DEFAULT 'STAFF' in the database; anything but SELLER is the staff side. */
 const sideOf = (row: { author_kind?: string | null }): AuthorKind => (row.author_kind === 'SELLER' ? 'SELLER' : 'STAFF');
-const takenDownOf = (v: unknown): AuthorKind | null => (v === 'STAFF' || v === 'SELLER' ? v : null);
 
 /**
  * A seller acts only inside its own session scope. The routes build both from the same session; this refuses a mismatch
@@ -448,7 +448,7 @@ class ListingsService {
         price: p.price === null || p.price === undefined ? null : Number(p.price),
         stock: Number(p.stock ?? 0),
         isPublished: p.is_published !== false,
-        takenDownBy: takenDownOf(p.taken_down_by_kind),
+        takenDownBy: takenDownBy(p),
         openRevision: open.get(p.id) ?? null,
         lastRejection: review?.status === 'REJECTED' ? { reason: review.reason, at: review.at } : null,
       };
@@ -478,7 +478,7 @@ class ListingsService {
       scope,
       productId,
       (cur) => {
-        const by = takenDownOf(cur.taken_down_by_kind);
+        const by = takenDownBy(cur);
         if (!published) return { is_published: false, taken_down_by_kind: by === 'STAFF' ? 'STAFF' : actor.kind };
         if (actor.kind === 'SELLER' && by === 'STAFF') throw new AppError(409, 'TAKEN_DOWN_BY_ESS', 'ESS took this product down. Contact ESS.');
         return { is_published: true, taken_down_by_kind: null };
@@ -568,7 +568,7 @@ class ListingsService {
       inStock: Boolean(saved.in_stock),
       isPublished: saved.is_published !== false,
       displayOrder: Number(saved.display_order ?? 100),
-      takenDownBy: takenDownOf(saved.taken_down_by_kind),
+      takenDownBy: takenDownBy(saved),
       updatedAt: saved.updated_at as string,
     };
   }

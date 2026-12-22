@@ -401,6 +401,35 @@ describe('take-down rule', () => {
     expect(product()).toMatchObject({ is_published: true, taken_down_by_kind: null });
   });
 
+  // An API server without the column (R2.1, during the release or after an API rollback) writes is_published only.
+  it('hidden with no value counts as an ESS take-down: shown as STAFF, and a seller put-back is 409, nothing written', async () => {
+    Object.assign(product(), { is_published: false, taken_down_by_kind: null });
+    const before = structuredClone(product());
+    const updatesBefore = productUpdates;
+
+    const e = await rejection(listingsService.setPublished(asA1, scopeA, 'a-voltas', true));
+    expect(e).toMatchObject({ statusCode: 409, code: 'TAKEN_DOWN_BY_ESS', message: 'ESS took this product down. Contact ESS.' });
+    expect(product()).toEqual(before);
+    expect(productUpdates).toBe(updatesBefore);
+
+    expect((await listingsService.listProducts(scopeA)).find((p) => p.productId === 'a-voltas')).toMatchObject({ isPublished: false, takenDownBy: 'STAFF' });
+    expect((await listingsService.setStock(asA1, scopeA, 'a-voltas', 3)).takenDownBy).toBe('STAFF');
+    // taking it down again does not hand it to the seller
+    expect((await listingsService.setPublished(asA1, scopeA, 'a-voltas', false)).takenDownBy).toBe('STAFF');
+    expect(product()).toMatchObject({ is_published: false, taken_down_by_kind: 'STAFF' });
+  });
+
+  it('shown with a stale STAFF is nobody\'s take-down: a seller take-down stores SELLER and the seller can put it back', async () => {
+    Object.assign(product(), { is_published: true, taken_down_by_kind: 'STAFF' });
+    expect((await listingsService.listProducts(scopeA)).find((p) => p.productId === 'a-voltas')).toMatchObject({ isPublished: true, takenDownBy: null });
+    expect((await listingsService.setStock(asA1, scopeA, 'a-voltas', 3)).takenDownBy).toBeNull();
+
+    expect((await listingsService.setPublished(asA1, scopeA, 'a-voltas', false)).takenDownBy).toBe('SELLER');
+    expect(product()).toMatchObject({ is_published: false, taken_down_by_kind: 'SELLER' });
+    expect(await listingsService.setPublished(asA1, scopeA, 'a-voltas', true)).toMatchObject({ isPublished: true, takenDownBy: null });
+    expect(product()).toMatchObject({ is_published: true, taken_down_by_kind: null });
+  });
+
   it('stock answers carry takenDownBy too, and stock never changes it', async () => {
     product().is_published = false;
     product().taken_down_by_kind = 'STAFF';
