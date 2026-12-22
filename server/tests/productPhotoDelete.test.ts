@@ -145,6 +145,12 @@ describe('a photo in use is kept', () => {
     await refused(APPROVED_TEXT);
   });
 
+  it('by the record of what an approved change replaced', async () => {
+    revision('APPROVED', `${BASE}${OTHER}`);
+    Object.assign(fake.db.ess_product_revisions.at(-1)!, { before: { imageUrl: `${BASE}${PATH}` } });
+    await refused(APPROVED_TEXT);
+  });
+
   it('a product is named before a listing, an open listing before the history', async () => {
     revision('APPROVED', `${BASE}${PATH}`);
     revision('DRAFT', `${BASE}${PATH}`);
@@ -155,6 +161,24 @@ describe('a photo in use is kept', () => {
 });
 
 describe('failures', () => {
+  it('a failed read of the replaced values deletes nothing', async () => {
+    const client = vi.mocked(getSupabaseClient)() as any;
+    vi.mocked(getSupabaseClient).mockReturnValue({
+      ...client,
+      from: (t: string) => {
+        const q = client.from(t);
+        const like = q.like;
+        q.like = (c: string, pattern: string) => {
+          if (c === 'before->>imageUrl') q.then = (res: any, rej: any) => Promise.resolve({ data: null, error: { message: 'connection lost' } }).then(res, rej);
+          return like(c, pattern);
+        };
+        return q;
+      },
+    });
+    expect((await del()).status).toBe(500);
+    nothingDeleted();
+  });
+
   it.each([
     ['products', 'ess_products', undefined],
     ['open listings', 'ess_product_revisions', 'DRAFT'],
