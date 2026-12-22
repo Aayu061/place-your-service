@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essAdminService } from '../src/services/essAdmin.service.js';
+import { enquiriesService } from '../src/services/marketplace/enquiries.service.js';
 import { essSiteService } from '../src/services/essSite.service.js';
 import { sellersService } from '../src/services/marketplace/sellers.service.js';
 import { listingsService, staffListingActor } from '../src/services/marketplace/listings.service.js';
@@ -142,54 +143,54 @@ interface MatrixRow {
 
 const MATRIX: MatrixRow[] = [
   {
-    op: 'essAdminService.listEnquiries',
+    op: 'enquiriesService.listEnquiries',
     kind: 'list',
     scoping: 'SELLER_SCOPE',
     async run({ scope, requestedSellerId }) {
-      const out = await essAdminService.listEnquiries(actor, scope, { requestedSellerId });
+      const out = await enquiriesService.listEnquiries(staffListingActor(actor), scope, { requestedSellerId });
       return out.map((e) => db.web_intake_items.find((r) => r.id === e.lineId)!.seller_id);
     },
   },
   {
-    op: 'essAdminService.quoteEnquiry',
+    op: 'enquiriesService.quoteEnquiry',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (essAdminService.quoteEnquiry as any)(actor, scope, lineOf(targetSellerId).id, { total: 40000, ...smuggled });
+      await (enquiriesService.quoteEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, { total: 40000, ...smuggled });
     },
   },
   {
-    op: 'essAdminService.closeEnquiry',
+    op: 'enquiriesService.closeEnquiry',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (essAdminService.closeEnquiry as any)(actor, scope, lineOf(targetSellerId).id, { result: 'SOLD', ...smuggled });
+      await (enquiriesService.closeEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, { result: 'SOLD', ...smuggled });
     },
   },
   {
-    op: 'essAdminService.handoverEnquiry',
+    op: 'enquiriesService.handoverEnquiry',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
       makeOutside(targetSellerId); // an ESS line needs no hand-over; the scope rules are the same for an outside seller
-      await (essAdminService.handoverEnquiry as any)(actor, scope, lineOf(targetSellerId).id, smuggled);
+      await (enquiriesService.handoverEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, smuggled);
     },
   },
   {
-    op: 'essAdminService.getHandoverText',
+    op: 'enquiriesService.getHandoverText',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
       makeOutside(targetSellerId);
-      await (essAdminService.getHandoverText as any)(actor, scope, lineOf(targetSellerId).id, smuggled);
+      await (enquiriesService.getHandoverText as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, smuggled);
     },
   },
   {
-    op: 'essAdminService.setEnquiryNote',
+    op: 'enquiriesService.setEnquiryNote',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (essAdminService.setEnquiryNote as any)(actor, scope, lineOf(targetSellerId).id, 'Chased', smuggled);
+      await (enquiriesService.setEnquiryNote as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, 'Chased', smuggled);
     },
   },
   {
@@ -404,7 +405,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService, listingsService, sellerUsersService };
+const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 

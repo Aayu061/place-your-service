@@ -5,6 +5,8 @@ import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { essAdminService } from '../../services/essAdmin.service.js';
 import { intakeService } from '../../services/intake.service.js';
+import { enquiriesService } from '../../services/marketplace/enquiries.service.js';
+import { staffListingActor } from '../../services/marketplace/listings.service.js';
 import { staffScope } from '../../services/marketplace/scope.js';
 import { adminSellersRouter } from './adminSellers.js';
 import { adminListingsRouter } from './adminListings.js';
@@ -167,7 +169,7 @@ essAdminRouter.get(
   validate({ query: enquiryListQuerySchema }),
   wrap(async (req, res) =>
     sendSuccess(res, {
-      enquiries: await essAdminService.listEnquiries(req.essActor!, staffScope(), { requestedSellerId: (req.query as { sellerId?: string }).sellerId }),
+      enquiries: await enquiriesService.listEnquiries(staffListingActor(req.essActor!), staffScope(), { requestedSellerId: (req.query as { sellerId?: string }).sellerId }),
     }),
   ),
 );
@@ -175,31 +177,31 @@ essAdminRouter.post(
   '/enquiries/:lineId/quote',
   ...staff,
   validate({ params: enquiryLineParamSchema, body: enquiryQuoteSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.quoteEnquiry(req.essActor!, staffScope(), String(req.params.lineId), req.body))),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.quoteEnquiry(staffListingActor(req.essActor!), staffScope(), String(req.params.lineId), req.body))),
 );
 essAdminRouter.post(
   '/enquiries/:lineId/close',
   ...staff,
   validate({ params: enquiryLineParamSchema, body: enquiryCloseSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.closeEnquiry(req.essActor!, staffScope(), String(req.params.lineId), req.body))),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.closeEnquiry(staffListingActor(req.essActor!), staffScope(), String(req.params.lineId), req.body))),
 );
 essAdminRouter.post(
   '/enquiries/:lineId/handover',
   ...staff,
   validate({ params: enquiryLineParamSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.handoverEnquiry(req.essActor!, staffScope(), String(req.params.lineId)))),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.handoverEnquiry(staffListingActor(req.essActor!), staffScope(), String(req.params.lineId)))),
 );
 essAdminRouter.get(
   '/enquiries/:lineId/handover-text',
   ...staff,
   validate({ params: enquiryLineParamSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.getHandoverText(req.essActor!, staffScope(), String(req.params.lineId)))),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.getHandoverText(staffListingActor(req.essActor!), staffScope(), String(req.params.lineId)))),
 );
 essAdminRouter.post(
   '/enquiries/:lineId/note',
   ...staff,
   validate({ params: enquiryLineParamSchema, body: enquiryNoteSchema }),
-  wrap(async (req, res) => sendSuccess(res, await essAdminService.setEnquiryNote(req.essActor!, staffScope(), String(req.params.lineId), req.body.note))),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.setEnquiryNote(staffListingActor(req.essActor!), staffScope(), String(req.params.lineId), req.body.note))),
 );
 
 essAdminRouter.get('/users', ...admin, wrap(async (_req, res) => sendSuccess(res, { users: await essAdminService.listUsers() })));
