@@ -6,24 +6,38 @@
 --           its ROLLBACK), server/tests/sellerListingsMigration.test.ts (PGlite: apply, guard, run twice, rollback)
 -- Safe to run twice. Additive: the column is optional and the running (R2.1) API server never names it, so this runs on live
 -- BEFORE the new API server is deployed. No BEGIN / COMMIT: the staging runner and the live paste file wrap it with the
--- history row (20261219000000 seller_listings).
+-- history row (20261219000000 seller_listings). It must be ONE transaction (LOCK TABLE refuses to run outside one).
 --
+-- 0. Locks: revisions, then products, then (in the guard) the seller: the order approve_ess_product_revision takes them, so
+--    an approval running at the same moment waits or is waited for, never a deadlock. Held until the transaction ends.
 -- 1. Guard: stop before any change if an active seller user belongs to the first-party seller (R2.1 allowed it, because that
 --    seller is always ACTIVE). Nothing is silently left active: resolve it (revoke the membership), then run this again.
 -- 2. ess_products.taken_down_by_kind: 'STAFF' or 'SELLER' while a product is taken down, NULL otherwise. The API sets it on a
 --    take-down and clears it on a put-back; a seller cannot put back a product that ESS took down.
 --    Products already hidden today get 'STAFF', the safe default: only ESS can show them again. Only NULLs are filled, so a
 --    second run keeps every value. The UPDATE queues one website refresh (the statement trigger on ess_products).
+--    It also moves updated_at on those products (trg_ess_products_default_seller sets it to now()), and approval refuses a
+--    CHANGE whose base_updated_at is not the product's updated_at (LIVE_CHANGED). So the base of every open change draft that
+--    still matches is moved first, as the API does after a stock change (writeNow). A draft that was already stale stays stale.
+--    Someone reviewing such a draft at that moment is asked to reload it (STALE_REVISION).
 -- 3. add_seller_user: the R2.1 function, plus one check after the seller row lock:
 --    P0001 SELLER_IS_FIRST_PARTY. Same signature, SECURITY DEFINER, empty search_path, owner postgres, EXECUTE for
 --    service_role only.
+
+-- ============================================================================
+-- 0. Locks, in the order of approve_ess_product_revision
+-- ============================================================================
+-- EXCLUSIVE: blocks every write and SELECT ... FOR UPDATE on the revisions (an approval holds nothing while it waits here);
+-- plain reads go on. ACCESS EXCLUSIVE: what ADD COLUMN takes anyway. No product or draft can change until the end.
+LOCK TABLE public.ess_product_revisions IN EXCLUSIVE MODE;
+LOCK TABLE public.ess_products IN ACCESS EXCLUSIVE MODE;
 
 -- ============================================================================
 -- 1. Guard (before anything changes)
 -- ============================================================================
 DO $guard$
 BEGIN
-  PERFORM 1 FROM public.sellers WHERE is_first_party FOR UPDATE;  -- add_seller_user locks the seller row first, so no invite slips in
+  PERFORM 1 FROM public.sellers WHERE is_first_party FOR NO KEY UPDATE;  -- add_seller_user locks the seller row first, so no invite slips in (NO KEY: a website enquiry's foreign key check does not wait)
   IF EXISTS (SELECT 1
                FROM public.seller_users u
                JOIN public.sellers s ON s.id = u.seller_id
@@ -36,6 +50,15 @@ END $guard$;
 -- 2. Who took a product down, and the backfill
 -- ============================================================================
 ALTER TABLE public.ess_products ADD COLUMN IF NOT EXISTS taken_down_by_kind text NULL CHECK (taken_down_by_kind IN ('STAFF','SELLER'));
+
+-- Only the products the next statement changes. now() is the value the trigger gives them: it is the same in one transaction.
+UPDATE public.ess_product_revisions r
+   SET base_updated_at = now()
+  FROM public.ess_products p
+ WHERE p.id = r.product_id
+   AND p.is_published = false AND p.taken_down_by_kind IS NULL
+   AND r.kind = 'CHANGE' AND r.status IN ('DRAFT', 'SUBMITTED')
+   AND r.base_updated_at = p.updated_at;
 
 UPDATE public.ess_products
    SET taken_down_by_kind = 'STAFF'

@@ -5,12 +5,13 @@
 --   R22DB-04 .. 05  add_seller_user: refuses the first-party seller; still adds to an ordinary ACTIVE seller
 --   R22DB-06 .. 07  add_seller_user: SECURITY DEFINER, owner postgres, search_path="", EXECUTE for service_role only
 --   R22DB-08 .. 10  an old R2.1 caller still works: the R2.1 refusals, the named-argument call, product writes without the column
+--   R22DB-11        the backfill keeps an open change draft approvable; one that was already stale stays refused
 -- The people, sellers and products are fixture rows (made here, as postgres, and undone by the final ROLLBACK). The test runs as
 -- postgres; the function calls run as service_role (the API's role).
 --
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/seller_listings.staging.sql --prelude supabase/migrations/20261219000000_seller_listings.sql
 -- Output: rows (test, result PASS / FAIL). The runner fails on any FAIL or SKIP, or if the row count differs from the line below.
--- expect-rows: 10
+-- expect-rows: 11
 
 BEGIN;
 CREATE TEMP TABLE r (test text, result text);
@@ -59,6 +60,7 @@ $$;
 -- Fixed ids: person n (0 = the actor), seller n (1 ACTIVE, 2 SUSPENDED).
 CREATE FUNCTION pg_temp.p(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT '22000000-0000-0000-0000-' || lpad(n::text, 12, '0') $$;
 CREATE FUNCTION pg_temp.sl(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT '22000000-0000-0000-5e11-' || lpad(n::text, 12, '0') $$;
+CREATE FUNCTION pg_temp.rv(n int) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT '22000000-0000-0000-4e40-' || lpad(n::text, 12, '0') $$;
 -- The first-party seller (there is exactly one; sellers_guard keeps it ACTIVE).
 CREATE FUNCTION pg_temp.ess() RETURNS text LANGUAGE sql STABLE AS $$ SELECT id::text FROM public.sellers WHERE is_first_party $$;
 -- Statement text that calls add_seller_user as service_role (positional arguments).
@@ -182,6 +184,40 @@ SELECT 'R22DB-10 R2.1 product writes that do not name the column still work (ins
              AND pg_temp.works($q$SET LOCAL ROLE service_role; UPDATE public.ess_products SET is_published = false WHERE id = 'r22-p5'; RESET ROLE$q$)
              AND pg_temp.val($q$SELECT concat_ws('|', is_published::text, coalesce(taken_down_by_kind, 'NULL')) FROM public.ess_products WHERE id = 'r22-p5'$q$)
                  = 'false|NULL'
+       THEN 'PASS' ELSE 'FAIL' END;
+
+-- ===== Open change drafts on a backfilled product (R22DB-11)
+-- The migration's two statements, on three fixture products: r22-c1 has a draft whose base matches, r22-c2 one that is already
+-- stale, r22-c3 is shown. The real trigger moves updated_at on c1 and c2; the real approve function then takes c1 and refuses c2.
+CREATE FUNCTION pg_temp.approve(n int) RETURNS text LANGUAGE sql AS $$
+  SELECT format('SET LOCAL ROLE service_role; SELECT public.approve_ess_product_revision(%L, %L, (SELECT updated_at FROM public.ess_product_revisions WHERE id = %L)); RESET ROLE',
+                pg_temp.rv(n), pg_temp.p(0), pg_temp.rv(n)) $$;
+INSERT INTO public.ess_products (id, name, seller_id, is_published, price, updated_at)
+SELECT 'r22-c' || n, 'r22 change test ' || n, pg_temp.sl(1)::uuid, n = 3, 40000, '2026-12-01 10:00:00.123456+00' FROM generate_series(1, 3) n;
+INSERT INTO public.ess_product_revisions (id, product_id, seller_id, kind, payload, status, base_updated_at, created_by)
+SELECT pg_temp.rv(n)::uuid, 'r22-c' || n, pg_temp.sl(1)::uuid, 'CHANGE', '{"price": 39000}', 'SUBMITTED',
+       CASE WHEN n = 2 THEN '2026-11-30 10:00:00.123456+00' ELSE '2026-12-01 10:00:00.123456+00' END::timestamptz, pg_temp.p(0)::uuid
+  FROM generate_series(1, 3) n;
+
+INSERT INTO r
+SELECT 'R22DB-11 the backfill keeps a matching change draft approvable; a stale one stays refused; a shown product is untouched',
+       CASE WHEN pg_temp.works($q$UPDATE public.ess_product_revisions r
+                                     SET base_updated_at = now()
+                                    FROM public.ess_products p
+                                   WHERE p.id = r.product_id
+                                     AND p.is_published = false AND p.taken_down_by_kind IS NULL
+                                     AND r.kind = 'CHANGE' AND r.status IN ('DRAFT', 'SUBMITTED')
+                                     AND r.base_updated_at = p.updated_at AND p.id LIKE 'r22-c%'$q$)
+             AND pg_temp.works($q$UPDATE public.ess_products SET taken_down_by_kind = 'STAFF'
+                                   WHERE is_published = false AND taken_down_by_kind IS NULL AND id LIKE 'r22-c%'$q$)
+             AND pg_temp.val($q$SELECT string_agg(concat_ws('|', p.id, (p.updated_at = now())::text, (r.base_updated_at = p.updated_at)::text), ',' ORDER BY p.id)
+                                  FROM public.ess_products p JOIN public.ess_product_revisions r ON r.product_id = p.id WHERE p.id LIKE 'r22-c%'$q$)
+                 = 'r22-c1|true|true,r22-c2|true|false,r22-c3|false|true'
+             AND pg_temp.works(pg_temp.approve(1))
+             AND pg_temp.raises(pg_temp.approve(2), 'P0001', 'LIVE_CHANGED:%')
+             AND pg_temp.works(pg_temp.approve(3))
+             AND pg_temp.val($q$SELECT string_agg(id || '=' || price::text, ',' ORDER BY id) FROM public.ess_products WHERE id LIKE 'r22-c%'$q$)
+                 = 'r22-c1=39000.00,r22-c2=40000.00,r22-c3=39000.00'
        THEN 'PASS' ELSE 'FAIL' END;
 
 SELECT test, result FROM r ORDER BY test;

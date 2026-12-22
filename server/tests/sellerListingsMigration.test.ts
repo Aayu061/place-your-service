@@ -10,6 +10,10 @@ const ROOT = path.join(__dirname, '..', '..');
 const R21 = path.join(ROOT, 'supabase', 'migrations', '20261218000000_seller_users.sql');
 const MIGRATION = path.join(ROOT, 'supabase', 'migrations', '20261219000000_seller_listings.sql');
 const ROLLBACK = path.join(ROOT, 'supabase', 'rollback', '20261219_seller_listings_rollback.sql');
+const PRODUCTS = path.join(ROOT, 'supabase', 'migrations', '20261115180000_ess_tables_and_speed_indexes.sql');
+const STOREFRONT = path.join(ROOT, 'supabase', 'migrations', '20261119010000_ess_storefront_foundations.sql');
+const R1 = path.join(ROOT, 'supabase', 'migrations', '20261210000000_marketplace_r1.sql');
+const LEGAL = path.join(ROOT, 'supabase', 'migrations', '20261215000000_listing_legal_details.sql');
 const STAGING_TEST = path.join(ROOT, 'supabase', 'tests', 'seller_listings.staging.sql');
 const read = (f: string) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n'); // the checkout may use CRLF
 /** The SQL without -- comment lines. */
@@ -19,6 +23,14 @@ function fnText(sql: string, name: string): string {
   const m = sql.match(new RegExp(`CREATE OR REPLACE FUNCTION public\\.${name}\\([\\s\\S]*?\\n\\$function\\$;`));
   if (!m) throw new Error(`${name} not found`);
   return m[0];
+}
+/** The part of a migration from `from` up to (not including) `to`, so the fixture uses the real SQL. */
+function slice(file: string, from: string, to: string): string {
+  const sql = read(file);
+  const a = sql.indexOf(from);
+  const b = sql.indexOf(to, a);
+  if (a < 0 || b < 0) throw new Error(`${path.basename(file)}: "${from}" .. "${to}" not found`);
+  return sql.slice(a, b);
 }
 /** Whitespace-insensitive form, for comparing function texts. */
 const norm = (s: string) => s.replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim();
@@ -50,8 +62,12 @@ CREATE TABLE public.activity_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid()
   entity_id text, details jsonb);
 CREATE TABLE public.integration_clients (client_code text PRIMARY KEY, scopes text[] NOT NULL DEFAULT '{}');
 INSERT INTO public.integration_clients VALUES ('ESS_WEB', ARRAY['catalog:read', 'admin:access', 'portal:access']);
-CREATE TABLE public.ess_products (id text PRIMARY KEY, name text NOT NULL, seller_id uuid REFERENCES public.sellers(id),
-  is_published boolean NOT NULL DEFAULT true);
+-- The real ess_products, its real updated_at trigger, the real revisions table with its triggers, the real approve function.
+${slice(PRODUCTS, 'CREATE TABLE IF NOT EXISTS public.ess_products (', 'CREATE INDEX')}
+${slice(STOREFRONT, 'ALTER TABLE public.ess_products ADD COLUMN IF NOT EXISTS seller_id', 'UPDATE public.ess_products')}
+${slice(STOREFRONT, 'CREATE OR REPLACE FUNCTION public.ess_products_default_seller()', '-- 4. Basket lines')}
+${slice(R1, 'CREATE TABLE IF NOT EXISTS public.ess_product_revisions (', '-- ============================================================================\n-- 3. Approve or reject')}
+${read(LEGAL)}
 -- People: 0 = the actor (staff), 1..5 = people to invite. Sellers: ESS (first party), A (ACTIVE), S (SUSPENDED).
 INSERT INTO auth.users SELECT ('22000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid, 'p' || n || '@example.invalid' FROM generate_series(0, 5) n;
 INSERT INTO public.profiles SELECT ('22000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid, 'P ' || n, 'p' || n || '@example.invalid' FROM generate_series(0, 5) n;
@@ -228,6 +244,93 @@ describe('seller_listings migration (PGlite)', () => {
   }, 60_000);
 });
 
+// The real trigger sets ess_products.updated_at = now() on every update, so the backfill moves it on every hidden product.
+// Approval refuses a CHANGE whose base_updated_at is not the product's updated_at (LIVE_CHANGED).
+describe('seller_listings backfill and open change drafts (PGlite)', () => {
+  const R = (n: number) => `22000000-0000-0000-4e40-${String(n).padStart(12, '0')}`;
+  const LIVE_AT = '2026-12-01 10:00:00.123456+00';
+  const STALE_AT = '2026-11-30 10:00:00.123456+00';
+  let db: PGlite;
+  beforeEach(async () => {
+    db = await r21db();
+    await db.exec(`
+      INSERT INTO public.ess_products (id, name, seller_id, is_published, price, updated_at) VALUES
+        ('h-submitted', 'Hidden, change submitted', '${ESS}', false, 40000, '${LIVE_AT}'),
+        ('h-draft', 'Hidden, change in draft', '${SELLER_A}', false, 40000, '${LIVE_AT}'),
+        ('h-stale', 'Hidden, change already stale', '${ESS}', false, 40000, '${LIVE_AT}'),
+        ('v-submitted', 'Shown, change submitted', '${ESS}', true, 40000, '${LIVE_AT}');
+      INSERT INTO public.ess_product_revisions (id, product_id, seller_id, kind, payload, status, base_updated_at, author_kind, created_by) VALUES
+        ('${R(1)}', 'h-submitted', '${ESS}', 'CHANGE', '{"price": 39000}', 'SUBMITTED', '${LIVE_AT}', 'STAFF', '${P(0)}'),
+        ('${R(2)}', 'h-draft', '${SELLER_A}', 'CHANGE', '{"price": 38000}', 'DRAFT', '${LIVE_AT}', 'STAFF', '${P(0)}'),
+        ('${R(3)}', 'h-stale', '${ESS}', 'CHANGE', '{"price": 37000}', 'SUBMITTED', '${STALE_AT}', 'STAFF', '${P(0)}'),
+        ('${R(4)}', 'v-submitted', '${ESS}', 'CHANGE', '{"price": 36000}', 'SUBMITTED', '${LIVE_AT}', 'STAFF', '${P(0)}'),
+        ('${R(5)}', 'h-submitted', '${ESS}', 'CHANGE', '{"price": 35000}', 'REJECTED', '${LIVE_AT}', 'STAFF', '${P(0)}'),
+        ('${R(6)}', 'not-made-yet', '${ESS}', 'NEW', '{"name": "New", "price": 1000}', 'DRAFT', NULL, 'STAFF', '${P(0)}');`);
+  }, 60_000);
+  afterEach(async () => { await db.close(); });
+
+  /** Approves as the API does (service_role), with the updated_at the reviewer would load now. */
+  const approve = (n: number) => run(db, `BEGIN; SET LOCAL ROLE service_role;
+    SELECT public.approve_ess_product_revision('${R(n)}', '${P(0)}', (SELECT updated_at FROM public.ess_product_revisions WHERE id = '${R(n)}'));
+    COMMIT;`);
+  const priceOf = async (id: string) => (await db.query<{ p: string }>(`SELECT price::text AS p FROM public.ess_products WHERE id = '${id}'`)).rows[0].p;
+  /** Every column of every revision and product, as text (microseconds kept). */
+  const rows = async () => (await db.query<{ k: string; v: string }>(`SELECT 'rev ' || r.id AS k, r::text AS v FROM public.ess_product_revisions r
+    UNION ALL SELECT 'prod ' || p.id, p::text FROM public.ess_products p ORDER BY 1`)).rows;
+  const rowOf = async (k: string) => (await rows()).find((r) => r.k === k)!.v;
+
+  it('fixture: a matching draft is approvable before the migration, and any product update ends it (LIVE_CHANGED)', async () => {
+    expect((await approve(1)).error).toBeNull();
+    await db.exec(`UPDATE public.ess_products SET stock = 3 WHERE id = 'v-submitted'`);
+    expect((await approve(4)).error).toMatch(/^LIVE_CHANGED:/);
+  }, 60_000);
+
+  it('an open change draft on a backfilled product can still be approved', async () => {
+    expect((await applyMigration(db)).error).toBeNull();
+    const moved = (await db.query(`SELECT id FROM public.ess_products WHERE id LIKE 'h-%' AND updated_at > '${LIVE_AT}' ORDER BY id`)).rows;
+    expect(moved).toEqual([{ id: 'h-draft' }, { id: 'h-stale' }, { id: 'h-submitted' }]); // the trigger did move them
+    expect((await approve(1)).error).toBeNull();
+    expect(await priceOf('h-submitted')).toBe('39000.00');
+    // Not sent yet when the migration ran: sent and approved afterwards.
+    await db.exec(`UPDATE public.ess_product_revisions SET status = 'SUBMITTED' WHERE id = '${R(2)}'`);
+    expect((await approve(2)).error).toBeNull();
+    expect(await priceOf('h-draft')).toBe('38000.00');
+    // Approval does not show the product again, and who took it down is kept.
+    expect((await db.query(`SELECT is_published, taken_down_by_kind FROM public.ess_products WHERE id IN ('h-submitted', 'h-draft')`)).rows)
+      .toEqual([{ is_published: false, taken_down_by_kind: 'STAFF' }, { is_published: false, taken_down_by_kind: 'STAFF' }]);
+  }, 60_000);
+
+  it('a draft that was already stale stays refused, and its row is not touched', async () => {
+    const before = await rowOf(`rev ${R(3)}`);
+    expect((await applyMigration(db)).error).toBeNull();
+    expect(await rowOf(`rev ${R(3)}`)).toBe(before);
+    expect((await approve(3)).error).toMatch(/^LIVE_CHANGED:/);
+    expect(await priceOf('h-stale')).toBe('40000.00');
+  }, 60_000);
+
+  it('drafts on shown products, finished revisions and new listings are not touched', async () => {
+    const keys = [`rev ${R(4)}`, `rev ${R(5)}`, `rev ${R(6)}`];
+    const before = await Promise.all(keys.map(rowOf));
+    expect((await applyMigration(db)).error).toBeNull();
+    expect(await Promise.all(keys.map(rowOf))).toEqual(before);
+    expect((await approve(4)).error).toBeNull();
+  }, 60_000);
+
+  it('a second run changes no revision and no product', async () => {
+    expect((await applyMigration(db)).error).toBeNull();
+    const once = await rows();
+    expect((await applyMigration(db)).error).toBeNull();
+    expect(await rows()).toEqual(once);
+  }, 60_000);
+
+  it('the rollback leaves the drafts approvable (dropping the column does not move updated_at)', async () => {
+    expect((await applyMigration(db)).error).toBeNull();
+    expect((await applyRollback(db)).error).toBeNull();
+    expect((await approve(1)).error).toBeNull();
+    expect((await approve(3)).error).toMatch(/^LIVE_CHANGED:/);
+  }, 60_000);
+});
+
 describe('seller_listings migration and rollback (static)', () => {
   const mig = read(MIGRATION);
   const r21 = read(R21);
@@ -253,15 +356,33 @@ describe('seller_listings migration and rollback (static)', () => {
     expect(c).toContain('ALTER FUNCTION public.add_seller_user(uuid, uuid, text, uuid) OWNER TO postgres;');
   });
 
-  it('the migration guards first, then adds the column, then backfills, then replaces the function', () => {
+  it('the migration locks revisions, then products, then the seller: the order of approve_ess_product_revision', () => {
+    const c = code(mig);
+    const revisions = c.indexOf('LOCK TABLE public.ess_product_revisions IN EXCLUSIVE MODE;');
+    const products = c.indexOf('LOCK TABLE public.ess_products IN ACCESS EXCLUSIVE MODE;');
+    const seller = c.indexOf('FROM public.sellers WHERE is_first_party FOR NO KEY UPDATE');
+    expect(revisions).toBeGreaterThanOrEqual(0);
+    expect(products).toBeGreaterThan(revisions);
+    expect(seller).toBeGreaterThan(products);
+    expect(c.slice(0, revisions).trim()).toBe(''); // nothing before the first lock
+    const fn = code(fnText(read(LEGAL), 'approve_ess_product_revision'));
+    const order = [/FROM public\.ess_product_revisions WHERE id = p_revision FOR UPDATE/, /FROM public\.ess_products WHERE id = v_rev\.product_id FOR UPDATE/,
+      /FROM public\.sellers WHERE id = v_rev\.seller_id FOR SHARE/].map((re) => fn.search(re));
+    expect(order[0]).toBeGreaterThan(0);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it('the migration guards first, then adds the column, re-bases, backfills, then replaces the function', () => {
     const c = code(mig);
     const guard = c.indexOf('SELLER_LISTINGS_GUARD');
     const column = c.indexOf(`ALTER TABLE public.ess_products ADD COLUMN IF NOT EXISTS taken_down_by_kind text NULL CHECK (taken_down_by_kind IN ('STAFF','SELLER'))`);
     const backfill = c.search(/UPDATE public\.ess_products\s+SET taken_down_by_kind = 'STAFF'\s+WHERE is_published = false AND taken_down_by_kind IS NULL/);
+    const rebase = c.search(/UPDATE public\.ess_product_revisions r\s+SET base_updated_at = now\(\)/);
     const fn = c.indexOf('CREATE OR REPLACE FUNCTION public.add_seller_user');
     expect(guard).toBeGreaterThan(0);
     expect(column).toBeGreaterThan(guard);
-    expect(backfill).toBeGreaterThan(column);
+    expect(rebase).toBeGreaterThan(column);
+    expect(backfill).toBeGreaterThan(rebase);
     expect(fn).toBeGreaterThan(backfill);
   });
 
@@ -284,7 +405,7 @@ describe('seller_listings migration and rollback (static)', () => {
 });
 
 describe('seller_listings staging test (PGlite dry run, as run-staging-sql-test.cjs runs it)', () => {
-  it('gives 10 rows, all PASS, with the migration as a prelude inside the test transaction', async () => {
+  it('gives 11 rows, all PASS, with the migration as a prelude inside the test transaction', async () => {
     // The base fixture with other ids and codes, so the staging file's own fixture rows (22000000-…, R22A, R22S) do not clash.
     const db = await r21db(BASE.replace(/22000000-/g, '23000000-').replace(/'R22([AS])'/g, "'B22$1'"));
     try {
@@ -301,7 +422,7 @@ describe('seller_listings staging test (PGlite dry run, as run-staging-sql-test.
       expect(rows.filter((r) => r.result !== 'PASS')).toEqual([]);
       expect(problems).toEqual([]);
       expect(ok).toBe(true);
-      expect(rows).toHaveLength(10);
+      expect(rows).toHaveLength(11);
       expect(await hasColumn(db)).toBe(false); // everything was rolled back
     } finally {
       await db.close();
@@ -311,12 +432,17 @@ describe('seller_listings staging test (PGlite dry run, as run-staging-sql-test.
 
 describe('seller_listings staging test (static)', () => {
   const t = read(STAGING_TEST);
-  it('declares 10 rows R22DB-01 .. R22DB-10, each once, each a PASS/FAIL row, and rolls everything back', () => {
-    expect(lib.checkTestFile(t)).toEqual({ expectedRows: 10 });
+  it('declares 11 rows R22DB-01 .. R22DB-11, each once, each a PASS/FAIL row, and rolls everything back', () => {
+    expect(lib.checkTestFile(t)).toEqual({ expectedRows: 11 });
     const ids = [...t.matchAll(/^SELECT 'R22DB-(\d\d) /gm)].map((m) => m[1]);
-    expect(ids).toEqual(Array.from({ length: 10 }, (_, i) => String(i + 1).padStart(2, '0')));
-    expect(code(t).match(/THEN 'PASS' ELSE 'FAIL' END;/g)).toHaveLength(10);
+    expect(ids).toEqual(Array.from({ length: 11 }, (_, i) => String(i + 1).padStart(2, '0')));
+    expect(code(t).match(/THEN 'PASS' ELSE 'FAIL' END;/g)).toHaveLength(11);
     expect(t).toContain('--prelude supabase/migrations/20261219000000_seller_listings.sql');
     expect(code(t).trim()).toMatch(/ROLLBACK;$/);
+    // R22DB-11 runs the migration's own two statements again (limited to its fixture products).
+    const [rebase, backfill] = [/UPDATE public\.ess_product_revisions r[\s\S]*?;/, /UPDATE public\.ess_products\s+SET taken_down_by_kind[\s\S]*?;/]
+      .map((re) => norm(code(read(MIGRATION)).match(re)![0]).replace(/;$/, ''));
+    expect(norm(t)).toContain(`${rebase} AND p.id LIKE 'r22-c%'$q$`);
+    expect(norm(t)).toContain(`${backfill} AND id LIKE 'r22-c%'$q$`);
   });
 });
