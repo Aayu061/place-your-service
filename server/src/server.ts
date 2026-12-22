@@ -11,6 +11,7 @@ import { customerAccountService } from './services/customerAccount.service.js';
 import { privacyHousekeepingService } from './services/privacyHousekeeping.service.js';
 import { registerCustomerNotifier } from './services/notifications/customerNotifier.js';
 import { registerEssRevalidate } from './services/notifications/essRevalidate.js';
+import { registerEnquiryHandover } from './services/marketplace/enquiryHandover.js';
 
 let server: Server | null = null;
 let reportEmailWorker: NodeJS.Timeout | null = null;
@@ -45,6 +46,7 @@ function startServer(): void {
     notificationWorker.unref();
     registerCustomerNotifier();
     registerEssRevalidate();
+    registerEnquiryHandover();
     let housekeepingTick = 0;
     outboundEventWorker = setInterval(() => {
       void outboxService.processPending().catch((error) => logger.error('Outbound event worker failed', {
