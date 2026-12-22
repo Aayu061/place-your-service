@@ -20,9 +20,12 @@ const ENQUIRY_LINE_STATUSES = ['QUOTE_PENDING', 'QUOTED', 'FULFILLED', 'CANCELLE
 
 const ENQUIRY_CHANGED = 'This enquiry changed, reload it.';
 
+/** An identical save queues a missing price email only this soon after the price was saved. */
+const REQUEUE_WINDOW_MS = 24 * 3600_000;
+
 const ENQUIRY_LINE_COLUMNS =
   'id, intake_id, line_no, seller_id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, ' +
-  'seller_notified_at, close_reason, close_note, created_at';
+  'seller_notified_at, seller_notified_by, close_reason, close_note, created_at';
 const ENQUIRY_INTAKE_COLUMNS =
   'id, intake_number, tracking_code, kind, status, contact_name, contact_phone, contact_email, area, address_line, city, pincode, message, created_at, reviewed_at, privacy_notice_version';
 const SELLER_COLUMNS = 'id, seller_code, legal_name, trade_name, is_first_party, status';
@@ -43,6 +46,8 @@ interface EnquiryLineRow {
   seller_notified_at: string | null;
   quote_total: number | string | null;
   quote_note: string | null;
+  /** Exactly as the database returned it: the price update matches on it. */
+  quoted_at: string | null;
 }
 const sellerSummary = (s: SellerRow) => ({
   id: s.id,
@@ -67,6 +72,8 @@ export interface EnquiryLine {
   quotedVia: 'STAFF' | 'SELLER' | null;
   seller: { id: string; code: string; name: string; isFirstParty: boolean; status: string };
   sellerNotifiedAt: string | null;
+  /** How the seller got it: AUTO at approval (no staff name stored), STAFF by hand, null while not sent. */
+  sellerNotifiedVia: 'STAFF' | 'AUTO' | null;
   /** Open lines: when the wait began (PYS approval for a line waiting for a price, the price time for a priced line). */
   waitingSince: string | null;
   due: DueState;
@@ -85,6 +92,19 @@ function dbFail(action: string, error: { code?: string; message?: string }): nev
 }
 
 const profileOf = (actor: ListingActor) => (actor.kind === 'STAFF' ? actor.staff.profileId : actor.seller.profileId);
+
+/** Staff writes are logged as before; a seller write also carries actorKind SELLER and the session's seller id. */
+const activityActor = (actor: ListingActor) => ({
+  actorProfileId: profileOf(actor),
+  ...(actor.kind === 'SELLER' ? { actorKind: 'SELLER' as const, sellerId: actor.seller.sellerId } : {}),
+});
+
+/** One email event per saved price: the key is the line and the moment the price was saved. */
+const quoteEventKey = (lineId: string, quotedAt: string) => `enquiry-quote:${lineId}:${new Date(quotedAt).toISOString()}`;
+
+/** `expected` is the price time the person's page showed (null: no price yet). The same instant in any ISO form matches. */
+const sameInstant = (expected: string | null, actual: string | null) =>
+  expected === null || actual === null ? expected === actual : Date.parse(expected) === Date.parse(actual);
 
 class EnquiriesService {
   /* ------------------------------------------------------------ AC enquiries (hand-over, price, close) */
@@ -128,6 +148,7 @@ class EnquiriesService {
         quotedVia: r.quoted_via ?? null,
         seller: sellerSummary(seller),
         sellerNotifiedAt: r.seller_notified_at ?? null,
+        sellerNotifiedVia: r.seller_notified_at ? (r.seller_notified_by ? 'STAFF' : 'AUTO') : null,
         waitingSince: r.line_status === 'QUOTE_PENDING' ? approvedAt : r.line_status === 'QUOTED' ? r.quoted_at ?? null : null,
         due: dueState({ approvedAt, sellerNotifiedAt: r.seller_notified_at ?? null, status: r.line_status, isFirstParty: seller.is_first_party }, nowIso),
         closeReason: r.close_reason ?? null,
@@ -179,47 +200,90 @@ class EnquiriesService {
   /**
    * The seller's price for one AC line (per unit, GST included); the customer is emailed.
    * S08: a line already QUOTED can be re-priced; the customer then gets an "updated price" email
-   * (owner decision D-07 b). Saving the same price and note again changes nothing and sends nothing.
+   * (owner decision D-07 b). Saving the same price and note again changes nothing and sends nothing, unless the email
+   * event of that price is missing (it was saved but not queued): then it is queued now.
+   * A price saved by someone else, since the page was opened (`expectedQuotedAt`) or during this call, is a 409.
    * An outside seller's line needs the hand-over first; a suspended seller's line cannot be priced.
    */
   async quoteEnquiry(
     actor: ListingActor,
     scope: SellerScope,
     lineId: string,
-    input: { total: number; note?: string | null },
+    input: { total: number; note?: string | null; expectedQuotedAt?: string | null },
   ): Promise<{ lineId: string; status: 'QUOTED'; updated: boolean; emailed: boolean }> {
     const { line, seller } = await this.loadEnquiryLine(scope, lineId);
     const rule = canQuote(line, seller);
     if (!rule.ok) throw new ConflictError(rule.message);
+    if (input.expectedQuotedAt !== undefined && !sameInstant(input.expectedQuotedAt, line.quoted_at ?? null)) {
+      throw new ConflictError(ENQUIRY_CHANGED);
+    }
     const updated = line.line_status === 'QUOTED';
+    const previousTotal = Number(line.quote_total);
     const note = input.note ?? null;
     if (updated && Number(line.quote_total) === input.total && (line.quote_note ?? null) === note) {
-      return { lineId: line.id, status: 'QUOTED', updated: true, emailed: false };
+      const emailed = await this.queueMissingQuoteEvent(actor, line);
+      return { lineId: line.id, status: 'QUOTED', updated: true, emailed };
     }
     const now = new Date().toISOString();
-    const { data, error } = await getSupabaseClient()
+    let write: any = getSupabaseClient()
       .from('web_intake_items')
-      .update({ line_status: 'QUOTED', quote_total: input.total, quote_note: note, quoted_at: now, quoted_by: profileOf(actor), quoted_via: 'STAFF', updated_at: now })
+      .update({ line_status: 'QUOTED', quote_total: input.total, quote_note: note, quoted_at: now, quoted_by: profileOf(actor), quoted_via: actor.kind, updated_at: now })
       .eq('id', line.id)
-      .eq('line_status', line.line_status)
-      .select('id');
+      .eq('line_status', line.line_status);
+    // Also the price time as read, so a price saved in between is never silently replaced.
+    write = line.quoted_at == null ? write.is('quoted_at', null) : write.eq('quoted_at', line.quoted_at);
+    const { data, error } = await write.select('id');
     if (error) dbFail('save the price', error);
     if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
+    await this.queueQuoteEvent(line, updated, now);
+    await logActivity({
+      ...activityActor(actor),
+      action: updated ? 'ESS_ENQUIRY_REQUOTED' : 'ESS_ENQUIRY_QUOTED',
+      entityType: 'WEB_INTAKE',
+      entityId: line.intake_id,
+      details: updated ? { lineId: line.id, total: input.total, previousTotal } : { lineId: line.id, total: input.total },
+    });
+    return { lineId: line.id, status: 'QUOTED', updated, emailed: true };
+  }
+
+  private async queueQuoteEvent(line: EnquiryLineRow, updated: boolean, quotedAt: string): Promise<void> {
+    const version = new Date(quotedAt).toISOString();
     await outboxService.enqueue({
       eventType: 'WEB_ENQUIRY_QUOTED',
       aggregateType: 'WEB_INTAKE_ITEM',
       aggregateId: line.id,
-      payload: { lineId: line.id, intakeId: line.intake_id, updated, version: now },
-      idempotencyKey: `enquiry-quote:${line.id}:${now}`,
+      payload: { lineId: line.id, intakeId: line.intake_id, updated, version },
+      idempotencyKey: quoteEventKey(line.id, quotedAt),
     });
+  }
+
+  /**
+   * The price was saved but queueing its email failed: the same save again queues it, within 24 hours of the price.
+   * The failed save logged no activity either, so it is logged here. Returns whether an event was queued.
+   */
+  private async queueMissingQuoteEvent(actor: ListingActor, line: EnquiryLineRow): Promise<boolean> {
+    const quotedAt = line.quoted_at;
+    if (!quotedAt || !(Date.now() - Date.parse(quotedAt) < REQUEUE_WINDOW_MS)) return false;
+    const { data, error } = await getSupabaseClient()
+      .from('outbound_events')
+      .select('idempotency_key')
+      .eq('event_type', 'WEB_ENQUIRY_QUOTED')
+      .eq('aggregate_type', 'WEB_INTAKE_ITEM')
+      .eq('aggregate_id', line.id);
+    if (error) dbFail('check the price email', error);
+    const keys = ((data ?? []) as Array<{ idempotency_key: string | null }>).map((e) => e.idempotency_key);
+    if (keys.includes(quoteEventKey(line.id, quotedAt))) return false;
+    const updated = keys.length > 0; // an earlier price of this line was emailed, so this one is an "updated price"
+    await this.queueQuoteEvent(line, updated, quotedAt);
+    const total = Number(line.quote_total);
     await logActivity({
-      actorProfileId: profileOf(actor),
+      ...activityActor(actor),
       action: updated ? 'ESS_ENQUIRY_REQUOTED' : 'ESS_ENQUIRY_QUOTED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
-      details: updated ? { lineId: line.id, total: input.total, previousTotal: Number(line.quote_total) } : { lineId: line.id, total: input.total },
+      details: { lineId: line.id, total },
     });
-    return { lineId: line.id, status: 'QUOTED', updated, emailed: true };
+    return true;
   }
 
   /**
@@ -249,7 +313,7 @@ class EnquiriesService {
     if (error) dbFail('close the enquiry', error);
     if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
     await logActivity({
-      actorProfileId: profileOf(actor),
+      ...activityActor(actor),
       action: 'ESS_ENQUIRY_CLOSED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
@@ -306,7 +370,7 @@ class EnquiriesService {
     if (error) dbFail('record the hand-over', error);
     const ids = [line.id, ...((siblings ?? []) as Array<{ id: string }>).map((r) => r.id)];
     await logActivity({
-      actorProfileId: profileOf(actor),
+      ...activityActor(actor),
       action: 'ESS_ENQUIRY_HANDED_OVER',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
@@ -368,7 +432,7 @@ class EnquiriesService {
     if (error) dbFail('save the note', error);
     if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
     await logActivity({
-      actorProfileId: profileOf(actor),
+      ...activityActor(actor),
       action: 'ESS_ENQUIRY_NOTED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
