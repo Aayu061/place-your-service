@@ -325,7 +325,9 @@ class ListingsService {
     checkActorScope(actor, scope);
     const payload = cleanPayload(input);
     const cur = await this.load(scope, id);
-    if (cur.status !== 'DRAFT') throw new ConflictError('Only a draft can be edited. Withdraw this listing to change it.');
+    if (cur.status === 'SUBMITTED') throw new ConflictError('Only a draft can be edited. Withdraw this listing to change it.');
+    // finished meanwhile, e.g. ESS closed the draft while the seller had it open
+    if (cur.status !== 'DRAFT') throw new ConflictError('This listing changed. Reload it and try again.');
     requireAuthorSide(actor, cur);
     if (cur.kind === 'NEW') {
       if (typeof payload.name !== 'string' || payload.name.trim() === '') {
