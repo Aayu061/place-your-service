@@ -3,7 +3,7 @@ import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
 import { requireEssRole } from '../../middleware/essActor.js';
 import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
-import { listingsService } from '../../services/marketplace/listings.service.js';
+import { listingsService, staffListingActor } from '../../services/marketplace/listings.service.js';
 import { staffScope } from '../../services/marketplace/scope.js';
 import { productIdParamSchema } from '../../validators/ess.validator.js';
 import {
@@ -23,7 +23,8 @@ import {
  * every request acts with the staff scope (all sellers); a seller id in the body or query only narrows it, and the acting
  * person comes from the session, never from the request.
  *
- * ESS Staff: draft, edit, send for review, withdraw, history, stock, take down / put back.
+ * ESS Staff: draft, edit, send for review, withdraw, history, stock, take down / put back. The writes act as
+ * `staffListingActor(req.essActor!)`: staff may approve or reject a seller's draft but never edit it (R2.2).
  * ESS Admin: also approve, reject and the display order.
  */
 export const adminListingsRouter = Router();
@@ -59,14 +60,14 @@ adminListingsRouter.post(
   '/listings',
   ...staff,
   validate({ body: listingCreateSchema }),
-  wrap(async (req, res) => sendSuccess(res, await listingsService.createNewDraft(req.essActor!, staffScope(), req.body), 201)),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.createNewDraft(staffListingActor(req.essActor!), staffScope(), req.body), 201)),
 );
 
 adminListingsRouter.post(
   '/products/:id/revisions',
   ...staff,
   validate({ params: productIdParamSchema, body: changeDraftSchema }),
-  wrap(async (req, res) => sendSuccess(res, await listingsService.createChangeDraft(req.essActor!, staffScope(), id(req), req.body.payload), 201)),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.createChangeDraft(staffListingActor(req.essActor!), staffScope(), id(req), req.body.payload), 201)),
 );
 
 adminListingsRouter.patch(
@@ -74,7 +75,7 @@ adminListingsRouter.patch(
   ...staff,
   validate({ params: revisionIdParamSchema, body: listingEditSchema }),
   wrap(async (req, res) =>
-    sendSuccess(res, await listingsService.editDraft(req.essActor!, staffScope(), id(req), req.body.payload, req.body.expectedUpdatedAt)),
+    sendSuccess(res, await listingsService.editDraft(staffListingActor(req.essActor!), staffScope(), id(req), req.body.payload, req.body.expectedUpdatedAt)),
   ),
 );
 
@@ -82,14 +83,14 @@ adminListingsRouter.post(
   '/listings/:id/submit',
   ...staff,
   validate({ params: revisionIdParamSchema }),
-  wrap(async (req, res) => sendSuccess(res, await listingsService.submit(req.essActor!, staffScope(), id(req)))),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.submit(staffListingActor(req.essActor!), staffScope(), id(req)))),
 );
 
 adminListingsRouter.post(
   '/listings/:id/withdraw',
   ...staff,
   validate({ params: revisionIdParamSchema }),
-  wrap(async (req, res) => sendSuccess(res, await listingsService.withdraw(req.essActor!, staffScope(), id(req)))),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.withdraw(staffListingActor(req.essActor!), staffScope(), id(req)))),
 );
 
 adminListingsRouter.post(
@@ -118,21 +119,21 @@ adminListingsRouter.put(
   '/products/:id/stock',
   ...staff,
   validate({ params: productIdParamSchema, body: stockSchema }),
-  wrap(async (req, res) => sendSuccess(res, await listingsService.setStock(req.essActor!, staffScope(), id(req), req.body.stock))),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.setStock(staffListingActor(req.essActor!), staffScope(), id(req), req.body.stock))),
 );
 
 adminListingsRouter.post(
   '/products/:id/take-down',
   ...staff,
   validate({ params: productIdParamSchema }),
-  wrap(async (req, res) => sendSuccess(res, await listingsService.setPublished(req.essActor!, staffScope(), id(req), false))),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.setPublished(staffListingActor(req.essActor!), staffScope(), id(req), false))),
 );
 
 adminListingsRouter.post(
   '/products/:id/put-back',
   ...staff,
   validate({ params: productIdParamSchema }),
-  wrap(async (req, res) => sendSuccess(res, await listingsService.setPublished(req.essActor!, staffScope(), id(req), true))),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.setPublished(staffListingActor(req.essActor!), staffScope(), id(req), true))),
 );
 
 adminListingsRouter.put(

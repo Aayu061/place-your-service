@@ -1390,9 +1390,9 @@ describe('S14 R1 PR 6: seller per enquiry line and idempotent submit', () => {
       line.line_status = 'QUOTE_PENDING';
       line.intake = intake;
       const snapshot = structuredClone(line);
-      const { listingsService } = await import('../src/services/marketplace/listings.service.js');
+      const { listingsService, staffListingActor } = await import('../src/services/marketplace/listings.service.js');
       const { staffScope } = await import('../src/services/marketplace/scope.js');
-      await listingsService.setPublished(actor, staffScope(), 'lg-15', false);
+      await listingsService.setPublished(staffListingActor(actor), staffScope(), 'lg-15', false);
       expect(db.ess_products.find((p) => p.id === 'lg-15')!.is_published).toBe(false);
       expect(db.web_intake_items).toHaveLength(1);
       expect(db.web_intake_items[0]).toEqual(snapshot);

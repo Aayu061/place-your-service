@@ -81,6 +81,8 @@ const STAFF_TEXT = REFUSALS.PERSON_IS_STAFF;
 const OTHER_ACCOUNT_TEXT = 'This email already has an account; ask PYS Admin.';
 const NOT_FOUND_TEXT = 'Seller user not found';
 const NOT_FINISHED_TEXT = 'Invitation not finished. Press Reissue access.';
+/** ESS's own (first-party) seller never has seller users (R2.2): refused here, in add_seller_user and in requireSellerUser. */
+const firstPartyRefusal = () => new AppError(409, 'SELLER_IS_FIRST_PARTY', "ESS's own seller cannot have seller users.");
 
 const serverError = (message: string) => new AppError(500, 'INTERNAL_SERVER_ERROR', message);
 
@@ -125,11 +127,11 @@ function toView(row: UserRow, profile?: ProfileRow | null): SellerUserView {
 
 const actorKind = (actor: EssActor) => (actor.isPysAdmin ? ('PYS_STAFF' as const) : ('ESS_STAFF' as const));
 
-async function loadSeller(sellerId: string): Promise<{ id: string; status: string }> {
-  const { data, error } = await getSupabaseClient().from('sellers').select('id, status').eq('id', sellerId).maybeSingle();
+async function loadSeller(sellerId: string): Promise<{ id: string; status: string; is_first_party?: boolean | null }> {
+  const { data, error } = await getSupabaseClient().from('sellers').select('id, status, is_first_party').eq('id', sellerId).maybeSingle();
   if (error) throw serverError('Could not load the seller.');
   if (!data) throw new NotFoundError('Seller not found');
-  return data as { id: string; status: string };
+  return data as { id: string; status: string; is_first_party?: boolean | null };
 }
 
 /** The user row, only if it belongs to this seller (another seller's id is a 404). */
@@ -342,6 +344,7 @@ class SellerUsersService {
     const supabase = getSupabaseClient();
 
     const seller = await loadSeller(sellerId);
+    if (seller.is_first_party === true) throw firstPartyRefusal();
     if (seller.status !== 'ACTIVE') throw new ConflictError(REFUSALS.SELLER_NOT_ACTIVE);
 
     let profile = await findProfileByEmail(email, sellerId);
@@ -375,6 +378,7 @@ class SellerUsersService {
         // PERSON_IS_SELLER_USER for an account made a moment ago means another press has just added it: it is a live
         // member now, so it is not removed.
         if (createdUserId && code !== 'PERSON_IS_SELLER_USER') await removeCreatedUser(createdUserId);
+        if (code === 'SELLER_IS_FIRST_PARTY') throw firstPartyRefusal();
         if (code && REFUSALS[code]) throw new ConflictError(REFUSALS[code]);
         throw serverError('Could not add the seller user.');
       }

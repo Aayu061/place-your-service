@@ -21,11 +21,13 @@ function probeApp() {
   a.get('/default', requireSellerUser(), (req, res) => res.json({ sellerId: req.sellerActor!.sellerId, scope: sellerScopeOf(req.sellerActor!) }));
   a.get('/first-access', requireSellerUser({ allowBeforePasswordChange: true }), (_req, res) => res.json({ ok: true }));
   a.get('/susp-ok', requireSellerUser({ allowSuspended: true }), (_req, res) => res.json({ ok: true }));
+  // R2.2: a non-ACTIVE seller may read (GET) but never write
+  a.all('/read-only', requireSellerUser({ readOnlyWhenNotActive: true }), (req, res) => res.json({ ok: true, method: req.method }));
   a.use(errorHandlerMiddleware);
   return a;
 }
-const probe = (path: string, token?: string) => {
-  const r = request(probeApp()).get(path);
+const probe = (path: string, token?: string, method: 'get' | 'post' | 'put' | 'patch' | 'delete' = 'get') => {
+  const r = (request(probeApp()) as any)[method](path);
   return token ? r.set('X-PYS-Actor-Token', token) : r;
 };
 
@@ -219,6 +221,58 @@ describe('requireSellerUser', () => {
     expect(refused.status).toBe(403);
     expect(refused.body.error.message).toBe('Your seller account is suspended.');
     expect((await probe('/susp-ok', TOKENS.suspended)).status).toBe(200);
+  });
+
+  describe('R2.2 readOnlyWhenNotActive', () => {
+    const WRITES = ['post', 'put', 'patch', 'delete'] as const;
+
+    it('readOnlyWhenNotActive: a SUSPENDED seller\'s GET passes', async () => {
+      const res = await probe('/read-only', TOKENS.suspended);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ok: true, method: 'GET' });
+    });
+
+    it.each(WRITES)('%s -> 403 "Your seller account is suspended."', async (method) => {
+      const res = await probe('/read-only', TOKENS.suspended, method);
+      expect(res.status).toBe(403);
+      expect(res.body.error.message).toBe('Your seller account is suspended.');
+    });
+
+    it('PENDING_REVIEW (and REJECTED) -> 403 "Your seller account is not active." on writes; GET passes', async () => {
+      for (const t of [TOKENS.pending, TOKENS.rejected]) {
+        expect((await probe('/read-only', t)).status).toBe(200);
+        for (const method of WRITES) {
+          const res = await probe('/read-only', t, method);
+          expect(res.status).toBe(403);
+          expect(res.body.error.message).toBe('Your seller account is not active.');
+        }
+      }
+    });
+
+    it('an ACTIVE seller may write', async () => {
+      for (const method of WRITES) expect((await probe('/read-only', TOKENS.owner, method)).status).toBe(200);
+    });
+
+    it('the first password is still required first, even for a GET', async () => {
+      Object.assign(fake.db.seller_users.find((u) => u.id === 'su-3')!, { must_change_password: true, access_expires_at: new Date(Date.now() + 3600_000).toISOString() });
+      for (const method of ['get', 'post'] as const) {
+        const res = await probe('/read-only', TOKENS.suspended, method);
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
+      }
+    });
+
+    it('without the option a suspended seller\'s GET is still refused', async () => {
+      expect((await probe('/default', TOKENS.suspended)).status).toBe(403);
+    });
+  });
+
+  it('a first-party membership -> 403 SELLER_IS_FIRST_PARTY on every kind of route', async () => {
+    for (const [path, method] of [['/default', 'get'], ['/first-access', 'get'], ['/susp-ok', 'get'], ['/read-only', 'get'], ['/read-only', 'post']] as const) {
+      const res = await probe(path, TOKENS.firstParty, method);
+      expect(res.status, `${method} ${path}`).toBe(403);
+      expect(res.body.error).toMatchObject({ code: 'SELLER_IS_FIRST_PARTY', message: "ESS's own seller cannot have seller users." });
+    }
   });
 
   it('a database error loading the membership -> 401 (fails closed)', async () => {

@@ -35,11 +35,18 @@ export interface RequireSellerUserOptions {
    * so the person sees why and can still finish their first password.
    */
   allowSuspended?: boolean;
+  /**
+   * R2.2: a person of a seller that is not ACTIVE may read (GET, HEAD) and nothing else: every other method is refused
+   * with the same 403 as without the option. The first password is still required first.
+   */
+  readOnlyWhenNotActive?: boolean;
 }
 
 const EXPIRED = 'Your session has expired. Please sign in again.';
 const SUSPENDED = 'Your seller account is suspended.';
 const NOT_ACTIVE = 'Your seller account is not active.';
+const FIRST_PARTY = "ESS's own seller cannot have seller users.";
+const READ_METHODS = new Set(['GET', 'HEAD']);
 
 /** The seller id for services always comes from the session, never from the body, query or path. */
 export function sellerScopeOf(actor: SellerActor): SellerScope {
@@ -107,7 +114,7 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
       if (verdict !== 'OK') throw new UnauthorizedError(EXPIRED);
 
       const [sellerRes, staffRes, grantRes, profileRes] = await Promise.all([
-        supabase.from('sellers').select('id, seller_code, legal_name, trade_name, status').eq('id', (member as any).seller_id).maybeSingle(),
+        supabase.from('sellers').select('id, seller_code, legal_name, trade_name, status, is_first_party').eq('id', (member as any).seller_id).maybeSingle(),
         supabase.from('staff').select('is_active').eq('profile_id', profileId).maybeSingle(),
         supabase.from('app_role_grants').select('role').eq('profile_id', profileId).is('revoked_at', null),
         supabase.from('profiles').select('id').eq('id', profileId).maybeSingle(),
@@ -122,6 +129,13 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
         throw new ForbiddenError('This account has no access to the seller area.');
       }
 
+      // Backstop (R2.2): the invite and add_seller_user already refuse ESS's own seller; a membership that slipped
+      // through anyway gets nothing, whatever the route.
+      if (seller.is_first_party === true) {
+        logger.warn('Seller session refused: first-party seller', { profileId });
+        throw new AppError(403, 'SELLER_IS_FIRST_PARTY', FIRST_PARTY);
+      }
+
       const m = member as any;
       const mustChangePassword = m.must_change_password === true;
       const accessExpiresAt: string | null = m.access_expires_at ?? null;
@@ -133,7 +147,8 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
       if (mustChangePassword && !opts.allowBeforePasswordChange) {
         throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', 'Please set your password first.');
       }
-      if (seller.status !== 'ACTIVE' && !opts.allowSuspended) {
+      const readOnlyPass = opts.readOnlyWhenNotActive === true && READ_METHODS.has(req.method.toUpperCase());
+      if (seller.status !== 'ACTIVE' && !opts.allowSuspended && !readOnlyPass) {
         throw new ForbiddenError(seller.status === 'SUSPENDED' ? SUSPENDED : NOT_ACTIVE);
       }
 
