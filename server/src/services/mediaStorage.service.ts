@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getSupabaseClient } from '../lib/supabase.js';
-import { BadRequestError } from '../utils/errors.js';
+import { AppError, BadRequestError } from '../utils/errors.js';
 import { getIstTodayIso } from '../utils/date.js';
 import { logger } from '../utils/logger.js';
 
@@ -156,6 +156,26 @@ export const productPhotoStorage = {
     } catch (err) {
       logger.warn('Product photo check failed', { message: err instanceof Error ? err.message : 'unknown' });
       return 'UNKNOWN';
+    }
+  },
+
+  /**
+   * S14 R2.2b: removes one stored photo. The caller has checked the path and that nothing uses it (productPhotos.service).
+   * True when a file was removed, false when it was already gone (storage answers OK with an empty list).
+   */
+  async remove(path: string): Promise<boolean> {
+    const unavailable = () => new AppError(503, 'PHOTO_DELETE_UNAVAILABLE', 'The photo could not be deleted just now. Please try again.');
+    try {
+      const { data, error } = await getSupabaseClient().storage.from(ESS_PRODUCT_PHOTOS_BUCKET).remove([path]);
+      if (error) {
+        logger.warn('Product photo delete failed', { message: error.message });
+        throw unavailable();
+      }
+      return (data ?? []).length > 0;
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      logger.warn('Product photo delete failed', { message: err instanceof Error ? err.message : 'unknown' });
+      throw unavailable();
     }
   },
 

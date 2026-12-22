@@ -26,6 +26,7 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'GET /products': 'staff',
   'GET /product-photos': 'staff',
   'POST /product-photos/upload-link': 'staff',
+  'POST /product-photos/delete': 'staff',
   'GET /content': 'staff',
   'GET /content/:key': 'staff',
   'PUT /content/:key': 'staff',

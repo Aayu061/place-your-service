@@ -39,6 +39,16 @@ export const productPhotoUploadSchema = z.object({
   sizeBytes: z.number().int().min(1).max(5 * 1024 * 1024),
 });
 
+/**
+ * S14 R2.2b: delete one ESS product photo. Exactly the shape the staff upload link makes (`<date>/<uuid>.<ext>`), so a
+ * seller folder, `..` or a LIKE wildcard can never get through.
+ */
+export const productPhotoDeleteSchema = z
+  .object({
+    path: z.string().regex(/^\d{4}-\d{2}-\d{2}\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/, 'Not a product photo'),
+  })
+  .strict();
+
 export const trackSchema = z
   .object({
     code: z.string().trim().min(6).max(20),

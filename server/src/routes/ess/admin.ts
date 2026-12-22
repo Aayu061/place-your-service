@@ -9,6 +9,8 @@ import { staffScope } from '../../services/marketplace/scope.js';
 import { adminSellersRouter } from './adminSellers.js';
 import { adminListingsRouter } from './adminListings.js';
 import { productPhotoStorage } from '../../services/mediaStorage.service.js';
+import { deleteProductPhoto } from '../../services/productPhotos.service.js';
+import { AppError } from '../../utils/errors.js';
 import {
   amcPricePatchSchema,
   catalogDisplayPatchSchema,
@@ -23,6 +25,7 @@ import {
   leadsQuerySchema,
   prefixParamSchema,
   priceCodeParamSchema,
+  productPhotoDeleteSchema,
   productPhotoUploadSchema,
   roleGrantSchema,
   serviceAreaSchema,
@@ -44,6 +47,17 @@ const wrap =
 
 const staff = [requireIntegrationClient('admin:access'), requireEssRole('ESS_STAFF')];
 const admin = [requireIntegrationClient('admin:access'), requireEssRole('ESS_ADMIN')];
+
+/** A bad photo path is 400 (not the usual 422), and nothing past this point runs. */
+const photoPathBody = (req: Request, _res: Response, next: NextFunction) => {
+  const parsed = productPhotoDeleteSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const details = parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message, code: i.code }));
+    return next(new AppError(400, 'VALIDATION_ERROR', 'Request validation failed', details));
+  }
+  req.body = parsed.data;
+  next();
+};
 
 essAdminRouter.use((_req, res, next) => {
   res.set('Cache-Control', 'no-store');
@@ -68,13 +82,19 @@ essAdminRouter.use('/sellers', adminSellersRouter);
 /* products: the list; listing drafts, approval, stock and take-down are in adminListings (S14 F3) */
 essAdminRouter.get('/products', ...staff, wrap(async (_req, res) => sendSuccess(res, { products: await essAdminService.listProducts() })));
 essAdminRouter.use(adminListingsRouter);
-/* product photos (S10): list uploaded photos; a one-time link the browser uploads one photo to */
+/* product photos (S10): list uploaded photos; a one-time link the browser uploads one photo to; delete an unused one */
 essAdminRouter.get('/product-photos', ...staff, wrap(async (_req, res) => sendSuccess(res, { photos: await productPhotoStorage.list() })));
 essAdminRouter.post(
   '/product-photos/upload-link',
   ...staff,
   validate({ body: productPhotoUploadSchema }),
   wrap(async (req, res) => sendSuccess(res, await productPhotoStorage.createUploadLink(req.body), 201))
+);
+essAdminRouter.post(
+  '/product-photos/delete',
+  ...staff,
+  photoPathBody,
+  wrap(async (req, res) => sendSuccess(res, await deleteProductPhoto(req.body.path, req.essActor!)))
 );
 
 /* content */
