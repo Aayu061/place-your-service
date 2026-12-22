@@ -50,6 +50,47 @@ export interface HandoverLine {
   note: string | null;
 }
 
+/** The web_intakes columns the customer fields come from. */
+export interface IntakeForHandover {
+  kind: string;
+  contact_name: string;
+  contact_phone: string;
+  contact_email: string | null;
+  area: string | null;
+  address_line: string | null;
+  city: string | null;
+  pincode: string | null;
+  message: string | null;
+  privacy_notice_version: string | null;
+}
+
+export interface HandoverCustomer {
+  name: string;
+  phone: string;
+  /** Absent, not null, unless both D-EMAIL gates are open. */
+  email?: string;
+  area: string | null;
+  city: string | null;
+  pincode: string | null;
+  message: string | null;
+}
+
+/**
+ * The one place that decides the customer fields a seller gets (copy text and seller area alike). Area is the customer's
+ * area, or for an AC enquiry the street line the website stored as area; never the landmark.
+ */
+export function handoverCustomer(intake: IntakeForHandover): HandoverCustomer {
+  return {
+    name: intake.contact_name,
+    phone: intake.contact_phone,
+    ...(intake.contact_email && handoverIncludesEmail(intake.privacy_notice_version) ? { email: intake.contact_email } : {}),
+    area: intake.area ?? (intake.kind === 'PRODUCT_ENQUIRY' ? intake.address_line ?? null : null),
+    city: intake.city ?? null,
+    pincode: intake.pincode ?? null,
+    message: intake.message ?? null,
+  };
+}
+
 const clean = (v: string | null | undefined): string => (v ?? '').replace(/\s+/g, ' ').trim();
 
 /** Pure builder: `lines` must already be this seller's own lines. Plain text, never markup. */

@@ -12,7 +12,8 @@ import { listingsService, sellerListingActor } from '../../services/marketplace/
 import { SELLER_USER_ENTITY } from '../../services/marketplace/sellerUsers.service.js';
 import { logger } from '../../utils/logger.js';
 import { sellerPasswordSchema } from '../../validators/sellerPortal.validator.js';
-import { productIdParamSchema, productPhotoUploadSchema } from '../../validators/ess.validator.js';
+import { productIdParamSchema, productPhotoUploadSchema, sellerEnquiriesQuerySchema } from '../../validators/ess.validator.js';
+import { enquiriesService, type SellerEnquiryTab } from '../../services/marketplace/enquiries.service.js';
 import {
   revisionIdParamSchema,
   sellerChangeDraftSchema,
@@ -257,4 +258,28 @@ essSellerRouter.post(
   seller,
   validate({ body: productPhotoUploadSchema }),
   wrap(async (req, res) => sendSuccess(res, await productPhotoStorage.createSellerUploadLink(req.sellerActor!.sellerCode, req.body), 201)),
+);
+
+/* ------------------------------------------------------------------ R2.3: enquiries */
+
+/*
+ * Customer data: a seller that is not ACTIVE is refused, reads included. Only the counts stay readable. There is no
+ * hand-over, hand-over text or note route here: those are staff work.
+ */
+const enquirySeller = requireSellerUser({ suspendedMessage: 'Your seller account is suspended. Customer details are not available.' });
+
+essSellerRouter.get(
+  '/enquiries',
+  enquirySeller,
+  validate({ query: sellerEnquiriesQuerySchema }),
+  wrap(async (req, res) => {
+    const { tab, page } = req.query as unknown as { tab: SellerEnquiryTab; page: number };
+    return sendSuccess(res, await enquiriesService.listSellerEnquiries(scopeOf(req), { tab, page }));
+  }),
+);
+
+essSellerRouter.get(
+  '/overview',
+  seller,
+  wrap(async (req, res) => sendSuccess(res, { enquiries: await enquiriesService.sellerEnquiryCounts(scopeOf(req)) })),
 );

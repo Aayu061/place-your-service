@@ -64,6 +64,7 @@ function query(table: string) {
     eq: (c: string, v: any) => (filters.push((r) => valueAt(r, c) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(valueAt(r, c))), b),
     is: (c: string, v: any) => (filters.push((r) => (valueAt(r, c) ?? null) === v), b),
+    not: (c: string, _op: 'is', v: any) => (filters.push((r) => (valueAt(r, c) ?? null) !== v), b),
     order: () => b,
     limit: () => b,
     range: () => b,
@@ -118,6 +119,8 @@ const lineOf = (sellerId: string) => db.web_intake_items.find((r) => r.seller_id
 const makeOutside = (sellerId: string) => {
   db.sellers.find((r) => r.id === sellerId)!.is_first_party = false;
 };
+/** A seller sees only lines that were handed over. */
+const handOverAll = () => db.web_intake_items.forEach((r) => (r.seller_notified_at = '2026-12-01T06:00:00Z'));
 const revOf = (sellerId: string) => db.ess_product_revisions.find((r) => r.seller_id === sellerId)!;
 
 /* ------------------------------------------------------------------ the matrix */
@@ -161,6 +164,28 @@ const MATRIX: MatrixRow[] = [
       // Every waiting line of the fake database is long past due: the count is the scope's own lines, no more.
       const own = db.web_intake_items.filter((r) => scope.kind === 'SELLER' && r.seller_id === scope.sellerId);
       expect(overdue + escalate).toBe(own.length);
+      return own.map((r) => r.seller_id);
+    },
+  },
+  {
+    op: 'enquiriesService.listSellerEnquiries',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope, smuggled }) {
+      handOverAll();
+      const out = await enquiriesService.listSellerEnquiries(scope, { tab: 'waiting', ...smuggled });
+      return out.enquiries.map((e) => db.web_intake_items.find((r) => r.id === e.lineId)!.seller_id);
+    },
+  },
+  {
+    op: 'enquiriesService.sellerEnquiryCounts',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      handOverAll();
+      const { waiting } = await enquiriesService.sellerEnquiryCounts(scope);
+      const own = db.web_intake_items.filter((r) => scope.kind === 'SELLER' && r.seller_id === scope.sellerId);
+      expect(waiting).toBe(own.length);
       return own.map((r) => r.seller_id);
     },
   },

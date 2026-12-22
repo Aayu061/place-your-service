@@ -122,7 +122,13 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
     select: () => b,
     insert: (p: any) => ((op = 'insert'), (payload = p), b),
     update: (p: any) => ((op = 'update'), (payload = p), b),
-    eq: (c: string, v: any) => (filters.push((r) => r[c] === v), b),
+    // `embedded.column` reads a row's embedded record (web_intake_items rows carry their `intake`)
+    eq: (c: string, v: any) => (filters.push((r) => c.split('.').reduce<any>((o, k) => o?.[k], r) === v), b),
+    not: (c: string, op: string, v: any) => {
+      if (op !== 'is') throw new Error(`fake database: not ${op} is not supported`);
+      filters.push((r) => (r[c] ?? null) !== v);
+      return b;
+    },
     neq: (c: string, v: any) => (filters.push((r) => r[c] !== v), b),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),

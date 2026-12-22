@@ -8,7 +8,7 @@ import type { ListingActor } from './listings.service.js';
 import { applySellerFilter, assertInScope, resolveSellerFilter, type SellerScope } from './scope.js';
 import { dueState, type DueState } from './workingDays.js';
 import { canClose, canHandover, canQuote, canTransition, OPEN_LINE_STATUSES } from './lineRules.js';
-import { buildHandoverText, handoverIncludesEmail } from './handover.js';
+import { buildHandoverText, handoverCustomer, handoverIncludesEmail, type HandoverCustomer } from './handover.js';
 
 /**
  * S14: the AC enquiry work (list, price, close, hand-over, note), one service for ESS staff and sellers.
@@ -29,6 +29,23 @@ const ENQUIRY_LINE_COLUMNS =
 const ENQUIRY_INTAKE_COLUMNS =
   'id, intake_number, tracking_code, kind, status, contact_name, contact_phone, contact_email, area, address_line, city, pincode, message, created_at, reviewed_at, privacy_notice_version';
 const SELLER_COLUMNS = 'id, seller_code, legal_name, trade_name, is_first_party, status';
+
+/*
+ * The seller area asks only for what it may answer with: no tracking code, landmark, staff note or staff id.
+ * The street line and email are read for handoverCustomer, which decides whether any of them goes out.
+ */
+const SELLER_LINE_COLUMNS =
+  'id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, seller_notified_at, close_reason';
+const SELLER_INTAKE_COLUMNS =
+  'intake_number, kind, status, contact_name, contact_phone, contact_email, area, address_line, city, pincode, message, created_at, reviewed_at, privacy_notice_version';
+
+export type SellerEnquiryTab = 'waiting' | 'sent' | 'closed';
+const SELLER_TAB_STATUSES: Record<SellerEnquiryTab, string[]> = {
+  waiting: ['QUOTE_PENDING'],
+  sent: ['QUOTED'],
+  closed: ['FULFILLED', 'CANCELLED'],
+};
+const SELLER_PAGE_SIZE = 20;
 
 interface SellerRow {
   id: string;
@@ -82,6 +99,36 @@ export interface EnquiryLine {
   closeNote: string | null;
   customer: { name: string; phone: string; email: string | null; area: string | null; city: string | null; pincode: string | null; message: string | null };
 }
+
+/** One enquiry line as its seller sees it. A separate shape from EnquiryLine, so a new staff field never reaches sellers. */
+export interface SellerEnquiryLine {
+  lineId: string;
+  intakeNumber: string;
+  receivedAt: string;
+  /** When the line was handed to the seller. */
+  sentAt: string;
+  productId: string | null;
+  productName: string;
+  quantity: number;
+  notes: string | null;
+  status: string;
+  listedPrice: number | null;
+  quote: { total: number; note: string | null; at: string; via: 'STAFF' | 'SELLER' | null } | null;
+  /** Only while the line waits for a price. */
+  priceDueAt: string | null;
+  /** OVERDUE or ESCALATE. */
+  late: boolean;
+  closeReason: EnquiryCloseReason | null;
+  /** null when not taken (D-CLOSED): the customer details disappear at once. */
+  customer: HandoverCustomer | null;
+}
+
+/** A handed-over line is never ESS's own (no seller users there), so the outside seller's deadlines apply. */
+const sellerDue = (r: any, intake: any, nowIso: string) =>
+  dueState(
+    { approvedAt: intake.reviewed_at ?? intake.created_at, sellerNotifiedAt: r.seller_notified_at, status: r.line_status, isFirstParty: false },
+    nowIso,
+  );
 
 function dbFail(action: string, error: { code?: string; message?: string }): never {
   if (error.code === '23505') throw new ConflictError(`Could not ${action}: it already exists`);
@@ -164,6 +211,79 @@ class EnquiriesService {
         },
       };
     });
+  }
+
+  /**
+   * The seller area's list: handed-over lines of approved enquiries, one tab at a time. Waiting is oldest hand-over
+   * first, sent and closed newest first.
+   */
+  async listSellerEnquiries(
+    scope: SellerScope,
+    query: { tab: SellerEnquiryTab; page?: number },
+  ): Promise<{ enquiries: SellerEnquiryLine[]; page: number; hasMore: boolean }> {
+    const page = query.page ?? 1;
+    const q: any = this.handedOverLines(scope, `${SELLER_LINE_COLUMNS}, intake:web_intakes!inner(${SELLER_INTAKE_COLUMNS})`, SELLER_TAB_STATUSES[query.tab]);
+    if (q === null) return { enquiries: [], page, hasMore: false };
+    const from = (page - 1) * SELLER_PAGE_SIZE;
+    // One row more than a page holds, to know whether there is a next one.
+    const { data, error } = await q
+      .order('seller_notified_at', { ascending: query.tab === 'waiting' })
+      .order('id', { ascending: true })
+      .range(from, from + SELLER_PAGE_SIZE);
+    if (error) dbFail('load your enquiries', error);
+    const rows = (data ?? []) as any[];
+    const nowIso = new Date().toISOString();
+    const enquiries = rows.slice(0, SELLER_PAGE_SIZE).map((r): SellerEnquiryLine => {
+      const intake = Array.isArray(r.intake) ? r.intake[0] : r.intake;
+      const due = sellerDue(r, intake, nowIso);
+      return {
+        lineId: r.id,
+        intakeNumber: intake.intake_number,
+        receivedAt: intake.created_at,
+        sentAt: r.seller_notified_at,
+        productId: r.product_id ?? null,
+        productName: r.item_name,
+        quantity: r.quantity,
+        notes: r.notes ?? null,
+        status: r.line_status,
+        listedPrice: r.price_snapshot?.total ?? null,
+        quote: r.quote_total != null ? { total: Number(r.quote_total), note: r.quote_note ?? null, at: r.quoted_at, via: r.quoted_via ?? null } : null,
+        priceDueAt: r.line_status === 'QUOTE_PENDING' ? due.priceDueAt : null,
+        late: due.flag === 'OVERDUE' || due.flag === 'ESCALATE',
+        closeReason: r.close_reason ?? null,
+        customer: r.line_status === 'CANCELLED' ? null : handoverCustomer(intake),
+      };
+    });
+    return { enquiries, page, hasMore: rows.length > SELLER_PAGE_SIZE };
+  }
+
+  /** Lines waiting for this seller's price; overdue and escalated are the late ones among them. No customer data. */
+  async sellerEnquiryCounts(scope: SellerScope): Promise<{ waiting: number; overdue: number; escalated: number }> {
+    const counts = { waiting: 0, overdue: 0, escalated: 0 };
+    const q: any = this.handedOverLines(scope, 'line_status, seller_notified_at, intake:web_intakes!inner(status, reviewed_at, created_at)', SELLER_TAB_STATUSES.waiting);
+    if (q === null) return counts;
+    const { data, error } = await q.limit(1000);
+    if (error) dbFail('count your enquiries', error);
+    const nowIso = new Date().toISOString();
+    for (const r of (data ?? []) as any[]) {
+      const { flag } = sellerDue(r, Array.isArray(r.intake) ? r.intake[0] : r.intake, nowIso);
+      counts.waiting += 1;
+      if (flag === 'OVERDUE') counts.overdue += 1;
+      else if (flag === 'ESCALATE') counts.escalated += 1;
+    }
+    return counts;
+  }
+
+  /** AC lines in the scope that were handed over, of approved enquiries: everything a seller may ever read. */
+  private handedOverLines(scope: SellerScope, columns: string, statuses: string[]) {
+    const q: any = getSupabaseClient()
+      .from('web_intake_items')
+      .select(columns)
+      .eq('item_type', 'PRODUCT')
+      .eq('intake.status', 'APPROVED')
+      .in('line_status', statuses)
+      .not('seller_notified_at', 'is', null);
+    return applySellerFilter<any>(q, resolveSellerFilter(scope));
   }
 
   private async sellersById(ids: Array<string | null | undefined>): Promise<Map<string, SellerRow>> {
@@ -384,8 +504,7 @@ class EnquiriesService {
 
   /**
    * The copy text for the seller of this line: the customer's contact details, the message and ONLY that seller's open
-   * lines of this enquiry (handover.ts decides every field). Area is the customer's area, or for an AC enquiry the street
-   * line the website stored as area; never the landmark. The email goes in only when both D-EMAIL gates are open.
+   * lines of this enquiry (handover.ts decides every field).
    */
   async getHandoverText(_actor: ListingActor, scope: SellerScope, lineId: string): Promise<{ text: string; sellerNotifiedAt: string | null; lineIds: string[] }> {
     const { line, intake, seller } = await this.loadEnquiryLine(scope, lineId);
@@ -401,17 +520,9 @@ class EnquiriesService {
       .order('line_no', { ascending: true });
     if (error) dbFail('load the enquiry lines', error);
     const lines = ((data ?? []) as Array<{ id: string; item_name: string; quantity: number; notes: string | null }>);
+    const customer = handoverCustomer(intake);
     const text = buildHandoverText(
-      {
-        intakeNumber: intake.intake_number,
-        name: intake.contact_name,
-        phone: intake.contact_phone,
-        email: intake.contact_email ?? null,
-        area: intake.area ?? (intake.kind === 'PRODUCT_ENQUIRY' ? intake.address_line ?? null : null),
-        city: intake.city ?? null,
-        pincode: intake.pincode ?? null,
-        message: intake.message ?? null,
-      },
+      { ...customer, intakeNumber: intake.intake_number, email: customer.email ?? null },
       lines.map((l) => ({ productName: l.item_name, quantity: l.quantity, note: l.notes ?? null })),
       { name: seller.trade_name || seller.legal_name },
       handoverIncludesEmail(intake.privacy_notice_version),

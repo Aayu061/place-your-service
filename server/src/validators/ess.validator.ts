@@ -227,6 +227,11 @@ export const enquiryNoteSchema = z.object({ note: z.string().trim().min(1, 'Writ
 
 /** `sellerId` can only narrow the list (resolveSellerFilter). */
 export const enquiryListQuerySchema = z.object({ sellerId: z.string().trim().min(1).max(100).optional() });
+/** The seller area's list. Unknown keys (a sellerId) are dropped: the seller comes from the session only. */
+export const sellerEnquiriesQuerySchema = z.object({
+  tab: z.preprocess(blankToUndefined, z.enum(['waiting', 'sent', 'closed']).default('waiting')),
+  page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
+});
 export const enquiryLineParamSchema = z.object({ lineId: z.string().trim().min(1).max(100) });
 
 export const roleGrantSchema = z
