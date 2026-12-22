@@ -333,6 +333,7 @@ function installDb() {
   };
   const tokens: Record<string, string> = { 'admin-token': 'admin-user', 'staff-token': 'ess-staff-user', 'nobody-token': 'nobody-user' };
   vi.mocked(getSupabaseClient).mockReturnValue({
+    storage: { from: () => ({ info: async () => ({ data: { contentType: 'image/jpeg', size: 200_000 }, error: null }) }) },
     from: (t: string) => query(t),
     rpc: async (name: string, args: any) =>
       name === 'approve_ess_product_revision' || name === 'reject_ess_product_revision' ? rpc(name, args) : { data: null, error: null },
@@ -772,7 +773,7 @@ describe('F3 listing routes', () => {
     expect((await asStaff('get', '/listings?sellerId=not-a-uuid')).status).toBe(422);
     const one = await asStaff('get', `/listings/${a.id}`);
     expect(Object.keys(one.body.data).sort()).toEqual([
-      'authorKind', 'baseUpdatedAt', 'before', 'createdAt', 'createdBy', 'createdByName', 'id', 'kind', 'live', 'payload', 'productId', 'reviewReason', 'reviewedAt',
+      'authorKind', 'baseUpdatedAt', 'before', 'closedByEss', 'createdAt', 'createdBy', 'createdByName', 'id', 'kind', 'live', 'payload', 'productId', 'reviewReason', 'reviewedAt',
       'reviewedBy', 'reviewedByName', 'sellerId', 'sellerName', 'status', 'submittedAt', 'submittedBy', 'updatedAt',
     ]);
     expect(one.body.data).toMatchObject({ submittedBy: 'ess-staff-user', before: null });

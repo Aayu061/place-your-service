@@ -278,13 +278,13 @@ describe('contract: admin and seller routes reach the same listingsService funct
   });
 
   it('GET /products and GET /listings, /listings/:id call listProducts, listRevisions and getRevision with the seller scope', async () => {
-    const listProducts = vi.spyOn(listingsService, 'listProducts').mockResolvedValue([]);
+    const listProducts = vi.spyOn(listingsService, 'listProducts').mockResolvedValue({ products: [], page: 0, hasMore: false });
     const listRevisions = vi.spyOn(listingsService, 'listRevisions').mockResolvedValue({ revisions: [], page: 0, hasMore: false });
     const getRevision = vi.spyOn(listingsService, 'getRevision').mockResolvedValue({ id: REV } as never);
-    expect((await asA('GET', '/products')).body.data).toEqual({ products: [] });
+    expect((await asA('GET', '/products')).body.data).toEqual({ products: [], page: 0, hasMore: false });
     await asA('GET', `/listings?status=DRAFT&page=2&sellerId=${B}`);
     await asA('GET', `/listings/${REV}`);
-    expect(listProducts).toHaveBeenCalledWith({ kind: 'SELLER', sellerId: A });
+    expect(listProducts).toHaveBeenCalledWith({ kind: 'SELLER', sellerId: A }, { page: undefined });
     expect(listRevisions).toHaveBeenCalledWith({ kind: 'SELLER', sellerId: A }, { status: 'DRAFT', page: 2 });
     expect(getRevision).toHaveBeenCalledWith({ kind: 'SELLER', sellerId: A }, REV);
   });

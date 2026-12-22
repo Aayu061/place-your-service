@@ -233,8 +233,16 @@ const MATRIX: MatrixRow[] = [
     scoping: 'SELLER_SCOPE',
     async run({ scope, requestedSellerId }) {
       // R2.2: the seller's own product list takes no requested id at all; asked "for X" it must still show none of X's rows
-      const ids = (await listingsService.listProducts(scope)).map((p) => db.ess_products.find((r) => r.id === p.productId)!.seller_id as string);
+      const ids = (await listingsService.listProducts(scope)).products.map((p) => db.ess_products.find((r) => r.id === p.productId)!.seller_id as string);
       return requestedSellerId ? ids.filter((id) => id === requestedSellerId) : ids;
+    },
+  },
+  {
+    op: 'listingsService.getProductSummary',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      await (listingsService.getProductSummary as any)(scope, `p-${targetSellerId}`, smuggled);
     },
   },
   {
@@ -349,6 +357,7 @@ const STAFF_ONLY: Record<string, string> = {
   'sellersService.createFromRequest': 'adds a seller from a dealer request: requireStaffScope refuses a SELLER scope (403) first',
   'listingsService.approve': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
   'listingsService.reject': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
+  'listingsService.closeDraft': "ESS Admin closes a seller's unsent draft: refused for any actor without ESS_ADMIN (403) before any read or write",
   'sellerUsersService.list': 'seller logins (R2.1): reached only by the ESS Admin route (requireEssRole ESS_ADMIN); the seller id is the path id, never a seller login',
   'sellerUsersService.revoke': 'seller logins (R2.1): ESS Admin route only; the user must belong to the path seller (another seller is a 404, sellerUsers.test.ts)',
 };
@@ -356,7 +365,7 @@ const STAFF_ONLY: Record<string, string> = {
 /** Private helpers that write a row a public method has already loaded inside the caller's scope. */
 const INTERNAL_HELPERS: Record<string, string> = {
   'sellersService.save': 'writes a seller row already loaded by update/changeStatus through load(scope, id)',
-  'listingsService.save': 'writes a revision already loaded by editDraft/submit/withdraw through load(scope, id)',
+  'listingsService.save': 'writes a revision already loaded by editDraft/submit/withdraw/closeDraft through load(scope, id)',
 };
 
 /**

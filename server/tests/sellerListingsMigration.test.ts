@@ -323,6 +323,19 @@ describe('seller_listings backfill and open change drafts (PGlite)', () => {
     expect(await rows()).toEqual(once);
   }, 60_000);
 
+  it('R2.2b: a draft closed by ESS fits the real table (WITHDRAWN with reviewer, time and reason), is final, and frees the product', async () => {
+    expect((await applyMigration(db)).error).toBeNull();
+    const close = await run(db, `BEGIN; SET LOCAL ROLE service_role;
+      UPDATE public.ess_product_revisions SET status = 'WITHDRAWN', reviewed_by = '${P(0)}', reviewed_at = now(), review_reason = 'Left open' WHERE id = '${R(2)}' AND status = 'DRAFT';
+      COMMIT;`);
+    expect(close.error).toBeNull();
+    expect((await db.query(`SELECT status, review_reason, reviewed_by, payload FROM public.ess_product_revisions WHERE id = '${R(2)}'`)).rows)
+      .toEqual([{ status: 'WITHDRAWN', review_reason: 'Left open', reviewed_by: P(0), payload: { price: 38000 } }]);
+    expect((await run(db, `UPDATE public.ess_product_revisions SET status = 'DRAFT' WHERE id = '${R(2)}'`)).error).not.toBeNull();
+    expect((await run(db, `INSERT INTO public.ess_product_revisions (product_id, seller_id, kind, payload, status, base_updated_at, author_kind, created_by)
+      SELECT 'h-draft', seller_id, 'CHANGE', '{"price": 1}', 'DRAFT', updated_at, 'SELLER', '${P(0)}' FROM public.ess_products WHERE id = 'h-draft'`)).error).toBeNull();
+  }, 60_000);
+
   it('the rollback leaves the drafts approvable (dropping the column does not move updated_at)', async () => {
     expect((await applyMigration(db)).error).toBeNull();
     expect((await applyRollback(db)).error).toBeNull();

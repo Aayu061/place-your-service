@@ -162,7 +162,9 @@ describe('7. seller submit', () => {
 
   it('seller submit with a foreign photo → 422 on imageUrl "Use a photo you uploaded for this seller."', async () => {
     for (const foreign of [OTHERS, ESS_DATE, `${BASE}ac-1.jpg`]) {
-      const id = await draftOf(foreign);
+      // R2.2b: such a draft can no longer be saved, so an older one is put straight into the database
+      const id = await draftOf(OWN);
+      fake.db.ess_product_revisions.find((r) => r.id === id)!.payload.imageUrl = foreign;
       const before = structuredClone(fake.db.ess_product_revisions);
       const res = await asA('POST', `/listings/${id}/submit`);
       expect(res.status, foreign).toBe(422);
@@ -180,8 +182,9 @@ describe('7. seller submit', () => {
   });
 
   it('a change draft that sets a foreign photo is refused too; one that leaves the photo alone is not judged on it', async () => {
-    const change = await asA('POST', `/products/${LISTING.acmeProduct}/revisions`, { payload: { imageUrl: OTHERS } });
+    const change = await asA('POST', `/products/${LISTING.acmeProduct}/revisions`, { payload: { imageUrl: OWN } });
     expect(change.status).toBe(201);
+    fake.db.ess_product_revisions.find((r) => r.id === change.body.data.id)!.payload.imageUrl = OTHERS;
     const res = await asA('POST', `/listings/${change.body.data.id}/submit`);
     expect(res.status).toBe(422);
     expect(res.body.error.details).toEqual([expect.objectContaining({ field: 'imageUrl', message: SELLER_PHOTO_TEXT })]);

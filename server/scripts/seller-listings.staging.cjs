@@ -3,7 +3,12 @@
 //   P  photos: signed links, the seller's own folder, no direct writes, no use of another seller's photo
 //   W  workflow: draft, submit, approve, change, stock, take-down, put-back, reject, withdraw
 //   X  isolation: seller B against every id of seller A; seller tokens straight against Supabase REST
+//   C  ESS closes a draft and takes over a take-down; its details are used again (R2.2b)
+//   D  the photo file is really checked; storage not answering gives 503 and writes nothing (R2.2b)
+//   G  long lists come in pages (R2.2b)
 //   S  a suspended seller reads only
+// D needs a second LOCAL PYS on the same staging database whose storage file check always fails:
+//   PYS_STORAGE_DOWN_URL=http://127.0.0.1:<port>. Without it the script refuses to start.
 // The set-up, the environment and the guard are those of seller-sessions.staging.cjs (same variables).
 // THIS SCRIPT WRITES TO STAGING. Every row is marked: emails r22tl-...@example.com, sellers R22TL-....
 // CLEAN-UP (at the start and at the end; no guard or trigger is bypassed): test users banned with a new unknown password; seller
@@ -68,6 +73,9 @@ async function main() {
   const g = guard(process.env, process.argv.slice(2));
   if (!g.ok) { console.error(g.text); process.exit(1); }
   const cfg = g.cfg;
+  const downUrl = String(process.env.PYS_STORAGE_DOWN_URL || '').trim();
+  if (!/^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}$/.test(downUrl)) { console.error('Refusing to run: PYS_STORAGE_DOWN_URL must be a LOCAL PYS.'); process.exit(1); }
+  const pysDown = makePys({ ...cfg, pysUrl: downUrl });
   const pys = makePys(cfg);
   const auth = makeAuth(cfg);
   const run = crypto.randomBytes(3).toString('hex');
@@ -138,6 +146,12 @@ async function main() {
     const lt = await link(a);
     r = await put(lt.path, lt.token, Buffer.from('<html></html>'), 'text/html');
     check('P07 a file that is not a photo is refused by the bucket', r.status >= 400 && !(await objectAt(lt.path)), say(r));
+    const MAX = 5 * 1024 * 1024;
+    const l1 = await a.call('POST', '/product-photos/upload-link', { contentType: 'image/png', sizeBytes: MAX + 1 });
+    const l2 = await a.call('POST', '/product-photos/upload-link', { contentType: 'text/html', sizeBytes: 10 });
+    check('P07a no upload link for a file over 5 MB or of another type (422)', is(l1, 422) && is(l2, 422), `${say(l1)}; ${say(l2)}`);
+    r = await put(lt.path, lt.token, Buffer.concat([PNG, Buffer.alloc(MAX)]));
+    check('P07b a file over 5 MB sent with a good link is refused by the bucket', r.status >= 400 && !(await objectAt(lt.path)), say(r));
     const lb = await link(b); r = await put(lb.path, lb.token);
     check("P08 B's own link uploads to B's folder", r.status === 200 && lb.path.startsWith(`sellers/${b.code}/`), say(r));
     for (const [who, token] of [['the public key', null], ["A's sign-in token", a.token]]) {
@@ -158,9 +172,20 @@ async function main() {
     check('W03 a seller id in the request is refused (422)', is(r, 422), say(r));
     r = await a.call('POST', '/listings', { payload: { ...full, displayOrder: 1 } });
     check('W04 a display order in the request is refused (422)', is(r, 422), say(r));
-    const bad = must('draft with B\'s photo', await a.call('POST', '/listings', { payload: { ...full, imageUrl: lb.publicUrl } }), 201);
-    r = await a.call('POST', `/listings/${bad.id}/submit`);
-    check("W05 A cannot submit B's photo (422)", is(r, 422), say(r));
+    r = await a.call('POST', '/listings', { payload: { ...full, imageUrl: lb.publicUrl } });
+    check("W05 A cannot save a draft with B's photo (422)", is(r, 422), say(r));
+    const never = await link(a); // a link that is never used: the address is right, the file is not there
+    r = await a.call('POST', '/listings', { payload: { ...full, imageUrl: never.publicUrl } });
+    check('W05a A cannot save a photo that was never uploaded (422)', is(r, 422), say(r));
+    const bad = must('draft', await a.call('POST', '/listings', { payload: full }), 201);
+    const setPhoto = (rev, url) => C.query('UPDATE public.ess_product_revisions SET payload = jsonb_set(payload, \'{imageUrl}\', to_jsonb($2::text)) WHERE id = $1', [rev, url]);
+    for (const [what, url] of [["B's photo", lb.publicUrl], ['a missing photo', never.publicUrl]]) {
+      await setPhoto(bad.id, url);
+      r = await a.call('POST', `/listings/${bad.id}/submit`);
+      check(`W05b submit checks the photo again: ${what} is refused (422)`, is(r, 422), say(r));
+    }
+    await setPhoto(bad.id, la.publicUrl);
+    bad.updatedAt = must('reload the draft', await a.call('GET', `/listings/${bad.id}`), 200).updatedAt;
     r = await a.call('PATCH', `/listings/${bad.id}`, { payload: full, expectedUpdatedAt: bad.updatedAt });
     check('W06 the seller corrects the draft', is(r, 200), say(r));
     const draft = r.data;
@@ -175,11 +200,15 @@ async function main() {
       const y = await pys('POST', `${A}/listings/${sub.id}/${what}`, { token: a.token, body: { expectedUpdatedAt: sub.updatedAt, ...(what === 'reject' ? { reason: 'x' } : {}) } });
       check(`W09 A cannot ${what} its own listing (seller route 404, admin route 403)`, x.status === 404 && y.status === 403, `${say(x)}; ${say(y)}`);
     }
-    await C.query('UPDATE public.ess_product_revisions SET payload = jsonb_set(payload, \'{imageUrl}\', to_jsonb($2::text)) WHERE id = $1', [sub.id, lb.publicUrl]);
+    await setPhoto(sub.id, lb.publicUrl);
     let seen = must('admin reads the listing', await ad('GET', `/listings/${sub.id}`), 200);
     r = await ad('POST', `/listings/${sub.id}/approve`, { expectedUpdatedAt: seen.updatedAt });
     check("W10 the photo is checked again at approval: B's photo in A's listing is refused (409)", is(r, 409, 'PHOTO_NOT_SELLERS'), say(r));
-    await C.query('UPDATE public.ess_product_revisions SET payload = jsonb_set(payload, \'{imageUrl}\', to_jsonb($2::text)) WHERE id = $1', [sub.id, la.publicUrl]);
+    await setPhoto(sub.id, never.publicUrl);
+    seen = must('admin reads the listing', await ad('GET', `/listings/${sub.id}`), 200);
+    r = await ad('POST', `/listings/${sub.id}/approve`, { expectedUpdatedAt: seen.updatedAt });
+    check('W10a a photo that is not there is refused at approval (409)', is(r, 409, 'PHOTO_MISSING'), say(r));
+    await setPhoto(sub.id, la.publicUrl);
     seen = must('admin reads the listing', await ad('GET', `/listings/${sub.id}`), 200);
     r = await ad('POST', `/listings/${sub.id}/approve`, { expectedUpdatedAt: seen.updatedAt });
     const live = async () => one('SELECT price::float price, stock, is_published pub, taken_down_by_kind kind, seller_id sid, manufacturer_name m FROM public.ess_products WHERE id = $1', [pid]);
@@ -226,13 +255,77 @@ async function main() {
     r = await a.call('POST', `/listings/${wd.id}/withdraw`);
     check('W24 A withdraws its own draft', is(r, 200) && r.data.status === 'WITHDRAWN', say(r));
 
+    // --- C: ESS closes a draft and takes over a take-down (R2.2b)
+    let cd = must('a draft to close', await a.call('POST', `/products/${pid}/revisions`, { payload: { price: 35000 } }), 201);
+    r = await a.call('POST', `/listings/${cd.id}/close`, { reason: 'x', expectedUpdatedAt: cd.updatedAt });
+    const c1 = await pys('POST', `${A}/listings/${cd.id}/close`, { token: a.token, body: { reason: 'x', expectedUpdatedAt: cd.updatedAt } });
+    check('C01 a seller cannot close (seller route 404, admin route 403)', r.status === 404 && c1.status === 403, `${say(r)}; ${say(c1)}`);
+    const oldStamp = cd.updatedAt;
+    cd = must('the seller saves again', await a.call('PATCH', `/listings/${cd.id}`, { payload: { price: 35500 }, expectedUpdatedAt: oldStamp }), 200);
+    r = await ad('POST', `/listings/${cd.id}/close`, { reason: 'Left open', expectedUpdatedAt: oldStamp });
+    check('C02 the draft changed meanwhile: refused (409)', is(r, 409), say(r));
+    r = await ad('POST', `/listings/${cd.id}/close`, { reason: '  ', expectedUpdatedAt: cd.updatedAt });
+    check('C03 no reason: refused (422)', is(r, 422), say(r));
+    r = await ad('POST', `/listings/${cd.id}/close`, { reason: 'Left open', expectedUpdatedAt: cd.updatedAt });
+    const told = await a.call('GET', `/products/${pid}`);
+    check('C04 closed: kept as withdrawn, the seller sees the reason and the product is free', is(r, 200) && r.data.status === 'WITHDRAWN' && r.data.closedByEss && told.data.product.openRevision === null && told.data.product.lastClosed.reason === 'Left open', say(r));
+    const again = must('reuse the details', await a.call('POST', `/products/${pid}/revisions`, { payload: { price: 35500 } }), 201);
+    const old = must('the closed draft', await a.call('GET', `/listings/${cd.id}`), 200);
+    check('C06 the details go into a NEW draft; the closed one and its reason stay', again.id !== cd.id && again.status === 'DRAFT' && old.status === 'WITHDRAWN' && old.closedByEss && old.reviewReason === 'Left open');
+    r = await a.call('POST', `/listings/${again.id}/withdraw`);
+    check("C07 the seller's own withdrawal is not shown as closed by ESS", is(r, 200) && r.data.status === 'WITHDRAWN' && !r.data.closedByEss, say(r));
+    await a.call('POST', `/products/${pid}/take-down`);
+    r = await ad('POST', `/products/${pid}/take-down`); L = await live();
+    const back = await a.call('POST', `/products/${pid}/put-back`);
+    check('C05 ESS takes over the take-down: hidden, owner STAFF, the seller cannot put it back', is(r, 200) && !L.pub && L.kind === 'STAFF' && is(back, 409, 'TAKEN_DOWN_BY_ESS'), `${say(r)}; ${say(back)}`);
+    must('ESS puts it back', await ad('POST', `/products/${pid}/put-back`), 200);
+
+    // --- D: the stored file, for real; and storage not answering (R2.2b)
+    const upload = async () => { const l = await link(a); const u = await put(l.path, l.token); if (u.status !== 200) throw new Error(`step failed: upload (${say(u)})`); return l; };
+    const drafts = async () => (await one("SELECT count(*)::int n FROM public.ess_product_revisions WHERE product_id = $1", [pid])).n;
+    const statusOf = async (id) => (await one('SELECT status FROM public.ess_product_revisions WHERE id = $1', [id])).status;
+    const imageNow = async () => (await one('SELECT image_url u FROM public.ess_products WHERE id = $1', [pid])).u;
+    const p1 = await upload(); const p2 = await upload(); const p3 = await upload();
+    const info = await fetch(`${cfg.supaUrl}/storage/v1/object/info/${BUCKET}/${never.path}`, { headers: { apikey: cfg.serviceKey, authorization: `Bearer ${cfg.serviceKey}` } });
+    const infoBody = await info.json().catch(() => ({}));
+    console.log(`OBSERVED  storage answers a missing file with HTTP ${info.status}, statusCode ${infoBody.statusCode}, error ${infoBody.error}`);
+    const n0 = await drafts();
+    r = await pysDown('POST', `${S}/products/${pid}/revisions`, { token: a.token, body: { payload: { imageUrl: p1.publicUrl } } });
+    check('D01 storage not answering: a draft with a new photo is not saved (503), no row', is(r, 503, 'PHOTO_CHECK_UNAVAILABLE') && (await drafts()) === n0, say(r));
+    const dd = must('the same draft, storage answering', await a.call('POST', `/products/${pid}/revisions`, { payload: { imageUrl: p1.publicUrl } }), 201);
+    r = await pysDown('PATCH', `${S}/listings/${dd.id}`, { token: a.token, body: { payload: { imageUrl: p2.publicUrl }, expectedUpdatedAt: dd.updatedAt } });
+    const kept = must('read it again', await a.call('GET', `/listings/${dd.id}`), 200);
+    check('D02 storage not answering: changing the photo is not saved (503)', is(r, 503, 'PHOTO_CHECK_UNAVAILABLE') && kept.payload.imageUrl === p1.publicUrl && kept.updatedAt === dd.updatedAt, say(r));
+    r = await pysDown('POST', `${S}/listings/${dd.id}/submit`, { token: a.token });
+    check('D03 storage not answering: not sent (503), still a draft', is(r, 503, 'PHOTO_CHECK_UNAVAILABLE') && (await statusOf(dd.id)) === 'DRAFT', say(r));
+    const ds = must('submit, storage answering', await a.call('POST', `/listings/${dd.id}/submit`), 200);
+    const imageBefore = await imageNow();
+    r = await pysDown('POST', `${A}/listings/${dd.id}/approve`, { token: admin, body: { expectedUpdatedAt: ds.updatedAt } });
+    check('D04 storage not answering: not approved (503), the live photo stays', is(r, 503, 'PHOTO_CHECK_UNAVAILABLE') && (await statusOf(dd.id)) === 'SUBMITTED' && (await imageNow()) === imageBefore, say(r));
+    const recorded = (path, key, value) => C.query(`UPDATE storage.objects SET metadata = jsonb_set(metadata, ARRAY[$2::text], $3::jsonb) WHERE bucket_id = '${BUCKET}' AND name = $1`, [path, key, JSON.stringify(value)]);
+    const realSize = (await one(`SELECT (metadata->>'size')::int s FROM storage.objects WHERE bucket_id = '${BUCKET}' AND name = $1`, [p1.path])).s;
+    await recorded(p1.path, 'mimetype', 'text/html');
+    r = await ad('POST', `/listings/${dd.id}/approve`, { expectedUpdatedAt: ds.updatedAt });
+    check('D05 a stored file recorded as another type is refused at approval (409)', is(r, 409, 'PHOTO_BAD_FILE'), say(r));
+    await recorded(p1.path, 'mimetype', 'image/png'); await recorded(p1.path, 'size', MAX + 1);
+    r = await ad('POST', `/listings/${dd.id}/approve`, { expectedUpdatedAt: ds.updatedAt });
+    check('D06 a stored file recorded as over 5 MB is refused at approval (409)', is(r, 409, 'PHOTO_BAD_FILE'), say(r));
+    await recorded(p1.path, 'size', realSize);
+    r = await ad('POST', `/listings/${dd.id}/approve`, { expectedUpdatedAt: ds.updatedAt });
+    check('D07 the same photo, as it really is, is approved and live', is(r, 200) && (await imageNow()) === p1.publicUrl, say(r));
+    const dm = must('a draft with a photo to delete', await a.call('POST', `/products/${pid}/revisions`, { payload: { imageUrl: p3.publicUrl } }), 201);
+    await fetch(`${cfg.supaUrl}/storage/v1/object/${BUCKET}`, { method: 'DELETE', headers: { apikey: cfg.serviceKey, authorization: `Bearer ${cfg.serviceKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ prefixes: [p3.path] }) });
+    r = await a.call('POST', `/listings/${dm.id}/submit`);
+    check('D08 a photo deleted after the draft was saved: not sent (422)', !(await objectAt(p3.path)) && is(r, 422) && (await statusOf(dm.id)) === 'DRAFT', say(r));
+    must('withdraw it', await a.call('POST', `/listings/${dm.id}/withdraw`), 200);
+
     // --- X: isolation
     const openA = must('an open draft of A', await a.call('POST', `/products/${pid}/revisions`, { payload: { price: 36000 } }), 201);
     const tries = [['GET', `/listings/${openA.id}`], ['PATCH', `/listings/${openA.id}`, { payload: { price: 1 }, expectedUpdatedAt: openA.updatedAt }], ['POST', `/listings/${openA.id}/submit`], ['POST', `/listings/${openA.id}/withdraw`],
-      ['GET', `/products/${pid}/history`], ['POST', `/products/${pid}/revisions`, { payload: { price: 1 } }], ['PUT', `/products/${pid}/stock`, { stock: 0 }], ['POST', `/products/${pid}/take-down`], ['POST', `/products/${pid}/put-back`]];
+      ['GET', `/products/${pid}`], ['GET', `/products/${pid}/history`], ['POST', `/products/${pid}/revisions`, { payload: { price: 1 } }], ['PUT', `/products/${pid}/stock`, { stock: 0 }], ['POST', `/products/${pid}/take-down`], ['POST', `/products/${pid}/put-back`]];
     const got = []; for (const [m, p, body] of tries) got.push((await b.call(m, p, body)).status);
     L = await live();
-    check("X01 B gets 404 on all 9 routes with A's ids, and nothing changed", got.every((s) => s === 404) && L.stock === 7 && L.pub && L.price === 39000, got.join(' '));
+    check("X01 B gets 404 on all 10 routes with A's ids, and nothing changed", got.every((s) => s === 404) && L.stock === 7 && L.pub && L.price === 39000, got.join(' '));
     const bl = must('B lists', await b.call('GET', `/listings?sellerId=${a.id}`), 200); const bp = must('B products', await b.call('GET', '/products'), 200);
     check("X02 B's lists never show A's rows, even when B asks for A", bl.revisions.length === 0 && bp.products.length === 0, `${bl.revisions.length} listings, ${bp.products.length} products`);
     const adminTries = []; for (const p of ['/listings', '/products', '/sellers', `/listings/${openA.id}`]) adminTries.push((await pys('GET', A + p, { token: a.token })).status);
@@ -247,6 +340,18 @@ async function main() {
     const rpc = await supa('POST', '/rest/v1/rpc/add_seller_user', a.token, JSON.stringify({ p_seller: b.id, p_profile: adminId, p_role: 'OWNER', p_actor: adminId }));
     const rpc2 = await supa('POST', '/rest/v1/rpc/approve_ess_product_revision', a.token, JSON.stringify({ p_revision: openA.id, p_actor: adminId, p_expected_updated_at: openA.updatedAt }));
     check("X05 A's token cannot call the invite or approve functions", [rpc, rpc2].every((x) => [401, 403, 404].includes(x.status)), `${say(rpc)}; ${say(rpc2)}`);
+
+    // --- G: pages (R2.2b). Hidden products, all with the same name, so only the id decides their order.
+    await C.query("INSERT INTO public.ess_products (id, name, seller_id, is_published, taken_down_by_kind) SELECT 'r22tl-' || $1::text || '-p' || lpad(n::text, 3, '0'), 'R22 page test', $2, false, 'STAFF' FROM generate_series(1, 119) n", [run, a.id]);
+    await C.query("INSERT INTO public.ess_product_revisions (product_id, seller_id, kind, payload, status, author_kind, created_by) SELECT 'r22tl-' || $1::text || '-n' || lpad(n::text, 3, '0'), $2, 'NEW', jsonb_build_object('name', 'R22 page draft ' || n), 'DRAFT', 'SELLER', $3 FROM generate_series(1, 120) n", [run, a.id, adminId]);
+    const pages = async (call, path, key) => { const out = []; const sizes = []; for (let p = 0; p < 6; p += 1) { const d = must(`page ${p} of ${path}`, await call('GET', `${path}${path.includes('?') ? '&' : '?'}page=${p}`), 200); out.push(...d[key].map((x) => (key === 'products' ? x.productId : x.id))); sizes.push(d[key].length); if (!d.hasMore) break; } return { out, sizes: sizes.join('+') }; };
+    const wantP = (await C.query('SELECT id FROM public.ess_products WHERE seller_id = $1 ORDER BY name, id', [a.id])).rows.map((x) => x.id);
+    let pg = await pages(a.call, '/products', 'products');
+    check('G01 120 seller products come in pages of 50: all there, none twice, fixed order', pg.sizes === '50+50+20' && pg.out.join() === wantP.join(), pg.sizes);
+    pg = await pages(a.call, '/listings?view=new', 'revisions');
+    check('G02 120 new listings come in pages of 100: all there, none twice; approved ones are not in it', pg.sizes === '100+20' && new Set(pg.out).size === 120 && !pg.out.includes(bad.id), pg.sizes);
+    pg = await pages(ad, `/listings?status=DRAFT&sellerId=${a.id}`, 'revisions');
+    check('G03 the ESS queue is not cut at 100 either', pg.sizes === '100+21' && new Set(pg.out).size === 121, pg.sizes);
 
     // --- S: suspended = read only
     must('suspend A', await ad('POST', `/sellers/${a.id}/status`, { to: 'SUSPENDED', reason: 'R22 test' }), 200);

@@ -183,6 +183,7 @@ beforeEach(() => {
   };
   vi.mocked(getSupabaseClient).mockReturnValue({
     from: (t: string) => query(t),
+    storage: { from: () => ({ info: async () => ({ data: { contentType: 'image/jpeg', size: 200_000 }, error: null }) }) },
     rpc: async (name: string, args: any) => rpc(name, args),
   } as any);
 });
@@ -412,7 +413,7 @@ describe('take-down rule', () => {
     expect(product()).toEqual(before);
     expect(productUpdates).toBe(updatesBefore);
 
-    expect((await listingsService.listProducts(scopeA)).find((p) => p.productId === 'a-voltas')).toMatchObject({ isPublished: false, takenDownBy: 'STAFF' });
+    expect((await listingsService.listProducts(scopeA)).products.find((p) => p.productId === 'a-voltas')).toMatchObject({ isPublished: false, takenDownBy: 'STAFF' });
     expect((await listingsService.setStock(asA1, scopeA, 'a-voltas', 3)).takenDownBy).toBe('STAFF');
     // taking it down again does not hand it to the seller
     expect((await listingsService.setPublished(asA1, scopeA, 'a-voltas', false)).takenDownBy).toBe('STAFF');
@@ -421,7 +422,7 @@ describe('take-down rule', () => {
 
   it('shown with a stale STAFF is nobody\'s take-down: a seller take-down stores SELLER and the seller can put it back', async () => {
     Object.assign(product(), { is_published: true, taken_down_by_kind: 'STAFF' });
-    expect((await listingsService.listProducts(scopeA)).find((p) => p.productId === 'a-voltas')).toMatchObject({ isPublished: true, takenDownBy: null });
+    expect((await listingsService.listProducts(scopeA)).products.find((p) => p.productId === 'a-voltas')).toMatchObject({ isPublished: true, takenDownBy: null });
     expect((await listingsService.setStock(asA1, scopeA, 'a-voltas', 3)).takenDownBy).toBeNull();
 
     expect((await listingsService.setPublished(asA1, scopeA, 'a-voltas', false)).takenDownBy).toBe('SELLER');
@@ -503,33 +504,33 @@ describe('listProducts', () => {
     }
     const rejectedAt = db.ess_product_revisions.find((r) => r.status === 'REJECTED')!.reviewed_at;
 
-    const list = await listingsService.listProducts(scopeA);
+    const { products: list } = await listingsService.listProducts(scopeA);
     expect(list.map((p) => p.productId).sort()).toEqual(['a-hidden', 'a-rejected', 'a-voltas']);
     const by = Object.fromEntries(list.map((p) => [p.productId, p]));
     expect(by['a-voltas']).toEqual({
       productId: 'a-voltas', name: 'Voltas 1.5T', price: 40000, stock: 5, isPublished: true, takenDownBy: null,
-      openRevision: { id: open.id, status: 'DRAFT', authorKind: 'STAFF' }, lastRejection: null,
+      openRevision: { id: open.id, status: 'DRAFT', authorKind: 'STAFF' }, lastRejection: null, lastClosed: null,
     });
     expect(by['a-hidden']).toEqual({
-      productId: 'a-hidden', name: 'Hidden AC', price: null, stock: 0, isPublished: false, takenDownBy: 'STAFF', openRevision: null, lastRejection: null,
+      productId: 'a-hidden', name: 'Hidden AC', price: null, stock: 0, isPublished: false, takenDownBy: 'STAFF', openRevision: null, lastRejection: null, lastClosed: null,
     });
     expect(by['a-rejected']).toMatchObject({ price: 24000, openRevision: null, lastRejection: { reason: 'Photo is blurred', at: rejectedAt } });
 
     // a later approval clears the rejection
     const again = await listingsService.createChangeDraft(asA1, scopeA, 'a-rejected', { price: 22000 });
     await listingsService.submit(asA1, scopeA, again.id);
-    expect((await listingsService.listProducts(scopeA)).find((p) => p.productId === 'a-rejected')!).toMatchObject({
+    expect((await listingsService.listProducts(scopeA)).products.find((p) => p.productId === 'a-rejected')!).toMatchObject({
       openRevision: { id: again.id, status: 'SUBMITTED', authorKind: 'SELLER' },
       lastRejection: { reason: 'Photo is blurred' },
     });
     await listingsService.approve(ADMIN, again.id, revision(again.id).updated_at);
-    expect((await listingsService.listProducts(scopeA)).find((p) => p.productId === 'a-rejected')!.lastRejection).toBeNull();
+    expect((await listingsService.listProducts(scopeA)).products.find((p) => p.productId === 'a-rejected')!.lastRejection).toBeNull();
 
-    expect((await listingsService.listProducts(sellerScopeOf(B1))).map((p) => p.productId)).toEqual(['b-only']);
+    expect((await listingsService.listProducts(sellerScopeOf(B1))).products.map((p) => p.productId)).toEqual(['b-only']);
   });
 
   it('a seller with no products gets an empty list', async () => {
     db.ess_products = [];
-    expect(await listingsService.listProducts(scopeA)).toEqual([]);
+    expect(await listingsService.listProducts(scopeA)).toEqual({ products: [], page: 0, hasMore: false });
   });
 });

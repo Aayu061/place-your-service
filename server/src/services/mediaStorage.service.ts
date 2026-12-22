@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { getSupabaseClient } from '../lib/supabase.js';
-import { BadRequestError } from '../utils/errors.js';
+import { AppError, BadRequestError } from '../utils/errors.js';
 import { getIstTodayIso } from '../utils/date.js';
+import { logger } from '../utils/logger.js';
 
 export const SERVICE_REPORT_MEDIA_BUCKET = 'service-report-media';
 
@@ -132,6 +133,50 @@ export const productPhotoStorage = {
     // a code outside the database rule would mean a broken session: refuse (500), never build a path from it
     if (!SELLER_CODE_PATTERN.test(sellerCode)) throw new Error('Seller photo upload: the session seller code is not valid');
     return signProductPhotoUpload(`sellers/${sellerCode}/`, input);
+  },
+
+  /**
+   * S14 R2.2b: the stored file behind a photo path. MISSING only when storage says so (404); any other failure, or an
+   * answer without a type or size, is UNKNOWN or BAD_FILE, never OK.
+   */
+  async inspect(path: string): Promise<'OK' | 'MISSING' | 'BAD_FILE' | 'UNKNOWN'> {
+    try {
+      const { data, error } = await getSupabaseClient().storage.from(ESS_PRODUCT_PHOTOS_BUCKET).info(path);
+      if (error) {
+        const e = error as { status?: number; statusCode?: string };
+        // storage answers a missing file with HTTP 400 or 404 and "404" in the body
+        if (e.status === 404 || String(e.statusCode) === '404') return 'MISSING';
+        logger.warn('Product photo check failed', { status: e.status, statusCode: e.statusCode });
+        return 'UNKNOWN';
+      }
+      const type = String(data?.contentType ?? '').split(';')[0].trim().toLowerCase();
+      const size = Number(data?.size);
+      if (!PRODUCT_PHOTO_TYPES[type] || !Number.isFinite(size) || size <= 0 || size > PRODUCT_PHOTO_MAX_BYTES) return 'BAD_FILE';
+      return 'OK';
+    } catch (err) {
+      logger.warn('Product photo check failed', { message: err instanceof Error ? err.message : 'unknown' });
+      return 'UNKNOWN';
+    }
+  },
+
+  /**
+   * S14 R2.2b: removes one stored photo. The caller has checked the path and that nothing uses it (productPhotos.service).
+   * True when a file was removed, false when it was already gone (storage answers OK with an empty list).
+   */
+  async remove(path: string): Promise<boolean> {
+    const unavailable = () => new AppError(503, 'PHOTO_DELETE_UNAVAILABLE', 'The photo could not be deleted just now. Please try again.');
+    try {
+      const { data, error } = await getSupabaseClient().storage.from(ESS_PRODUCT_PHOTOS_BUCKET).remove([path]);
+      if (error) {
+        logger.warn('Product photo delete failed', { message: error.message });
+        throw unavailable();
+      }
+      return (data ?? []).length > 0;
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      logger.warn('Product photo delete failed', { message: err instanceof Error ? err.message : 'unknown' });
+      throw unavailable();
+    }
   },
 
   /** Newest first; folders are the upload dates (YYYY-MM-DD). Only ESS date folders: never `sellers/`. */

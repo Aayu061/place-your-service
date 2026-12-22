@@ -123,8 +123,20 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
     insert: (p: any) => ((op = 'insert'), (payload = p), b),
     update: (p: any) => ((op = 'update'), (payload = p), b),
     eq: (c: string, v: any) => (filters.push((r) => r[c] === v), b),
+    neq: (c: string, v: any) => (filters.push((r) => r[c] !== v), b),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),
+    // SQL LIKE with `%` and `_`; `payload->>imageUrl` reads a text value out of a jsonb column
+    like: (c: string, pattern: string) => {
+      const [col, key] = c.split('->>');
+      const source = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '[\\s\\S]*').replace(/_/g, '[\\s\\S]');
+      const re = new RegExp(`^${source}$`);
+      filters.push((r) => {
+        const v = key ? r[col]?.[key] : r[col];
+        return typeof v === 'string' && re.test(v);
+      });
+      return b;
+    },
     order: (c: string, o?: { ascending?: boolean }) => (orders.push([c, o?.ascending !== false]), b),
     limit: (n: number) => ((max = n), b),
     range: (from: number, to: number) => ((offset = from), (max = to - from + 1), b),
@@ -138,12 +150,18 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
   return b;
 };
 
-/** R2.2 Task 5: a stand-in for Supabase storage (never the real one). `listing[prefix]` is what `list(prefix)` returns. */
+/**
+ * R2.2 Task 5: a stand-in for Supabase storage (never the real one). `listing[prefix]` is what `list(prefix)` returns.
+ * R2.2b: `info(path)` finds a 200 KB JPEG for every path, unless `files[path]` says otherwise (null = no such file).
+ */
 export interface FakeStorage {
   buckets: string[];
   listing: Record<string, Array<{ name: string; created_at?: string }>>;
   createSignedUploadUrl: ReturnType<typeof vi.fn>;
   list: ReturnType<typeof vi.fn>;
+  files: Record<string, { contentType?: string; size?: number } | null>;
+  info: ReturnType<typeof vi.fn>;
+  remove: ReturnType<typeof vi.fn>;
 }
 
 function fakeStorage(): { storage: FakeStorage; client: { from: (bucket: string) => unknown } } {
@@ -151,7 +169,14 @@ function fakeStorage(): { storage: FakeStorage; client: { from: (bucket: string)
   const listing: FakeStorage['listing'] = {};
   const createSignedUploadUrl = vi.fn(async (path: string) => ({ data: { signedUrl: `https://x.supabase.co/upload/${path}?token=t`, token: 't' }, error: null }));
   const list = vi.fn(async (prefix: string) => ({ data: listing[prefix] ?? [], error: null }));
-  const storage: FakeStorage = { buckets, listing, createSignedUploadUrl, list };
+  const files: FakeStorage['files'] = {};
+  const info = vi.fn(async (path: string): Promise<any> =>
+    files[path] === null
+      ? { data: null, error: { message: 'Object not found', status: 400, statusCode: '404' } }
+      : { data: files[path] ?? { contentType: 'image/jpeg', size: 200_000 }, error: null },
+  );
+  const remove = vi.fn(async (paths: string[]): Promise<any> => ({ data: paths.map((name) => ({ name })), error: null }));
+  const storage: FakeStorage = { buckets, listing, createSignedUploadUrl, list, files, info, remove };
   return {
     storage,
     client: {
@@ -160,6 +185,8 @@ function fakeStorage(): { storage: FakeStorage; client: { from: (bucket: string)
         return {
           createSignedUploadUrl,
           list,
+          info,
+          remove,
           getPublicUrl: (path: string) => ({ data: { publicUrl: `https://x.supabase.co/storage/v1/object/public/${bucket}/${path}` } }),
         };
       },
