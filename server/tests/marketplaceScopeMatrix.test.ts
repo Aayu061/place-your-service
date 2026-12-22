@@ -130,8 +130,9 @@ interface MatrixRow {
    * IMPLICIT_FIRST_PARTY: R1 code that predates SellerScope and always acts for the first-party seller
    * (actorSellerId). It is tested with S = the first-party seller; `until` names the task that switches it
    * to SellerScope, at which point its `scoping` changes and case (b) for a requested id applies.
+   * SCOPE_ONLY: takes a scope and no requested id (a count), so case (b) does not apply.
    */
-  scoping: 'SELLER_SCOPE' | 'IMPLICIT_FIRST_PARTY';
+  scoping: 'SELLER_SCOPE' | 'SCOPE_ONLY' | 'IMPLICIT_FIRST_PARTY';
   until?: string;
   /**
    * list: returns the seller ids of the records returned.
@@ -149,6 +150,18 @@ const MATRIX: MatrixRow[] = [
     async run({ scope, requestedSellerId }) {
       const out = await enquiriesService.listEnquiries(staffListingActor(actor), scope, { requestedSellerId });
       return out.map((e) => db.web_intake_items.find((r) => r.id === e.lineId)!.seller_id);
+    },
+  },
+  {
+    op: 'enquiriesService.enquiryDueCounts',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      const { overdue, escalate } = await enquiriesService.enquiryDueCounts(scope);
+      // Every waiting line of the fake database is long past due: the count is the scope's own lines, no more.
+      const own = db.web_intake_items.filter((r) => scope.kind === 'SELLER' && r.seller_id === scope.sellerId);
+      expect(overdue + escalate).toBe(own.length);
+      return own.map((r) => r.seller_id);
     },
   },
   {

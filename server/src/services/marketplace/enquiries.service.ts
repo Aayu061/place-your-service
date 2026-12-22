@@ -202,7 +202,8 @@ class EnquiriesService {
    * S08: a line already QUOTED can be re-priced; the customer then gets an "updated price" email
    * (owner decision D-07 b). Saving the same price and note again changes nothing and sends nothing, unless the email
    * event of that price is missing (it was saved but not queued): then it is queued now.
-   * A price saved by someone else, since the page was opened (`expectedQuotedAt`) or during this call, is a 409.
+   * A save that would change something is a 409 if someone else saved a price, since the page was opened
+   * (`expectedQuotedAt`) or during this call. An identical save changes nothing, so an old page may repeat it.
    * An outside seller's line needs the hand-over first; a suspended seller's line cannot be priced.
    */
   async quoteEnquiry(
@@ -214,15 +215,16 @@ class EnquiriesService {
     const { line, seller } = await this.loadEnquiryLine(scope, lineId);
     const rule = canQuote(line, seller);
     if (!rule.ok) throw new ConflictError(rule.message);
-    if (input.expectedQuotedAt !== undefined && !sameInstant(input.expectedQuotedAt, line.quoted_at ?? null)) {
-      throw new ConflictError(ENQUIRY_CHANGED);
-    }
     const updated = line.line_status === 'QUOTED';
     const previousTotal = Number(line.quote_total);
     const note = input.note ?? null;
     if (updated && Number(line.quote_total) === input.total && (line.quote_note ?? null) === note) {
       const emailed = await this.queueMissingQuoteEvent(actor, line);
       return { lineId: line.id, status: 'QUOTED', updated: true, emailed };
+    }
+    // After the identical check: a retry after a failed email still holds the old price time.
+    if (input.expectedQuotedAt !== undefined && !sameInstant(input.expectedQuotedAt, line.quoted_at ?? null)) {
+      throw new ConflictError(ENQUIRY_CHANGED);
     }
     const now = new Date().toISOString();
     let write: any = getSupabaseClient()
@@ -260,6 +262,7 @@ class EnquiriesService {
   /**
    * The price was saved but queueing its email failed: the same save again queues it, within 24 hours of the price.
    * The failed save logged no activity either, so it is logged here. Returns whether an event was queued.
+   * Two retries at the same moment may both log a row; the unique event key still queues one email.
    */
   private async queueMissingQuoteEvent(actor: ListingActor, line: EnquiryLineRow): Promise<boolean> {
     const quotedAt = line.quoted_at;
@@ -281,7 +284,7 @@ class EnquiriesService {
       action: updated ? 'ESS_ENQUIRY_REQUOTED' : 'ESS_ENQUIRY_QUOTED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
-      details: { lineId: line.id, total },
+      details: { lineId: line.id, total, requeued: true },
     });
     return true;
   }

@@ -16,6 +16,7 @@ import { buildEnquiryQuoteEmail } from '../src/services/notifications/customerEm
 import { essSiteService } from '../src/services/essSite.service.js';
 import { enquiriesService } from '../src/services/marketplace/enquiries.service.js';
 import { sellerListingActor } from '../src/services/marketplace/listings.service.js';
+import { outboxService } from '../src/services/outbox.service.js';
 import type { SellerActor } from '../src/middleware/sellerActor.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
@@ -40,6 +41,10 @@ function query(table: string) {
   const run = async () => {
     if (op === 'insert') {
       const items = Array.isArray(payload) ? payload : [payload];
+      // idempotency_key is UNIQUE in the database; NULLs do not collide.
+      if (items.some((it: Row) => it.idempotency_key != null && rows().some((r) => r.idempotency_key === it.idempotency_key))) {
+        return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+      }
       const out = items.map((it: Row, i: number) => ({ id: `${table}-${rows().length + i + 1}`, ...it }));
       rows().push(...out);
       return { data: out, error: null };
@@ -658,6 +663,32 @@ describe('R2.3 seller actor and safe re-pricing', () => {
     expect((await quote('line-ess', { total: 40000 })).body.data.emailed).toBe(false);
     expect(db.outbound_events).toHaveLength(1);
     expect(line('line-ess').quoted_at).toBe(at);
+  });
+
+  it('the email failed to queue: Send again from the same old page queues it once; a different price is still 409', async () => {
+    line('line-out').seller_notified_at = SENT_AT;
+    const send = (total: number) =>
+      enquiriesService.quoteEnquiry(sellerListingActor(sellerActor), { kind: 'SELLER', sellerId: 'seller-out1' }, 'line-out', { total, expectedQuotedAt: null });
+    vi.spyOn(outboxService, 'enqueue').mockRejectedValueOnce(new Error('queue down'));
+    await expect(send(39000)).rejects.toThrow('queue down');
+    expect(line('line-out')).toMatchObject({ line_status: 'QUOTED', quote_total: 39000 });
+    expect(db.outbound_events).toHaveLength(0);
+    await expect(send(39000)).resolves.toMatchObject({ emailed: true });
+    expect(db.outbound_events).toHaveLength(1);
+    expect(activityCalls('ESS_ENQUIRY_QUOTED')).toEqual([
+      expect.objectContaining({ actorKind: 'SELLER', sellerId: 'seller-out1', details: { lineId: 'line-out', total: 39000, requeued: true } }),
+    ]);
+    await expect(send(38000)).rejects.toMatchObject({ statusCode: 409, message: 'This enquiry changed, reload it.' });
+    expect(line('line-out').quote_total).toBe(39000);
+    expect(db.outbound_events).toHaveLength(1);
+  });
+
+  it('two retries at the same time queue one event only', async () => {
+    Object.assign(line('line-ess'), priced(hoursAgo(1)));
+    const retry = () => enquiriesService.quoteEnquiry(sellerListingActor(sellerActor), { kind: 'ALL' }, 'line-ess', { total: 40000 });
+    const both = await Promise.all([retry(), retry()]);
+    expect(both.map((r) => r.emailed)).toEqual([true, true]); // both found it missing; the unique key keeps one
+    expect(db.outbound_events).toHaveLength(1);
   });
 
   it('a missing event of a re-price is queued as an updated price', async () => {
