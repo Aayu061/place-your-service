@@ -6,8 +6,9 @@ import { logActivity } from '../audit.service.js';
 import { slugify } from '../essAdmin.service.js';
 import type { EssActor } from '../../middleware/essActor.js';
 import type { SellerActor } from '../../middleware/sellerActor.js';
-import { isListingPhotoUrl, listingDraftSchema, submitIssues, type ListingPayload, type PhotoOwner } from '../../validators/listing.validator.js';
+import { listingDraftSchema, submitIssues, type ListingPayload, type PhotoOwner } from '../../validators/listing.validator.js';
 import { takenDownBy } from './takenDown.js';
+import { photoProblem } from './listingPhotos.js';
 import { LISTING_APPROVAL_FIELDS, LISTING_COLUMN, type ListingApprovalField, type ListingField } from './listingFields.js';
 import { applySellerFilter, assertInScope, resolveSellerFilter, staffScope, type SellerScope } from './scope.js';
 
@@ -55,6 +56,8 @@ export interface ProductSummary {
   openRevision: { id: string; status: 'DRAFT' | 'SUBMITTED'; authorKind: AuthorKind } | null;
   /** The latest review of the product, if it was a rejection (a later approval clears it). */
   lastRejection: { reason: string | null; at: string } | null;
+  /** The latest review of the product, if ESS closed the seller's unsent draft (R2.2b). */
+  lastClosed: { id: string; reason: string | null; at: string } | null;
 }
 
 export interface RevisionView {
@@ -80,6 +83,8 @@ export interface RevisionView {
   reviewedBy: string | null;
   reviewedByName: string | null;
   reviewReason: string | null;
+  /** WITHDRAWN by ESS (a seller's unsent draft closed with a reason), not by its author. */
+  closedByEss: boolean;
   createdAt: string;
   updatedAt: string;
   baseUpdatedAt: string | null;
@@ -228,8 +233,17 @@ function pick(live: LiveListing, keys: string[]): Record<string, unknown> {
   return Object.fromEntries(keys.map((k) => [k, (live as Record<string, unknown>)[k] ?? null]));
 }
 
-/** Listing revisions per page on the ESS admin Listings screen. */
+/** Listing revisions per page (the ESS admin Listings screen and the seller's new listings). */
 export const REVISION_PAGE_SIZE = 100;
+/** Products per page of the seller's product list. */
+export const PRODUCT_PAGE_SIZE = 50;
+/** Rows read at a time where every row is needed: PostgREST returns at most 1000 and does not say it cut the rest. */
+const READ_CHUNK = 1000;
+const SUMMARY_COLUMNS = 'id, seller_id, name, price, stock, is_published, taken_down_by_kind';
+const pageOf = (page?: number) => (Number.isInteger(page) && (page as number) > 0 ? (page as number) : 0);
+
+/** WITHDRAWN with a reviewer: ESS closed it. A withdrawal by the author has no reviewer. */
+const closedByEss = (row: { status: string; reviewed_at?: string | null }) => row.status === 'WITHDRAWN' && typeof row.reviewed_at === 'string';
 
 class ListingsService {
   /**
@@ -238,13 +252,14 @@ class ListingsService {
    */
   async listRevisions(
     scope: SellerScope,
-    filter: { status?: RevisionStatus; requestedSellerId?: string; page?: number } = {},
+    filter: { status?: RevisionStatus; requestedSellerId?: string; page?: number; newNotLive?: boolean } = {},
   ): Promise<{ revisions: RevisionView[]; page: number; hasMore: boolean }> {
-    const page = Number.isInteger(filter.page) && (filter.page as number) > 0 ? (filter.page as number) : 0;
+    const page = pageOf(filter.page);
     let q: any = getSupabaseClient().from(REVISIONS).select(REV_COLUMNS);
     q = applySellerFilter<any>(q, resolveSellerFilter(scope, filter.requestedSellerId));
     if (q === null) return { revisions: [], page, hasMore: false };
     if (filter.status) q = q.eq('status', filter.status);
+    if (filter.newNotLive) q = q.eq('kind', 'NEW').neq('status', 'APPROVED');
     const from = page * REVISION_PAGE_SIZE;
     // one row more than a page tells whether an older page exists; id breaks created_at ties so the order is fixed.
     // Offset paging: a revision added between two page loads shifts the rows, so a row can repeat or be skipped
@@ -273,6 +288,7 @@ class ListingsService {
     const filter = resolveSellerFilter(scope, input.sellerId);
     if (filter.kind !== 'ONE') throw new NotFoundError('Seller not found');
     await this.requireDraftSeller(filter.sellerId);
+    await this.checkDraftPhoto(actor, payload);
     const productId = `${slugify(payload.name)}-${randomBytes(3).toString('hex')}`;
     const row = await this.insertDraft({ product_id: productId, seller_id: filter.sellerId, kind: 'NEW', payload, base_updated_at: null }, actor);
     await this.log(actor, 'ESS_LISTING_DRAFTED', row.product_id, row.id, { kind: 'NEW' });
@@ -295,6 +311,7 @@ class ListingsService {
       .maybeSingle();
     if (openError) failDb(openError, 'load the listing');
     if (open) requireAuthorSide(actor, open as { author_kind?: string | null });
+    await this.checkDraftPhoto(actor, payload);
     const row = await this.insertDraft(
       { product_id: productId, seller_id: live.seller_id, kind: 'CHANGE', payload, base_updated_at: live.updated_at },
       actor,
@@ -318,6 +335,7 @@ class ListingsService {
       requireChange(payload);
     }
     if (cur.updated_at !== expectedUpdatedAt) throw new ConflictError('This listing changed. Reload it and try again.');
+    await this.checkDraftPhoto(actor, payload, cur.payload);
     const saved = await this.save(cur, { payload }, 'DRAFT', 'save the draft');
     return (await this.views([saved], scope))[0];
   }
@@ -346,6 +364,11 @@ class ListingsService {
     if (issues.length > 0) {
       throw new ValidationError('This listing is not ready to send for review', issues.map((i) => ({ field: i.field, message: i.message, code: 'invalid' })));
     }
+    // the file itself, looked up now: an address that was fine when the draft was saved may have no file any more
+    const photo = await this.revisionPhotoProblem(cur);
+    if (photo) {
+      throw new ValidationError('This listing is not ready to send for review', [{ field: 'imageUrl', message: photo.message, code: 'invalid' }]);
+    }
     const saved = await this.save(
       cur,
       { status: 'SUBMITTED', submitted_at: new Date().toISOString(), submitted_by: profileOf(actor) },
@@ -370,7 +393,7 @@ class ListingsService {
   /** ESS Admin. Approves exactly the version the admin saw (`expectedUpdatedAt`); the database function does everything else. */
   async approve(actor: EssActor, id: string, expectedUpdatedAt: string): Promise<RevisionView> {
     if (!isAdmin(actor)) throw new ForbiddenError('Only an ESS Admin can approve a listing.');
-    await this.checkSellerPhoto(id);
+    await this.checkPhotoForApproval(id);
     const { data, error } = await getSupabaseClient().rpc('approve_ess_product_revision', {
       p_revision: id,
       p_actor: actor.profileId,
@@ -396,6 +419,30 @@ class ListingsService {
     return view;
   }
 
+  /**
+   * R2.2b, ESS Admin: closes a seller's unsent draft that blocks the product. Only a seller-authored DRAFT, only the version
+   * the admin saw. Nothing is deleted: the row ends as WITHDRAWN with the admin, time and reason, which the seller sees.
+   * A listing already sent goes through approve or reject; ESS's own draft is withdrawn by ESS.
+   */
+  async closeDraft(actor: EssActor, id: string, reason: string, expectedUpdatedAt: string): Promise<RevisionView> {
+    if (!isAdmin(actor)) throw new ForbiddenError('Only an ESS Admin can close a draft.');
+    const why = typeof reason === 'string' ? reason.trim() : '';
+    if (why === '') throw new ValidationError('A reason is required', [{ field: 'reason', message: 'A reason is required', code: 'required' }]);
+    const cur = await this.load(staffScope(), id);
+    if (sideOf(cur) !== 'SELLER') throw new ConflictError('This draft belongs to ESS. Withdraw it instead.');
+    if (cur.status === 'SUBMITTED') throw new ConflictError('The seller sent this listing for review. Approve or reject it.');
+    if (cur.status !== 'DRAFT') throw new ConflictError('This listing is already finished.');
+    if (cur.updated_at !== expectedUpdatedAt) throw new ConflictError('This listing changed. Reload it and try again.');
+    const saved = await this.save(
+      cur,
+      { status: 'WITHDRAWN', reviewed_by: actor.profileId, reviewed_at: new Date().toISOString(), review_reason: why },
+      'DRAFT',
+      'close the draft',
+    );
+    await this.log(staffListingActor(actor), 'ESS_LISTING_CLOSED', cur.product_id, cur.id, { reason: why, sellerId: cur.seller_id });
+    return (await this.views([saved], staffScope()))[0];
+  }
+
   /** Every revision of a product (all statuses), newest first, within the scope. */
   async history(scope: SellerScope, productId: string): Promise<RevisionView[]> {
     let q: any = getSupabaseClient().from(REVISIONS).select(REV_COLUMNS).eq('product_id', productId);
@@ -407,52 +454,25 @@ class ListingsService {
   }
 
   /**
-   * The live products in scope (taken-down ones included), each with its open draft, who took it down, and the latest
-   * review if that was a rejection. Two reads; another seller's products never appear.
+   * The live products in scope (taken-down ones included), by name then id, PRODUCT_PAGE_SIZE per page; `hasMore` says
+   * whether another page exists. Each has its open draft, who took it down, and the latest review if ESS rejected it or
+   * closed the draft. Another seller's products never appear.
    */
-  async listProducts(scope: SellerScope): Promise<ProductSummary[]> {
-    const supabase = getSupabaseClient();
-    let q: any = supabase.from('ess_products').select('id, seller_id, name, price, stock, is_published, taken_down_by_kind');
+  async listProducts(scope: SellerScope, filter: { page?: number } = {}): Promise<{ products: ProductSummary[]; page: number; hasMore: boolean }> {
+    const page = pageOf(filter.page);
+    let q: any = getSupabaseClient().from('ess_products').select(SUMMARY_COLUMNS);
     q = applySellerFilter<any>(q, resolveSellerFilter(scope));
-    if (q === null) return [];
-    const { data, error } = await q.order('name', { ascending: true }).order('id', { ascending: true });
+    if (q === null) return { products: [], page, hasMore: false };
+    const from = page * PRODUCT_PAGE_SIZE;
+    const { data, error } = await q.order('name', { ascending: true }).order('id', { ascending: true }).range(from, from + PRODUCT_PAGE_SIZE);
     if (error) failDb(error, 'load the products');
-    // the query is already narrowed; this is the same belt-and-braces as assertInScope for single rows
-    const products = ((data ?? []) as Array<Record<string, any>>).filter((p) => scope.kind !== 'SELLER' || p.seller_id === scope.sellerId);
-    if (products.length === 0) return [];
+    const rows = (data ?? []) as Array<Record<string, any>>;
+    return { products: await this.summaries(scope, rows.slice(0, PRODUCT_PAGE_SIZE)), page, hasMore: rows.length > PRODUCT_PAGE_SIZE };
+  }
 
-    let rq: any = supabase
-      .from(REVISIONS)
-      .select('id, product_id, seller_id, status, author_kind, reviewed_at, review_reason')
-      .in('product_id', products.map((p) => p.id as string))
-      .in('status', ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED']);
-    rq = applySellerFilter<any>(rq, resolveSellerFilter(scope));
-    const { data: revs, error: revError } = rq === null ? { data: [], error: null } : await rq;
-    if (revError) failDb(revError, 'load the products');
-
-    const open = new Map<string, ProductSummary['openRevision']>();
-    const lastReview = new Map<string, { status: string; at: string; reason: string | null }>();
-    for (const r of (revs ?? []) as Array<Record<string, any>>) {
-      if (r.status === 'DRAFT' || r.status === 'SUBMITTED') {
-        open.set(r.product_id, { id: r.id, status: r.status, authorKind: sideOf(r) });
-      } else if (typeof r.reviewed_at === 'string') {
-        const prev = lastReview.get(r.product_id);
-        if (!prev || r.reviewed_at > prev.at) lastReview.set(r.product_id, { status: r.status, at: r.reviewed_at, reason: r.review_reason ?? null });
-      }
-    }
-    return products.map((p) => {
-      const review = lastReview.get(p.id);
-      return {
-        productId: p.id,
-        name: p.name ?? null,
-        price: p.price === null || p.price === undefined ? null : Number(p.price),
-        stock: Number(p.stock ?? 0),
-        isPublished: p.is_published !== false,
-        takenDownBy: takenDownBy(p),
-        openRevision: open.get(p.id) ?? null,
-        lastRejection: review?.status === 'REJECTED' ? { reason: review.reason, at: review.at } : null,
-      };
-    });
+  /** One live product as in the list. Outside the scope (or unknown) is 404. */
+  async getProductSummary(scope: SellerScope, productId: string): Promise<ProductSummary> {
+    return (await this.summaries(scope, [await this.loadProduct(scope, productId)]))[0];
   }
 
   /* ---------------------------------------------------------------- immediate changes (no revision) */
@@ -474,18 +494,22 @@ class ListingsService {
    */
   async setPublished(actor: ListingActor, scope: SellerScope, productId: string, published: boolean) {
     checkActorScope(actor, scope);
+    let before: AuthorKind | null = null;
     const saved = await this.writeNow(
       scope,
       productId,
       (cur) => {
         const by = takenDownBy(cur);
+        before = by;
         if (!published) return { is_published: false, taken_down_by_kind: by === 'STAFF' ? 'STAFF' : actor.kind };
         if (actor.kind === 'SELLER' && by === 'STAFF') throw new AppError(409, 'TAKEN_DOWN_BY_ESS', 'ESS took this product down. Contact ESS.');
         return { is_published: true, taken_down_by_kind: null };
       },
       published ? 'put the product back' : 'take the product down',
     );
-    await this.log(actor, published ? 'ESS_PRODUCT_PUT_BACK' : 'ESS_PRODUCT_TAKEN_DOWN', productId, null);
+    // R2.2b: ESS taking down what the seller already hid only changes who holds it; it is never on the website in between
+    const converted = !published && actor.kind === 'STAFF' && before === 'SELLER';
+    await this.log(actor, published ? 'ESS_PRODUCT_PUT_BACK' : 'ESS_PRODUCT_TAKEN_DOWN', productId, null, converted ? { previouslyTakenDownBy: 'SELLER' } : {});
     return saved;
   }
 
@@ -502,33 +526,94 @@ class ListingsService {
 
   /* ------------------------------------------------------------------ internals */
 
+  /** What is wrong with a revision's photo, if it sets one (listingPhotos.ts). The seller code is read here, from the row's seller. */
+  private async revisionPhotoProblem(row: { author_kind?: string | null; seller_id: string; payload?: unknown }) {
+    const image = ((row.payload ?? {}) as Record<string, unknown>).imageUrl;
+    if (image === undefined || image === null) return null;
+    const { data, error } = await getSupabaseClient().from('sellers').select('id, seller_code').eq('id', row.seller_id).maybeSingle();
+    if (error) failDb(error, 'load the seller');
+    const code = (data as { seller_code?: unknown } | null)?.seller_code;
+    return photoProblem(image, { authorKind: sideOf(row), sellerCode: typeof code === 'string' ? code : null });
+  }
+
   /**
-   * S14 R2.2: before ESS approves a SELLER-authored revision, its photo must still be inside that revision's seller's own
-   * folder (409 PHOTO_NOT_SELLERS otherwise). This does not trust that submit checked it: the revision and the seller code
-   * are read here. A revision changed after this read is refused by the database function (its updated_at no longer
-   * matches expectedUpdatedAt), so the version checked is the version approved. An unknown id is left to the function (404).
+   * R2.2b: a seller's draft may not even be saved with a photo that is not its own, or that is not there. Editing other
+   * fields of a draft does not judge the photo again (submit does). Staff drafts are checked when sent for review.
    */
-  private async checkSellerPhoto(id: string): Promise<void> {
-    const supabase = getSupabaseClient();
-    const { data, error } = await supabase.from(REVISIONS).select('id, author_kind, seller_id, payload').eq('id', id).maybeSingle();
+  private async checkDraftPhoto(actor: ListingActor, payload: ListingPayload, previous?: ListingPayload): Promise<void> {
+    const image = payload.imageUrl;
+    if (actor.kind !== 'SELLER' || image === undefined || image === null || image === previous?.imageUrl) return;
+    const problem = await photoProblem(image, { authorKind: 'SELLER', sellerCode: actor.seller.sellerCode });
+    if (problem) throw new ValidationError('Request validation failed', [{ field: 'payload.imageUrl', message: problem.message, code: 'invalid' }]);
+  }
+
+  /**
+   * Before ESS approves a revision, its photo is checked again on its own (409 otherwise): it does not trust that submit
+   * checked it, and the file may have gone since. A revision changed after this read is refused by the database function
+   * (its updated_at no longer matches expectedUpdatedAt), so the version checked is the version approved. An unknown id,
+   * or a revision that is not waiting for review, is left to the function.
+   */
+  private async checkPhotoForApproval(id: string): Promise<void> {
+    const { data, error } = await getSupabaseClient().from(REVISIONS).select('id, status, author_kind, seller_id, payload').eq('id', id).maybeSingle();
     if (error) {
       if (error.code === '22P02') throw new NotFoundError('Listing not found');
       failDb(error, 'load the listing');
     }
-    if (!data || sideOf(data as { author_kind?: string | null }) !== 'SELLER') return;
-    const payload = ((data as { payload?: unknown }).payload ?? {}) as Record<string, unknown>;
-    if (!('imageUrl' in payload) || payload.imageUrl === null) return;
-    const { data: seller, error: sellerError } = await supabase
-      .from('sellers')
-      .select('id, seller_code')
-      .eq('id', (data as { seller_id: string }).seller_id)
-      .maybeSingle();
-    if (sellerError) failDb(sellerError, 'load the seller');
-    const code = (seller as { seller_code?: unknown } | null)?.seller_code;
-    const image = payload.imageUrl;
-    if (typeof code !== 'string' || typeof image !== 'string' || !isListingPhotoUrl(image, { sellerCode: code })) {
-      throw new AppError(409, 'PHOTO_NOT_SELLERS', 'This photo does not belong to the seller. Reject the listing.');
+    const row = data as { status: string; author_kind?: string | null; seller_id: string; payload?: unknown } | null;
+    if (!row || row.status !== 'SUBMITTED') return;
+    const problem = await this.revisionPhotoProblem(row);
+    if (!problem) return;
+    if (problem.kind === 'NOT_ALLOWED') {
+      throw sideOf(row) === 'SELLER'
+        ? new AppError(409, 'PHOTO_NOT_SELLERS', 'This photo does not belong to the seller. Reject the listing.')
+        : new AppError(409, 'PHOTO_NOT_ALLOWED', 'This photo cannot be used for this seller. Reject the listing.');
     }
+    throw problem.kind === 'MISSING'
+      ? new AppError(409, 'PHOTO_MISSING', 'The photo of this listing is no longer available. Reject the listing and ask for a new photo.')
+      : new AppError(409, 'PHOTO_BAD_FILE', 'The photo of this listing cannot be used. Reject the listing and ask for a new photo.');
+  }
+
+  /** Product rows (already read inside the scope) to summaries. */
+  private async summaries(scope: SellerScope, rows: Array<Record<string, any>>): Promise<ProductSummary[]> {
+    // the query is already narrowed; this is the same belt-and-braces as assertInScope for single rows
+    const products = rows.filter((p) => scope.kind !== 'SELLER' || p.seller_id === scope.sellerId);
+    if (products.length === 0) return [];
+    const open = new Map<string, ProductSummary['openRevision']>();
+    const lastReview = new Map<string, { id: string; status: string; at: string; reason: string | null }>();
+    for (let from = 0; ; from += READ_CHUNK) {
+      let q: any = getSupabaseClient()
+        .from(REVISIONS)
+        .select('id, product_id, seller_id, status, author_kind, reviewed_at, review_reason')
+        .in('product_id', products.map((p) => p.id as string));
+      q = applySellerFilter<any>(q, resolveSellerFilter(scope));
+      if (q === null) break;
+      const { data, error } = await q.order('id', { ascending: true }).range(from, from + READ_CHUNK - 1);
+      if (error) failDb(error, 'load the products');
+      const revs = (data ?? []) as Array<Record<string, any>>;
+      for (const r of revs) {
+        if (r.status === 'DRAFT' || r.status === 'SUBMITTED') {
+          open.set(r.product_id, { id: r.id, status: r.status, authorKind: sideOf(r) });
+        } else if (typeof r.reviewed_at === 'string') {
+          const prev = lastReview.get(r.product_id);
+          if (!prev || r.reviewed_at > prev.at) lastReview.set(r.product_id, { id: r.id, status: r.status, at: r.reviewed_at, reason: r.review_reason ?? null });
+        }
+      }
+      if (revs.length < READ_CHUNK) break;
+    }
+    return products.map((p) => {
+      const review = lastReview.get(p.id);
+      return {
+        productId: p.id,
+        name: p.name ?? null,
+        price: p.price === null || p.price === undefined ? null : Number(p.price),
+        stock: Number(p.stock ?? 0),
+        isPublished: p.is_published !== false,
+        takenDownBy: takenDownBy(p),
+        openRevision: open.get(p.id) ?? null,
+        lastRejection: review?.status === 'REJECTED' ? { reason: review.reason, at: review.at } : null,
+        lastClosed: review && closedByEss({ status: review.status, reviewed_at: review.at }) ? { id: review.id, reason: review.reason, at: review.at } : null,
+      };
+    });
   }
 
   /**
@@ -697,6 +782,7 @@ class ListingsService {
         reviewedBy: r.reviewed_by ?? null,
         reviewedByName: r.reviewed_by ? (forSeller ? ESS_TEAM_NAME : personName.get(r.reviewed_by) ?? null) : null,
         reviewReason: r.review_reason ?? null,
+        closedByEss: closedByEss(r),
         createdAt: r.created_at,
         updatedAt: r.updated_at,
         baseUpdatedAt: r.base_updated_at ?? null,

@@ -10,6 +10,7 @@ import {
   changeDraftSchema,
   displayOrderSchema,
   listingApproveSchema,
+  listingCloseSchema,
   listingCreateSchema,
   listingEditSchema,
   listingRejectSchema,
@@ -25,7 +26,7 @@ import {
  *
  * ESS Staff: draft, edit, send for review, withdraw, history, stock, take down / put back. The writes act as
  * `staffListingActor(req.essActor!)`: staff may approve or reject a seller's draft but never edit it (R2.2).
- * ESS Admin: also approve, reject and the display order.
+ * ESS Admin: also approve, reject, close a seller's unsent draft (R2.2b) and the display order.
  */
 export const adminListingsRouter = Router();
 
@@ -105,6 +106,13 @@ adminListingsRouter.post(
   ...admin,
   validate({ params: revisionIdParamSchema, body: listingRejectSchema }),
   wrap(async (req, res) => sendSuccess(res, await listingsService.reject(req.essActor!, id(req), req.body.reason, req.body.expectedUpdatedAt))),
+);
+
+adminListingsRouter.post(
+  '/listings/:id/close',
+  ...admin,
+  validate({ params: revisionIdParamSchema, body: listingCloseSchema }),
+  wrap(async (req, res) => sendSuccess(res, await listingsService.closeDraft(req.essActor!, id(req), req.body.reason, req.body.expectedUpdatedAt))),
 );
 
 adminListingsRouter.get(

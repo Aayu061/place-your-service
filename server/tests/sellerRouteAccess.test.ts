@@ -15,6 +15,7 @@ const SELLER_ACCESS: string[] = [
   'POST /password',
   // R2.2 seller listings and inventory (12 routes), and the seller photo upload link (Task 5)
   'GET /products',
+  'GET /products/:id',
   'GET /products/:id/history',
   'GET /listings',
   'GET /listings/:id',

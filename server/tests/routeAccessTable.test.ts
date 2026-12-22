@@ -67,6 +67,7 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'POST /listings/:id/withdraw': 'staff',
   'POST /listings/:id/approve': 'admin',
   'POST /listings/:id/reject': 'admin',
+  'POST /listings/:id/close': 'admin',
   'POST /products/:id/revisions': 'staff',
   'GET /products/:id/history': 'staff',
   'PUT /products/:id/stock': 'staff',

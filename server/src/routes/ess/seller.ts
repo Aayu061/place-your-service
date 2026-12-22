@@ -19,6 +19,7 @@ import {
   sellerListingCreateSchema,
   sellerListingEditSchema,
   sellerListingsQuerySchema,
+  sellerProductsQuerySchema,
   stockSchema,
 } from '../../validators/listing.validator.js';
 
@@ -136,7 +137,19 @@ const id = (req: Request) => String(req.params.id);
 essSellerRouter.get(
   '/products',
   seller,
-  wrap(async (req, res) => sendSuccess(res, { products: await listingsService.listProducts(scopeOf(req)) })),
+  validate({ query: sellerProductsQuerySchema }),
+  wrap(async (req, res) => {
+    const { page } = req.query as { page?: number | string };
+    // { products, page, hasMore }: an older ESS-web build reads only `products` (the first page)
+    return sendSuccess(res, await listingsService.listProducts(scopeOf(req), { page: page === undefined ? undefined : Number(page) }));
+  }),
+);
+
+essSellerRouter.get(
+  '/products/:id',
+  seller,
+  validate({ params: productIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, { product: await listingsService.getProductSummary(scopeOf(req), id(req)) })),
 );
 
 essSellerRouter.get(
@@ -157,8 +170,11 @@ essSellerRouter.get(
   seller,
   validate({ query: sellerListingsQuerySchema }),
   wrap(async (req, res) => {
-    const { status, page } = req.query as { status?: any; page?: number | string };
-    return sendSuccess(res, await listingsService.listRevisions(scopeOf(req), { status, page: page === undefined ? undefined : Number(page) }));
+    const { status, page, view } = req.query as { status?: any; page?: number | string; view?: 'new' };
+    return sendSuccess(
+      res,
+      await listingsService.listRevisions(scopeOf(req), { status, page: page === undefined ? undefined : Number(page), ...(view === 'new' ? { newNotLive: true } : {}) }),
+    );
   }),
 );
 

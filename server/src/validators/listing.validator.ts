@@ -109,6 +109,16 @@ export function isListingPhotoUrl(value: string, owner?: PhotoOwner): boolean {
   return /\.(jpe?g|png|webp)$/i.test(last);
 }
 
+/** The path inside the bucket of an address isListingPhotoUrl accepts; null for anything else. */
+export function listingPhotoPath(value: string): string | null {
+  if (!isListingPhotoUrl(value)) return null;
+  try {
+    return decodeURIComponent(new URL(value).pathname.slice(`/storage/v1/object/public/${ESS_PRODUCT_PHOTOS_BUCKET}/`.length));
+  } catch {
+    return null;
+  }
+}
+
 export const SELLER_PHOTO_TEXT = 'Use a photo you uploaded for this seller.';
 
 /**
@@ -184,6 +194,8 @@ export const listingApproveSchema = z.object({ expectedUpdatedAt }).strict();
 export const listingRejectSchema = z
   .object({ reason: z.string().trim().min(1, 'A reason is required').max(500), expectedUpdatedAt })
   .strict();
+/** ESS Admin closes a seller's unsent draft: the reason is shown to the seller. */
+export const listingCloseSchema = listingRejectSchema;
 export const stockSchema = z.object({ stock: z.number().int().min(0).max(100_000) }).strict();
 export const displayOrderSchema = z.object({ displayOrder: z.number().int().min(0).max(100_000) }).strict();
 
@@ -196,4 +208,6 @@ export const displayOrderSchema = z.object({ displayOrder: z.number().int().min(
 export const sellerListingCreateSchema = z.object({ payload: listingDraftSchema }).strict();
 export const sellerChangeDraftSchema = z.object({ payload: listingDraftSchema }).strict();
 export const sellerListingEditSchema = z.object({ payload: listingDraftSchema, expectedUpdatedAt }).strict();
-export const sellerListingsQuerySchema = listingsQuerySchema.omit({ sellerId: true });
+/** `view=new`: the new listings that are not live (every status but APPROVED). */
+export const sellerListingsQuerySchema = listingsQuerySchema.omit({ sellerId: true }).extend({ view: z.enum(['new']).optional() });
+export const sellerProductsQuerySchema = listingsQuerySchema.pick({ page: true });
