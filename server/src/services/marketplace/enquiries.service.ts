@@ -27,6 +27,20 @@ const REQUEUE_WINDOW_MS = 24 * 3600_000;
 const PRICE_EMAIL_LIMIT = 4;
 const PRICE_EMAIL_WINDOW_MS = 24 * 3600_000;
 
+/** The database limit of web_intake_items.close_note. */
+const CLOSE_NOTE_MAX = 500;
+
+/**
+ * A seller's close note goes under an earlier (staff) note, never over it. Only the seller's part is shortened; with no
+ * room left the old note stays alone. Counted in characters, as the database counts them.
+ */
+function addSellerNote(old: string | null, note: string): string {
+  if (!old) return note;
+  const head = `${old}\nSeller: `;
+  const room = CLOSE_NOTE_MAX - [...head].length;
+  return room > 0 ? head + [...note].slice(0, room).join('') : old;
+}
+
 const ENQUIRY_LINE_COLUMNS =
   'id, intake_id, line_no, seller_id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, ' +
   'seller_notified_at, seller_notified_by, close_reason, close_note, created_at';
@@ -67,6 +81,7 @@ interface EnquiryLineRow {
   seller_notified_at: string | null;
   quote_total: number | string | null;
   quote_note: string | null;
+  close_note: string | null;
   /** Exactly as the database returned it: the price update matches on it. */
   quoted_at: string | null;
 }
@@ -436,7 +451,7 @@ class EnquiriesService {
   }
 
   /**
-   * Sold -> FULFILLED; not taken -> CANCELLED with a reason (and an optional note). Not taken is allowed for a
+   * Sold -> FULFILLED; not taken -> CANCELLED with a reason (and an optional note; a seller's never replaces a staff note). Not taken is allowed for a
    * suspended seller; sold only if the line is already QUOTED (R10-5 amended). Free-text notes are stored on the line only, never in the activity log.
    */
   async closeEnquiry(
@@ -452,7 +467,8 @@ class EnquiriesService {
     const status = input.result === 'SOLD' ? 'FULFILLED' : 'CANCELLED';
     const reason = input.result === 'NOT_TAKEN' ? input.reason ?? null : null;
     const patch: Record<string, unknown> = { line_status: status, close_reason: reason, updated_at: new Date().toISOString() };
-    if (input.note != null && input.note !== '') patch.close_note = input.note; // a close note replaces an earlier chase note
+    // A staff close note replaces an earlier chase note; a seller's is added to it.
+    if (input.note != null && input.note !== '') patch.close_note = actor.kind === 'SELLER' ? addSellerNote(line.close_note, input.note) : input.note;
     const { data, error } = await getSupabaseClient()
       .from('web_intake_items')
       .update(patch)

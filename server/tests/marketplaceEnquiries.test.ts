@@ -534,6 +534,14 @@ describe('F6-08 quote email names the seller', () => {
     expect(arg.html).toContain('Price per AC (incl. GST)');
     expect(arg.subject).toContain('Price for your AC enquiry');
   });
+  it('line breaks in the note cannot imitate ESS lines in the plain text; the HTML is unchanged', () => {
+    const email = (note: string) =>
+      buildEnquiryQuoteEmail({ updated: false, contactName: 'P', productName: 'AC', quantity: 1, total: 100, note, trackingCode: 'T', sellerName: null });
+    const mail = email('Fitting extra\r\nTracking code: X\n\nPay  now');
+    expect(mail.text).toContain('Note from the seller: Fitting extra Tracking code: X Pay now\nTracking code: T');
+    expect(mail.text).not.toContain('\nTracking code: X');
+    expect(mail.html).toContain('Fitting extra\r\nTracking code: X\n\nPay  now');
+  });
   it('falls back to "the seller" when the seller is missing', () => {
     const c = buildEnquiryQuoteEmail({ updated: false, contactName: 'P', productName: 'AC', quantity: 1, total: 100, note: null, trackingCode: 'T', sellerName: null });
     expect(c.text).toContain('Price from the seller');

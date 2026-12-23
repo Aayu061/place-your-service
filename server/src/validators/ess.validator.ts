@@ -213,11 +213,13 @@ export const enquiryQuoteSchema = z
   .strict();
 
 /** A seller's note goes into an email sent in ESS's name: no link, email address or payment ID. */
-const LINK_OR_PAYMENT_ID = /(https?:\/\/|www\.|@|\b[a-z0-9-]+\.(com|in|net|org|co|link|me|io)\b)/i;
+const LINK_OR_PAYMENT_ID = /(:\/\/|www\.|@|\b[a-z0-9-]+\.(com|in|net|org|co|link|me|io|ly|gl|gle|shop|store|xyz|app|site|online|info|biz|page|cc)\b)/i;
+/** Full-width and invisible characters must not hide one. Only this copy is tested: the note is stored as typed. */
+const hasLinkOrPaymentId = (note: string) => LINK_OR_PAYMENT_ID.test(note.normalize('NFKC').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, ''));
 export const sellerEnquiryQuoteSchema = z
   .object({
     total: quoteTotal,
-    note: nullableText(500).refine((v) => v == null || !LINK_OR_PAYMENT_ID.test(v), 'Links, email addresses and payment IDs are not allowed in this note.'),
+    note: nullableText(500).refine((v) => v == null || !hasLinkOrPaymentId(v), 'Links, email addresses and payment IDs are not allowed in this note.'),
     expectedQuotedAt,
   })
   .strict();

@@ -322,13 +322,25 @@ describe('POST /enquiries/:lineId/quote', () => {
     expect(written()).toEqual(before);
   });
 
-  it.each(['pay at https://x.y', 'HTTP://pay', 'www.shop.example', 'name@okbank', 'see mysite.in'])('note "%s" -> 422', async (note) => {
+  it.each([
+    'pay at https://x.y', 'HTTP://pay', 'www.shop.example', 'name@okbank', 'see mysite.in',
+    'bit.ly/abc', 'goo.gl/x', 'forms.gle/x', 'coolco.shop/pay', 'shop.xyz', 'hxxp://a.app',
+    'name\uFF20okbank', // full-width @
+    'mysite\uFF0Ecom', // full-width dot
+    'mysite.c\u200Bom', 'mysite\u00AD.in', // zero-width space, soft hyphen
+  ])('note "%s" -> 422', async (note) => {
     addLine('l1');
     const before = written();
     const res = await quote('l1', { total: 40000, note });
     expect(res.status).toBe(422);
     expect(messages(res)).toContain(NOTE_REFUSED);
     expect(written()).toEqual(before);
+  });
+
+  it.each(['1½ ton', 'Rs.500/unit', 'sq.ft/unit', '9 a.m. to 6 p.m.', 'Ｂlue\u200B one'])('note "%s" is accepted and stored as typed', async (note) => {
+    addLine('l1');
+    expect((await quote('l1', { total: 40000, note })).status).toBe(200);
+    expect(row('l1').quote_note).toBe(note);
   });
 
   it('note "1.5 ton, fitting ₹1,500 extra. Call 98200 12345" is accepted; 501 characters are not', async () => {
@@ -397,6 +409,48 @@ describe('POST /enquiries/:lineId/close', () => {
     expect(row('other')).toMatchObject({ line_status: 'CANCELLED', close_reason: 'OTHER', close_note: 'Priya moved away' });
     expect(fake.db.activity_logs).toHaveLength(3);
     expect(JSON.stringify(fake.db.activity_logs)).not.toContain('Priya');
+  });
+
+  describe('a close note on a line that already has one', () => {
+    const sellerCloses = async (old: string | null, note?: string) => {
+      addLine('l1', { close_note: old });
+      expect((await close('l1', { result: 'NOT_TAKEN', reason: 'CUSTOMER_NOT_INTERESTED', note })).status).toBe(200);
+      return row('l1').close_note as string | null;
+    };
+
+    it('seller: the old note is kept and the seller note is added under it', async () => {
+      expect(await sellerCloses('Called twice', 'Bought elsewhere')).toBe('Called twice\nSeller: Bought elsewhere');
+    });
+
+    it('seller: no old note -> the note as typed; no new note -> the old note stays', async () => {
+      expect(await sellerCloses(null, 'Bought elsewhere')).toBe('Bought elsewhere');
+      fake.db.web_intake_items = [];
+      expect(await sellerCloses('Called twice')).toBe('Called twice');
+    });
+
+    // the database allows 500 characters; "\nSeller: " takes 9 of them
+    it.each([
+      [480, 'n'.repeat(11)],
+      [490, 'n'],
+    ])('seller: after an old note of %i characters only the seller part is shortened', async (length, kept) => {
+      const saved = await sellerCloses('o'.repeat(length), 'n'.repeat(500));
+      expect(saved).toBe(`${'o'.repeat(length)}\nSeller: ${kept}`);
+      expect(saved).toHaveLength(500);
+    });
+
+    it.each([491, 500])('seller: no room after an old note of %i characters -> the old note alone', async (length) => {
+      expect(await sellerCloses('o'.repeat(length), 'Bought elsewhere')).toBe('o'.repeat(length));
+    });
+
+    it('seller: shortening never splits an emoji (the database counts characters, not UTF-16 units)', async () => {
+      expect(await sellerCloses('o'.repeat(489), '😀😀😀')).toBe(`${'o'.repeat(489)}\nSeller: 😀😀`);
+    });
+
+    it('staff: the close note still replaces the old one', async () => {
+      addLine('l1', { close_note: 'Called twice' });
+      expect((await staffPost('/enquiries/l1/close', { result: 'SOLD', note: 'Delivered' })).status).toBe(200);
+      expect(row('l1').close_note).toBe('Delivered');
+    });
   });
 
   it('OTHER without a note, a staff reason, a missing reason, a reason with SOLD -> 422, nothing written', async () => {
