@@ -9,6 +9,7 @@ import { scheduleService } from './schedule.service.js';
 import { catalogService } from './catalog.service.js';
 import { amcPriceFor, PriceSnapshot, productPriceFor, servicePriceFor } from './basketPricing.js';
 import { isMarketplaceEnabled, isSellable } from './marketplace/sellable.js';
+import { queueEnquiryHandover } from './marketplace/enquiryHandover.js';
 import { parseSubmitOutcome, requestFingerprint } from './intakeIdempotency.js';
 import {
   ApproveIntakeInput,
@@ -631,6 +632,9 @@ class IntakeService {
       p_notes: input.notes ?? null,
     });
     if (error) throw rpcError(error);
+    // S14 R2.3: only these kinds have product lines a seller may get. approve_web_intake queues nothing for an
+    // AC-only enquiry, so the API queues its own event.
+    if (current?.kind === 'PRODUCT_ENQUIRY' || current?.kind === 'BASKET') await queueEnquiryHandover(id);
 
     const result = (data ?? {}) as {
       serviceRequestId?: string | null;

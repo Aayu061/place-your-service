@@ -295,7 +295,7 @@ const inr = (n: number) =>
 /** The seller's price for one AC in the customer's enquiry. */
 export function buildEnquiryQuoteEmail(input: EnquiryQuoteEmailInput): EmailContent {
   const sellerName = String(input.sellerName ?? '').trim() || 'the seller';
-  return render({
+  const email = (note: string | null | undefined) => render({
     subject: `${input.updated ? 'Updated price' : 'Price'} for your AC enquiry${input.trackingCode ? ` (${input.trackingCode})` : ''} | ${BUSINESS_NAME}`,
     heading: input.updated ? 'The price has been updated' : 'Here is the price you asked for',
     badgeText: input.updated ? 'PRICE UPDATED' : 'PRICE SENT',
@@ -313,11 +313,13 @@ export function buildEnquiryQuoteEmail(input: EnquiryQuoteEmailInput): EmailCont
       ['Quantity', String(input.quantity)],
       ['Seller', sellerName],
       ['Price per AC (incl. GST)', inr(input.total)],
-      ['Note from the seller', input.note],
+      ['Note from the seller', note],
       ['Tracking code', input.trackingCode],
     ],
     outro: ['We will call you to talk it through. Reply to this email or call us if you have questions.', contactLine()],
   });
+  // Plain text has one line per detail: line breaks typed in the note must not look like more lines from ESS.
+  return { ...email(input.note), text: email(input.note?.replace(/\s+/g, ' ')).text };
 }
 
 export function buildIntakeRejectionEmail(input: IntakeRejectionInput): EmailContent {

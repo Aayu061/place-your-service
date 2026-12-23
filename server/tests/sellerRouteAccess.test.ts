@@ -28,14 +28,22 @@ const SELLER_ACCESS: string[] = [
   'POST /products/:id/take-down',
   'POST /products/:id/put-back',
   'POST /product-photos/upload-link',
+  // R2.3 seller enquiries
+  'GET /enquiries',
+  'GET /overview',
+  'POST /enquiries/:lineId/quote',
+  'POST /enquiries/:lineId/close',
 ];
+/** Customer data: 403 for every seller that is not ACTIVE, reads included. */
+const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);
 /** The two R2.1 routes a person reaches before the first password and while the seller is not active. */
 const FIRST_ACCESS = new Set(['GET /me', 'POST /password']);
-const LISTING_ROUTES = SELLER_ACCESS.filter((k) => !FIRST_ACCESS.has(k));
+const LISTING_ROUTES = SELLER_ACCESS.filter((k) => !FIRST_ACCESS.has(k) && !ENQUIRY_ROUTES.has(k) && k !== 'GET /overview');
 
-/** A concrete path: the :id of a route becomes a product or revision of the given seller (sel-1 unless said). */
+/** A concrete path: :id becomes a product or revision of the given seller (sel-1 unless said), :lineId an enquiry line. */
 function concrete(path: string, seller: 'acme' | 'susp' = 'acme'): string {
   return path
+    .replace(':lineId', 'line-1')
     .replace('/listings/:id', `/listings/${seller === 'acme' ? LISTING.acmeRevision : LISTING.suspRevision}`)
     .replace('/products/:id', `/products/${seller === 'acme' ? LISTING.acmeProduct : LISTING.suspProduct}`);
 }
@@ -157,9 +165,9 @@ describe('seller route access table', () => {
   });
 });
 
-/** Everything a write could touch: the two listing tables, the audit log and the photo storage (upload links). */
+/** Everything a write could touch: the two listing tables, the enquiry lines and events, the audit log and the photo storage (upload links). */
 const writable = () =>
-  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, u: fake.storage.createSignedUploadUrl.mock.calls });
+  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, i: fake.db.web_intake_items, e: fake.db.outbound_events, u: fake.storage.createSignedUploadUrl.mock.calls });
 
 describe('seller listing routes: first password and non-active sellers (R2.2)', () => {
   describe.each(LISTING_ROUTES)('%s', (key) => {
@@ -206,5 +214,28 @@ describe('seller listing routes: first password and non-active sellers (R2.2)', 
     expect(products.body.data.products.map((p: any) => p.productId)).toEqual([LISTING.suspProduct]);
     const listings = await send('GET', '/listings', { token: TOKENS.suspended });
     expect(listings.body.data.revisions.map((r: any) => r.id)).toEqual([LISTING.suspRevision]);
+  });
+});
+
+describe('seller enquiry routes: first password and non-active sellers (R2.3)', () => {
+  it.each([...ENQUIRY_ROUTES, 'GET /overview'])('%s: a seller still on the first password -> 403 PASSWORD_CHANGE_REQUIRED', async (key) => {
+    const [method, path] = key.split(' ');
+    const res = await send(method, path, { token: TOKENS.fresh });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
+  });
+
+  it.each([...ENQUIRY_ROUTES])('%s: every seller that is not ACTIVE -> 403, reads included', async (key) => {
+    const [method, path] = key.split(' ');
+    const before = writable();
+    const suspended = await send(method, path, { token: TOKENS.suspended });
+    expect(suspended.status).toBe(403);
+    expect(suspended.body.error.message).toBe('Your seller account is suspended. Customer details are not available.');
+    for (const token of [TOKENS.pending, TOKENS.rejected]) {
+      const res = await send(method, path, { token });
+      expect(res.status).toBe(403);
+      expect(res.body.error.message).toBe('Your seller account is not active.');
+    }
+    expect(writable()).toEqual(before);
   });
 });

@@ -7,6 +7,8 @@ import { signRequest } from '../src/utils/integrationSignature.js';
 import { integrationService } from '../src/services/integration.service.js';
 import { scheduleService } from '../src/services/schedule.service.js';
 import { customerAccountService } from '../src/services/customerAccount.service.js';
+import { outboxService } from '../src/services/outbox.service.js';
+import { logger } from '../src/utils/logger.js';
 import { todayIst } from '../src/validators/intake.validator.js';
 import { submitWebIntake } from './helpers/fakeSubmitWebIntake.js';
 
@@ -402,6 +404,43 @@ describe('website request intake (M5)', () => {
         p_intake_id: INTAKE_ID, p_actor: 'staff-user', p_customer_id: null, p_request_type: null, p_priority: 'MEDIUM', p_notes: null,
       });
       expect(res.body.data.serviceRequest).toBeNull();
+    });
+
+    it.each([
+      ['PRODUCT_ENQUIRY', true],
+      ['BASKET', true],
+      ['SERVICE_BOOKING', false],
+    ])('approving a %s queues SELLER_ENQUIRY_HANDOVER: %s', async (kind, queues) => {
+      db.web_intakes.push(pendingIntakeRow({ kind }));
+      rpcResults.approve_web_intake = { data: { intakeId: INTAKE_ID, status: 'APPROVED', serviceRequestId: null }, error: null };
+      const res = await staff(request(app).post(`/api/v1/intakes/${INTAKE_ID}/approve`).send({}));
+      expect(res.status).toBe(200);
+      const queued = (db.outbound_events ?? []).filter((e) => e.event_type === 'SELLER_ENQUIRY_HANDOVER');
+      expect(queued).toEqual(
+        queues
+          ? [{ event_type: 'SELLER_ENQUIRY_HANDOVER', aggregate_type: 'WEB_INTAKE', aggregate_id: INTAKE_ID, payload: { intakeId: INTAKE_ID }, idempotency_key: `seller-handover:${INTAKE_ID}` }]
+          : [],
+      );
+    });
+
+    it('a refused approval queues no hand-over', async () => {
+      db.web_intakes.push(pendingIntakeRow({ kind: 'PRODUCT_ENQUIRY' }));
+      rpcResults.approve_web_intake = { data: null, error: { code: '55000', message: 'Web intake has already been reviewed (status APPROVED)' } };
+      expect((await staff(request(app).post(`/api/v1/intakes/${INTAKE_ID}/approve`).send({}))).status).toBe(409);
+      expect(db.outbound_events ?? []).toEqual([]);
+    });
+
+    it('a queue failure does not fail the approval; it logs a warning with the intake id only', async () => {
+      db.web_intakes.push(pendingIntakeRow({ kind: 'PRODUCT_ENQUIRY' }));
+      rpcResults.approve_web_intake = { data: { intakeId: INTAKE_ID, status: 'APPROVED', serviceRequestId: null }, error: null };
+      const enqueue = vi.spyOn(outboxService, 'enqueue').mockRejectedValue(new Error('queue down for 9820099887'));
+      const warn = vi.spyOn(logger, 'warn');
+      const res = await staff(request(app).post(`/api/v1/intakes/${INTAKE_ID}/approve`).send({}));
+      expect(res.status).toBe(200);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls.filter(([m]) => m === 'Seller enquiry hand-over was not queued')).toEqual([
+        ['Seller enquiry hand-over was not queued', { intakeId: INTAKE_ID }],
+      ]);
     });
 
     it('keeps the approval when scheduling fails and returns a warning', async () => {

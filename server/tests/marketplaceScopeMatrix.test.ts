@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essAdminService } from '../src/services/essAdmin.service.js';
+import { enquiriesService } from '../src/services/marketplace/enquiries.service.js';
 import { essSiteService } from '../src/services/essSite.service.js';
 import { sellersService } from '../src/services/marketplace/sellers.service.js';
 import { listingsService, staffListingActor } from '../src/services/marketplace/listings.service.js';
@@ -63,6 +64,7 @@ function query(table: string) {
     eq: (c: string, v: any) => (filters.push((r) => valueAt(r, c) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(valueAt(r, c))), b),
     is: (c: string, v: any) => (filters.push((r) => (valueAt(r, c) ?? null) === v), b),
+    not: (c: string, _op: 'is', v: any) => (filters.push((r) => (valueAt(r, c) ?? null) !== v), b),
     order: () => b,
     limit: () => b,
     range: () => b,
@@ -117,6 +119,8 @@ const lineOf = (sellerId: string) => db.web_intake_items.find((r) => r.seller_id
 const makeOutside = (sellerId: string) => {
   db.sellers.find((r) => r.id === sellerId)!.is_first_party = false;
 };
+/** A seller sees only lines that were handed over. */
+const handOverAll = () => db.web_intake_items.forEach((r) => (r.seller_notified_at = '2026-12-01T06:00:00Z'));
 const revOf = (sellerId: string) => db.ess_product_revisions.find((r) => r.seller_id === sellerId)!;
 
 /* ------------------------------------------------------------------ the matrix */
@@ -129,8 +133,9 @@ interface MatrixRow {
    * IMPLICIT_FIRST_PARTY: R1 code that predates SellerScope and always acts for the first-party seller
    * (actorSellerId). It is tested with S = the first-party seller; `until` names the task that switches it
    * to SellerScope, at which point its `scoping` changes and case (b) for a requested id applies.
+   * SCOPE_ONLY: takes a scope and no requested id (a count), so case (b) does not apply.
    */
-  scoping: 'SELLER_SCOPE' | 'IMPLICIT_FIRST_PARTY';
+  scoping: 'SELLER_SCOPE' | 'SCOPE_ONLY' | 'IMPLICIT_FIRST_PARTY';
   until?: string;
   /**
    * list: returns the seller ids of the records returned.
@@ -142,54 +147,93 @@ interface MatrixRow {
 
 const MATRIX: MatrixRow[] = [
   {
-    op: 'essAdminService.listEnquiries',
+    op: 'enquiriesService.listEnquiries',
     kind: 'list',
     scoping: 'SELLER_SCOPE',
     async run({ scope, requestedSellerId }) {
-      const out = await essAdminService.listEnquiries(actor, scope, { requestedSellerId });
+      const out = await enquiriesService.listEnquiries(staffListingActor(actor), scope, { requestedSellerId });
       return out.map((e) => db.web_intake_items.find((r) => r.id === e.lineId)!.seller_id);
     },
   },
   {
-    op: 'essAdminService.quoteEnquiry',
-    kind: 'single',
-    scoping: 'SELLER_SCOPE',
-    async run({ scope, targetSellerId, smuggled }) {
-      await (essAdminService.quoteEnquiry as any)(actor, scope, lineOf(targetSellerId).id, { total: 40000, ...smuggled });
+    op: 'enquiriesService.enquiryDueCounts',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      const { overdue, escalate } = await enquiriesService.enquiryDueCounts(scope);
+      // Every waiting line of the fake database is long past due: the count is the scope's own lines, no more.
+      const own = db.web_intake_items.filter((r) => scope.kind === 'SELLER' && r.seller_id === scope.sellerId);
+      expect(overdue + escalate).toBe(own.length);
+      return own.map((r) => r.seller_id);
     },
   },
   {
-    op: 'essAdminService.closeEnquiry',
-    kind: 'single',
-    scoping: 'SELLER_SCOPE',
-    async run({ scope, targetSellerId, smuggled }) {
-      await (essAdminService.closeEnquiry as any)(actor, scope, lineOf(targetSellerId).id, { result: 'SOLD', ...smuggled });
+    op: 'enquiriesService.listSellerEnquiries',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope, smuggled }) {
+      handOverAll();
+      const out = await enquiriesService.listSellerEnquiries(scope, { tab: 'waiting', ...smuggled });
+      return out.enquiries.map((e) => db.web_intake_items.find((r) => r.id === e.lineId)!.seller_id);
     },
   },
   {
-    op: 'essAdminService.handoverEnquiry',
+    op: 'enquiriesService.sellerEnquiryCounts',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      handOverAll();
+      const { waiting } = await enquiriesService.sellerEnquiryCounts(scope);
+      const own = db.web_intake_items.filter((r) => scope.kind === 'SELLER' && r.seller_id === scope.sellerId);
+      expect(waiting).toBe(own.length);
+      return own.map((r) => r.seller_id);
+    },
+  },
+  {
+    op: 'enquiriesService.quoteEnquiry',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
+      handOverAll(); // a seller scope reaches handed-over lines only
+      await (enquiriesService.quoteEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, { total: 40000, ...smuggled });
+    },
+  },
+  {
+    op: 'enquiriesService.closeEnquiry',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      handOverAll(); // a seller scope reaches handed-over lines only
+      await (enquiriesService.closeEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, { result: 'SOLD', ...smuggled });
+    },
+  },
+  {
+    op: 'enquiriesService.handoverEnquiry',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId, smuggled }) {
+      handOverAll();
       makeOutside(targetSellerId); // an ESS line needs no hand-over; the scope rules are the same for an outside seller
-      await (essAdminService.handoverEnquiry as any)(actor, scope, lineOf(targetSellerId).id, smuggled);
+      await (enquiriesService.handoverEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, smuggled);
     },
   },
   {
-    op: 'essAdminService.getHandoverText',
+    op: 'enquiriesService.getHandoverText',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
+      handOverAll();
       makeOutside(targetSellerId);
-      await (essAdminService.getHandoverText as any)(actor, scope, lineOf(targetSellerId).id, smuggled);
+      await (enquiriesService.getHandoverText as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, smuggled);
     },
   },
   {
-    op: 'essAdminService.setEnquiryNote',
+    op: 'enquiriesService.setEnquiryNote',
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
-      await (essAdminService.setEnquiryNote as any)(actor, scope, lineOf(targetSellerId).id, 'Chased', smuggled);
+      handOverAll();
+      await (enquiriesService.setEnquiryNote as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, 'Chased', smuggled);
     },
   },
   {
@@ -404,7 +448,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { essAdminService, essSiteService, sellersService, listingsService, sellerUsersService };
+const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 
@@ -444,6 +488,7 @@ describe('seller scope matrix', () => {
       });
     }
     it.each(singles.map((r) => [r.op, r] as const))('%s on a record of X → NotFoundError, X unchanged', async (_op, row) => {
+      handOverAll(); // so the 404 comes from the scope, not from a line that was never handed over
       const before = structuredClone(db.web_intake_items.filter((r) => r.seller_id === 'X'));
       await expect(row.run({ scope: SCOPE_S, requestedSellerId: 'X', targetSellerId: 'X', smuggled: {} })).rejects.toBeInstanceOf(NotFoundError);
       expect(db.web_intake_items.filter((r) => r.seller_id === 'X')).toEqual(before);

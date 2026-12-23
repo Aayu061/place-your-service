@@ -40,6 +40,8 @@ export interface RequireSellerUserOptions {
    * with the same 403 as without the option. The first password is still required first.
    */
   readOnlyWhenNotActive?: boolean;
+  /** R2.3: what a SUSPENDED seller is told on this route, in place of the usual sentence. */
+  suspendedMessage?: string;
 }
 
 const EXPIRED = 'Your session has expired. Please sign in again.';
@@ -149,7 +151,7 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
       }
       const readOnlyPass = opts.readOnlyWhenNotActive === true && READ_METHODS.has(req.method.toUpperCase());
       if (seller.status !== 'ACTIVE' && !opts.allowSuspended && !readOnlyPass) {
-        throw new ForbiddenError(seller.status === 'SUSPENDED' ? SUSPENDED : NOT_ACTIVE);
+        throw new ForbiddenError(seller.status === 'SUSPENDED' ? opts.suspendedMessage ?? SUSPENDED : NOT_ACTIVE);
       }
 
       req.sellerActor = {

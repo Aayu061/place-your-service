@@ -14,6 +14,10 @@ import { handleEnquiryQuoted } from '../src/services/notifications/customerNotif
 import { emailOutboxService } from '../src/services/email/emailOutbox.service.js';
 import { buildEnquiryQuoteEmail } from '../src/services/notifications/customerEmailTemplates.js';
 import { essSiteService } from '../src/services/essSite.service.js';
+import { enquiriesService } from '../src/services/marketplace/enquiries.service.js';
+import { sellerListingActor } from '../src/services/marketplace/listings.service.js';
+import { outboxService } from '../src/services/outbox.service.js';
+import type { SellerActor } from '../src/middleware/sellerActor.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 vi.mock('../src/services/audit.service.js', () => ({ logActivity: vi.fn(async () => undefined) }));
@@ -37,6 +41,10 @@ function query(table: string) {
   const run = async () => {
     if (op === 'insert') {
       const items = Array.isArray(payload) ? payload : [payload];
+      // idempotency_key is UNIQUE in the database; NULLs do not collide.
+      if (items.some((it: Row) => it.idempotency_key != null && rows().some((r) => r.idempotency_key === it.idempotency_key))) {
+        return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+      }
       const out = items.map((it: Row, i: number) => ({ id: `${table}-${rows().length + i + 1}`, ...it }));
       rows().push(...out);
       return { data: out, error: null };
@@ -526,6 +534,14 @@ describe('F6-08 quote email names the seller', () => {
     expect(arg.html).toContain('Price per AC (incl. GST)');
     expect(arg.subject).toContain('Price for your AC enquiry');
   });
+  it('line breaks in the note cannot imitate ESS lines in the plain text; the HTML is unchanged', () => {
+    const email = (note: string) =>
+      buildEnquiryQuoteEmail({ updated: false, contactName: 'P', productName: 'AC', quantity: 1, total: 100, note, trackingCode: 'T', sellerName: null });
+    const mail = email('Fitting extra\r\nTracking code: X\n\nPay  now');
+    expect(mail.text).toContain('Note from the seller: Fitting extra Tracking code: X Pay now\nTracking code: T');
+    expect(mail.text).not.toContain('\nTracking code: X');
+    expect(mail.html).toContain('Fitting extra\r\nTracking code: X\n\nPay  now');
+  });
   it('falls back to "the seller" when the seller is missing', () => {
     const c = buildEnquiryQuoteEmail({ updated: false, contactName: 'P', productName: 'AC', quantity: 1, total: 100, note: null, trackingCode: 'T', sellerName: null });
     expect(c.text).toContain('Price from the seller');
@@ -557,5 +573,181 @@ describe('F6-09 tracking shows who the price is from', () => {
     db.web_intakes = [row];
     const res = await essSiteService.track({ code: 'ESS-TTTT-TTTT', phone: '9820011122' });
     expect(res.items[0].price?.label).toBe('Price from A <i>B</i>');
+  });
+});
+
+describe('R2.3 seller actor and safe re-pricing', () => {
+  const sellerActor: SellerActor = {
+    profileId: 'seller-person', sellerUserId: 'su-1', sellerId: 'seller-out1', sellerCode: 'OUT1', sellerName: 'OUT1 Traders',
+    sellerStatus: 'ACTIVE', role: 'OWNER', mustChangePassword: false, accessExpiresAt: null,
+  };
+  const SENT_AT = '2026-12-08T05:00:00Z';
+  /** Runs `change` once, just before the service's first write to the enquiry lines. */
+  const beforeFirstLineWrite = (change: () => void) => {
+    const real: any = getSupabaseClient();
+    let tripped = false;
+    vi.mocked(getSupabaseClient).mockReturnValue({
+      auth: real.auth,
+      from: (t: string) => {
+        const q = real.from(t);
+        if (t !== 'web_intake_items') return q;
+        const origUpdate = q.update;
+        q.update = (p: any) => {
+          if (!tripped) {
+            tripped = true;
+            change();
+          }
+          return origUpdate(p);
+        };
+        return q;
+      },
+    } as any);
+  };
+  /** New row object: the service keeps the rows it has already read. */
+  const replaceLine = (id: string, over: Row) => {
+    db.web_intake_items = db.web_intake_items.map((r) => (r.id === id ? { ...r, ...over } : r));
+  };
+  const priced = (quotedAt: string, over: Row = {}) => ({ line_status: 'QUOTED', quote_total: 40000, quoted_at: quotedAt, quoted_via: 'STAFF', ...over });
+  const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+
+  it('a seller actor: quoted_via SELLER, activity has actorKind SELLER and sellerId; staff rows are unchanged', async () => {
+    line('line-out').seller_notified_at = SENT_AT;
+    await enquiriesService.quoteEnquiry(sellerListingActor(sellerActor), { kind: 'SELLER', sellerId: 'seller-out1' }, 'line-out', { total: 39000 });
+    expect(line('line-out')).toMatchObject({ quoted_via: 'SELLER', quoted_by: 'seller-person' });
+    expect(logActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'ESS_ENQUIRY_QUOTED', actorProfileId: 'seller-person', actorKind: 'SELLER', sellerId: 'seller-out1' }),
+    );
+    expect((await quote('line-ess', { total: 100 })).status).toBe(200);
+    expect(line('line-ess')).toMatchObject({ quoted_via: 'STAFF', quoted_by: 'ess-staff-user' });
+    const staffRow = activityCalls('ESS_ENQUIRY_QUOTED')[1];
+    expect(staffRow).not.toHaveProperty('actorKind');
+    expect(staffRow).not.toHaveProperty('sellerId');
+  });
+
+  it.each([
+    ['a priced line', priced('2026-12-09T05:00:00Z')],
+    ['a line with no price time', priced('2026-12-09T05:00:00Z', { quoted_at: null })],
+  ])('%s: a price saved by someone else between the read and the write -> 409 "This enquiry changed, reload it.", price kept', async (_n, state) => {
+    Object.assign(line('line-ess'), state);
+    beforeFirstLineWrite(() => replaceLine('line-ess', { quote_total: 35000, quoted_at: '2026-12-09T06:00:00Z' }));
+    const res = await quote('line-ess', { total: 38000 });
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe('This enquiry changed, reload it.');
+    expect(line('line-ess').quote_total).toBe(35000);
+    expect(db.outbound_events).toHaveLength(0);
+  });
+
+  it('expectedQuotedAt that is not the current quoted_at -> 409; the same instant in another ISO format is accepted', async () => {
+    const actor = sellerListingActor(sellerActor);
+    const save = (total: number, expectedQuotedAt: string | null) =>
+      enquiriesService.quoteEnquiry(actor, { kind: 'SELLER', sellerId: 'seller-out1' }, 'line-out', { total, expectedQuotedAt });
+    Object.assign(line('line-out'), priced('2026-12-09T05:00:00+00:00', { seller_notified_at: SENT_AT }));
+    for (const stale of ['2026-12-09T04:00:00Z', null]) {
+      await expect(save(38000, stale)).rejects.toMatchObject({ statusCode: 409, message: 'This enquiry changed, reload it.' });
+    }
+    expect(line('line-out').quote_total).toBe(40000);
+    await expect(save(38000, '2026-12-09T10:30:00.000+05:30')).resolves.toMatchObject({ emailed: true });
+    expect(line('line-out').quote_total).toBe(38000);
+    // a line never priced: null matches, a time does not
+    Object.assign(line('line-out2'), { seller_notified_at: SENT_AT });
+    const first = (expectedQuotedAt: string | null) =>
+      enquiriesService.quoteEnquiry(actor, { kind: 'SELLER', sellerId: 'seller-out1' }, 'line-out2', { total: 100, expectedQuotedAt });
+    await expect(first('2026-12-09T05:00:00Z')).rejects.toMatchObject({ statusCode: 409 });
+    await expect(first(null)).resolves.toMatchObject({ status: 'QUOTED' });
+  });
+
+  it('price saved but the event is missing: saving the same price again within 24 hours queues it once, emailed true', async () => {
+    const at = hoursAgo(1).replace('Z', '+00:00');
+    Object.assign(line('line-ess'), priced(at));
+    const first = await quote('line-ess', { total: 40000 });
+    expect(first.body.data).toMatchObject({ updated: true, emailed: true });
+    const version = new Date(at).toISOString();
+    expect(db.outbound_events).toEqual([
+      expect.objectContaining({
+        event_type: 'WEB_ENQUIRY_QUOTED', aggregate_id: 'line-ess', idempotency_key: `enquiry-quote:line-ess:${version}`,
+        payload: { lineId: 'line-ess', intakeId: 'intake-e', updated: false, version },
+      }),
+    ]);
+    expect((await quote('line-ess', { total: 40000 })).body.data.emailed).toBe(false);
+    expect(db.outbound_events).toHaveLength(1);
+    expect(line('line-ess').quoted_at).toBe(at);
+  });
+
+  it('the email failed to queue: Send again from the same old page queues it once; a different price is still 409', async () => {
+    line('line-out').seller_notified_at = SENT_AT;
+    const send = (total: number) =>
+      enquiriesService.quoteEnquiry(sellerListingActor(sellerActor), { kind: 'SELLER', sellerId: 'seller-out1' }, 'line-out', { total, expectedQuotedAt: null });
+    vi.spyOn(outboxService, 'enqueue').mockRejectedValueOnce(new Error('queue down'));
+    await expect(send(39000)).rejects.toThrow('queue down');
+    expect(line('line-out')).toMatchObject({ line_status: 'QUOTED', quote_total: 39000 });
+    expect(db.outbound_events).toHaveLength(0);
+    await expect(send(39000)).resolves.toMatchObject({ emailed: true });
+    expect(db.outbound_events).toHaveLength(1);
+    expect(activityCalls('ESS_ENQUIRY_QUOTED')).toEqual([
+      expect.objectContaining({ actorKind: 'SELLER', sellerId: 'seller-out1', details: { lineId: 'line-out', total: 39000, requeued: true } }),
+    ]);
+    await expect(send(38000)).rejects.toMatchObject({ statusCode: 409, message: 'This enquiry changed, reload it.' });
+    expect(line('line-out').quote_total).toBe(39000);
+    expect(db.outbound_events).toHaveLength(1);
+  });
+
+  it('two retries at the same time queue one event only', async () => {
+    Object.assign(line('line-ess'), priced(hoursAgo(1)));
+    const retry = () => enquiriesService.quoteEnquiry(sellerListingActor(sellerActor), { kind: 'ALL' }, 'line-ess', { total: 40000 });
+    const both = await Promise.all([retry(), retry()]);
+    expect(both.map((r) => r.emailed)).toEqual([true, true]); // both found it missing; the unique key keeps one
+    expect(db.outbound_events).toHaveLength(1);
+  });
+
+  it('a missing event of a re-price is queued as an updated price', async () => {
+    Object.assign(line('line-ess'), priced(hoursAgo(1)));
+    db.outbound_events = [{ event_type: 'WEB_ENQUIRY_QUOTED', aggregate_type: 'WEB_INTAKE_ITEM', aggregate_id: 'line-ess', idempotency_key: 'enquiry-quote:line-ess:older' }];
+    expect((await quote('line-ess', { total: 40000 })).body.data.emailed).toBe(true);
+    expect(db.outbound_events[1].payload.updated).toBe(true);
+  });
+
+  it('a price older than 24 hours is not queued again', async () => {
+    Object.assign(line('line-ess'), priced(hoursAgo(25)));
+    expect((await quote('line-ess', { total: 40000 })).body.data.emailed).toBe(false);
+    expect(db.outbound_events).toHaveLength(0);
+  });
+
+  it('the same price again with the event present -> no new event, emailed false', async () => {
+    expect((await quote('line-ess', { total: 40000 })).status).toBe(200);
+    const same = await quote('line-ess', { total: 40000 });
+    expect(same.body.data).toMatchObject({ updated: true, emailed: false });
+    expect(db.outbound_events).toHaveLength(1);
+  });
+
+  it('sellerNotifiedVia: AUTO when notified_by is null, STAFF when set, null when not notified', async () => {
+    line('line-out').seller_notified_at = SENT_AT;
+    Object.assign(line('line-out2'), { seller_notified_at: SENT_AT, seller_notified_by: 'ess-staff-user' });
+    const list = (await signed('get', `${BASE}/enquiries`)).body.data.enquiries as any[];
+    const via = (id: string) => list.find((e) => e.lineId === id).sellerNotifiedVia;
+    expect(via('line-out')).toBe('AUTO');
+    expect(via('line-out2')).toBe('STAFF');
+    expect(via('line-ess')).toBeNull();
+  });
+});
+
+describe('R2.3 staff quote: optional expectedQuotedAt', () => {
+  const current = '2026-12-09T05:00:00+00:00';
+  const priced = () => Object.assign(line('line-ess'), { line_status: 'QUOTED', quote_total: 40000, quoted_at: current, quoted_via: 'SELLER' });
+
+  it.each(['2026-12-09T04:00:00Z', null])('an old value (%s) -> 409 as for sellers, the price kept', async (expectedQuotedAt) => {
+    priced();
+    const res = await quote('line-ess', { total: 38000, expectedQuotedAt });
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe('This enquiry changed, reload it.');
+    expect(line('line-ess').quote_total).toBe(40000);
+    expect(db.outbound_events).toHaveLength(0);
+  });
+
+  it('the current value saves; absent saves over any price; not a time -> 422', async () => {
+    priced();
+    expect((await quote('line-ess', { total: 38000, expectedQuotedAt: 'yesterday' })).status).toBe(422);
+    expect((await quote('line-ess', { total: 38000, expectedQuotedAt: current })).status).toBe(200);
+    expect((await quote('line-ess', { total: 37000 })).status).toBe(200);
+    expect(line('line-ess').quote_total).toBe(37000);
   });
 });

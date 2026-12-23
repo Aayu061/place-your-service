@@ -216,7 +216,7 @@ describe('R9-8 Review Focus 3: the switch never gates approve, quote or close', 
     const start = intakeSrc.indexOf('private async resolveBasketLines');
     const end = intakeSrc.indexOf('private async findByExternalRef');
     expect(intakeSrc.slice(start, end)).toContain('isMarketplaceEnabled()');
-    for (const f of ['services/essAdmin.service.ts', 'routes/ess/admin.ts', 'routes/intake.routes.ts']) {
+    for (const f of ['services/essAdmin.service.ts', 'services/marketplace/enquiries.service.ts', 'routes/ess/admin.ts', 'routes/intake.routes.ts']) {
       if (fs.existsSync(path.join(__dirname, '..', 'src', f))) expect(read(f), f).not.toMatch(/isMarketplaceEnabled|MARKETPLACE_ENABLED/);
     }
   });

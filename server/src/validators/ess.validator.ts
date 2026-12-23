@@ -200,9 +200,28 @@ export const serviceAreaSchema = z
   })
   .strict();
 
-/** Seller's price for one AC enquiry line (per unit, GST included). Note up to 500 characters (S14 R10-11). */
+const quoteTotal = money.refine((n) => n > 0, 'Enter the price');
+/** The price time the person's page showed; null: no price yet. */
+const expectedQuotedAt = z.iso.datetime({ offset: true }).nullable();
+
+/**
+ * Price for one AC enquiry line as staff send it (per unit, GST included). Note up to 500 characters (S14 R10-11).
+ * Without expectedQuotedAt the price is saved whatever the page showed.
+ */
 export const enquiryQuoteSchema = z
-  .object({ total: money.refine((n) => n > 0, 'Enter the price'), note: nullableText(500) })
+  .object({ total: quoteTotal, note: nullableText(500), expectedQuotedAt: expectedQuotedAt.optional() })
+  .strict();
+
+/** A seller's note goes into an email sent in ESS's name: no link, email address or payment ID. */
+const LINK_OR_PAYMENT_ID = /(:\/\/|www\.|@|\b[a-z0-9-]+\.(com|in|net|org|co|link|me|io|ly|gl|gle|shop|store|xyz|app|site|online|info|biz|page|cc)\b)/i;
+/** Full-width and invisible characters must not hide one. Only this copy is tested: the note is stored as typed. */
+const hasLinkOrPaymentId = (note: string) => LINK_OR_PAYMENT_ID.test(note.normalize('NFKC').replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, ''));
+export const sellerEnquiryQuoteSchema = z
+  .object({
+    total: quoteTotal,
+    note: nullableText(500).refine((v) => v == null || !hasLinkOrPaymentId(v), 'Links, email addresses and payment IDs are not allowed in this note.'),
+    expectedQuotedAt,
+  })
   .strict();
 
 /** Why an enquiry line was closed as not taken (S14 F6). */
@@ -222,11 +241,30 @@ export const enquiryCloseSchema = z
     if (v.result === 'SOLD' && v.reason) ctx.addIssue({ code: 'custom', path: ['reason'], message: 'A reason is only for "not taken"' });
   });
 
+/** The seller's close: SELLER_NO_RESPONSE is a staff reason, and "OTHER" must say why (ESS reads the note). */
+export const sellerEnquiryCloseSchema = z
+  .object({
+    result: z.enum(['SOLD', 'NOT_TAKEN']),
+    reason: z.enum(['CUSTOMER_NOT_INTERESTED', 'OTHER']).optional(),
+    note: nullableText(500),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.result === 'NOT_TAKEN' && !v.reason) ctx.addIssue({ code: 'custom', path: ['reason'], message: 'Choose why it was not taken' });
+    if (v.result === 'SOLD' && v.reason) ctx.addIssue({ code: 'custom', path: ['reason'], message: 'A reason is only for "not taken"' });
+    if (v.reason === 'OTHER' && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Write a short note for ESS' });
+  });
+
 /** A chase note on an open line ("keeps it open with a note"). */
 export const enquiryNoteSchema = z.object({ note: z.string().trim().min(1, 'Write a note').max(500) }).strict();
 
 /** `sellerId` can only narrow the list (resolveSellerFilter). */
 export const enquiryListQuerySchema = z.object({ sellerId: z.string().trim().min(1).max(100).optional() });
+/** The seller area's list. Unknown keys (a sellerId) are dropped: the seller comes from the session only. */
+export const sellerEnquiriesQuerySchema = z.object({
+  tab: z.preprocess(blankToUndefined, z.enum(['waiting', 'sent', 'closed']).default('waiting')),
+  page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
+});
 export const enquiryLineParamSchema = z.object({ lineId: z.string().trim().min(1).max(100) });
 
 export const roleGrantSchema = z

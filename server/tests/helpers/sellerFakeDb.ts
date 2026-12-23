@@ -102,6 +102,14 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
         rows().push(...made);
         return { data: out(made), error: null };
       }
+      if (table === 'outbound_events') {
+        // as the database: created_at by default, idempotency_key unique
+        if (items.some((it) => it.idempotency_key != null && rows().some((r) => r.idempotency_key === it.idempotency_key))) {
+          return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+        }
+        rows().push(...items.map((it) => ({ created_at: new Date().toISOString(), ...it })));
+        return { data: items, error: null };
+      }
       rows().push(...items);
       return { data: items, error: null };
     }
@@ -122,7 +130,14 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
     select: () => b,
     insert: (p: any) => ((op = 'insert'), (payload = p), b),
     update: (p: any) => ((op = 'update'), (payload = p), b),
-    eq: (c: string, v: any) => (filters.push((r) => r[c] === v), b),
+    // `embedded.column` reads a row's embedded record (web_intake_items rows carry their `intake`)
+    eq: (c: string, v: any) => (filters.push((r) => c.split('.').reduce<any>((o, k) => o?.[k], r) === v), b),
+    not: (c: string, op: string, v: any) => {
+      if (op !== 'is') throw new Error(`fake database: not ${op} is not supported`);
+      filters.push((r) => (r[c] ?? null) !== v);
+      return b;
+    },
+    gte: (c: string, v: any) => (filters.push((r) => r[c] >= v), b),
     neq: (c: string, v: any) => (filters.push((r) => r[c] !== v), b),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),
