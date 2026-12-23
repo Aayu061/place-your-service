@@ -12,7 +12,14 @@ import { listingsService, sellerListingActor } from '../../services/marketplace/
 import { SELLER_USER_ENTITY } from '../../services/marketplace/sellerUsers.service.js';
 import { logger } from '../../utils/logger.js';
 import { sellerPasswordSchema } from '../../validators/sellerPortal.validator.js';
-import { productIdParamSchema, productPhotoUploadSchema, sellerEnquiriesQuerySchema } from '../../validators/ess.validator.js';
+import {
+  enquiryLineParamSchema,
+  productIdParamSchema,
+  productPhotoUploadSchema,
+  sellerEnquiriesQuerySchema,
+  sellerEnquiryCloseSchema,
+  sellerEnquiryQuoteSchema,
+} from '../../validators/ess.validator.js';
 import { enquiriesService, type SellerEnquiryTab } from '../../services/marketplace/enquiries.service.js';
 import {
   revisionIdParamSchema,
@@ -276,6 +283,20 @@ essSellerRouter.get(
     const { tab, page } = req.query as unknown as { tab: SellerEnquiryTab; page: number };
     return sendSuccess(res, await enquiriesService.listSellerEnquiries(scopeOf(req), { tab, page }));
   }),
+);
+
+essSellerRouter.post(
+  '/enquiries/:lineId/quote',
+  enquirySeller,
+  validate({ params: enquiryLineParamSchema, body: sellerEnquiryQuoteSchema }),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.quoteEnquiry(actorOf(req), scopeOf(req), String(req.params.lineId), req.body))),
+);
+
+essSellerRouter.post(
+  '/enquiries/:lineId/close',
+  enquirySeller,
+  validate({ params: enquiryLineParamSchema, body: sellerEnquiryCloseSchema }),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.closeEnquiry(actorOf(req), scopeOf(req), String(req.params.lineId), req.body))),
 );
 
 essSellerRouter.get(

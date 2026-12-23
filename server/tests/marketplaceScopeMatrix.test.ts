@@ -194,6 +194,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
+      handOverAll(); // a seller scope reaches handed-over lines only
       await (enquiriesService.quoteEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, { total: 40000, ...smuggled });
     },
   },
@@ -202,6 +203,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
+      handOverAll(); // a seller scope reaches handed-over lines only
       await (enquiriesService.closeEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, { result: 'SOLD', ...smuggled });
     },
   },
@@ -210,6 +212,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
+      handOverAll();
       makeOutside(targetSellerId); // an ESS line needs no hand-over; the scope rules are the same for an outside seller
       await (enquiriesService.handoverEnquiry as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, smuggled);
     },
@@ -219,6 +222,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
+      handOverAll();
       makeOutside(targetSellerId);
       await (enquiriesService.getHandoverText as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, smuggled);
     },
@@ -228,6 +232,7 @@ const MATRIX: MatrixRow[] = [
     kind: 'single',
     scoping: 'SELLER_SCOPE',
     async run({ scope, targetSellerId, smuggled }) {
+      handOverAll();
       await (enquiriesService.setEnquiryNote as any)(staffListingActor(actor), scope, lineOf(targetSellerId).id, 'Chased', smuggled);
     },
   },
@@ -483,6 +488,7 @@ describe('seller scope matrix', () => {
       });
     }
     it.each(singles.map((r) => [r.op, r] as const))('%s on a record of X → NotFoundError, X unchanged', async (_op, row) => {
+      handOverAll(); // so the 404 comes from the scope, not from a line that was never handed over
       const before = structuredClone(db.web_intake_items.filter((r) => r.seller_id === 'X'));
       await expect(row.run({ scope: SCOPE_S, requestedSellerId: 'X', targetSellerId: 'X', smuggled: {} })).rejects.toBeInstanceOf(NotFoundError);
       expect(db.web_intake_items.filter((r) => r.seller_id === 'X')).toEqual(before);

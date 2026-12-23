@@ -31,16 +31,19 @@ const SELLER_ACCESS: string[] = [
   // R2.3 seller enquiries
   'GET /enquiries',
   'GET /overview',
+  'POST /enquiries/:lineId/quote',
+  'POST /enquiries/:lineId/close',
 ];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
-const ENQUIRY_ROUTES = new Set(['GET /enquiries']);
+const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);
 /** The two R2.1 routes a person reaches before the first password and while the seller is not active. */
 const FIRST_ACCESS = new Set(['GET /me', 'POST /password']);
 const LISTING_ROUTES = SELLER_ACCESS.filter((k) => !FIRST_ACCESS.has(k) && !ENQUIRY_ROUTES.has(k) && k !== 'GET /overview');
 
-/** A concrete path: the :id of a route becomes a product or revision of the given seller (sel-1 unless said). */
+/** A concrete path: :id becomes a product or revision of the given seller (sel-1 unless said), :lineId an enquiry line. */
 function concrete(path: string, seller: 'acme' | 'susp' = 'acme'): string {
   return path
+    .replace(':lineId', 'line-1')
     .replace('/listings/:id', `/listings/${seller === 'acme' ? LISTING.acmeRevision : LISTING.suspRevision}`)
     .replace('/products/:id', `/products/${seller === 'acme' ? LISTING.acmeProduct : LISTING.suspProduct}`);
 }
@@ -162,9 +165,9 @@ describe('seller route access table', () => {
   });
 });
 
-/** Everything a write could touch: the two listing tables, the audit log and the photo storage (upload links). */
+/** Everything a write could touch: the two listing tables, the enquiry lines and events, the audit log and the photo storage (upload links). */
 const writable = () =>
-  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, u: fake.storage.createSignedUploadUrl.mock.calls });
+  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, i: fake.db.web_intake_items, e: fake.db.outbound_events, u: fake.storage.createSignedUploadUrl.mock.calls });
 
 describe('seller listing routes: first password and non-active sellers (R2.2)', () => {
   describe.each(LISTING_ROUTES)('%s', (key) => {

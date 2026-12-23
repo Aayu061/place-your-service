@@ -721,3 +721,25 @@ describe('R2.3 seller actor and safe re-pricing', () => {
     expect(via('line-ess')).toBeNull();
   });
 });
+
+describe('R2.3 staff quote: optional expectedQuotedAt', () => {
+  const current = '2026-12-09T05:00:00+00:00';
+  const priced = () => Object.assign(line('line-ess'), { line_status: 'QUOTED', quote_total: 40000, quoted_at: current, quoted_via: 'SELLER' });
+
+  it.each(['2026-12-09T04:00:00Z', null])('an old value (%s) -> 409 as for sellers, the price kept', async (expectedQuotedAt) => {
+    priced();
+    const res = await quote('line-ess', { total: 38000, expectedQuotedAt });
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe('This enquiry changed, reload it.');
+    expect(line('line-ess').quote_total).toBe(40000);
+    expect(db.outbound_events).toHaveLength(0);
+  });
+
+  it('the current value saves; absent saves over any price; not a time -> 422', async () => {
+    priced();
+    expect((await quote('line-ess', { total: 38000, expectedQuotedAt: 'yesterday' })).status).toBe(422);
+    expect((await quote('line-ess', { total: 38000, expectedQuotedAt: current })).status).toBe(200);
+    expect((await quote('line-ess', { total: 37000 })).status).toBe(200);
+    expect(line('line-ess').quote_total).toBe(37000);
+  });
+});

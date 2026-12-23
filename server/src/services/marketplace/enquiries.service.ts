@@ -1,5 +1,5 @@
 import { getSupabaseClient } from '../../lib/supabase.js';
-import { BadRequestError, ConflictError, NotFoundError, ValidationError } from '../../utils/errors.js';
+import { AppError, BadRequestError, ConflictError, NotFoundError, ValidationError } from '../../utils/errors.js';
 import { logActivity } from '../audit.service.js';
 import { outboxService } from '../outbox.service.js';
 import type { EnquiryCloseReason } from '../../validators/ess.validator.js';
@@ -22,6 +22,10 @@ const ENQUIRY_CHANGED = 'This enquiry changed, reload it.';
 
 /** An identical save queues a missing price email only this soon after the price was saved. */
 const REQUEUE_WINDOW_MS = 24 * 3600_000;
+
+/** A seller's price can be emailed this often in 24 hours: the first price and 3 changes. */
+const PRICE_EMAIL_LIMIT = 4;
+const PRICE_EMAIL_WINDOW_MS = 24 * 3600_000;
 
 const ENQUIRY_LINE_COLUMNS =
   'id, intake_id, line_no, seller_id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, ' +
@@ -236,6 +240,8 @@ class EnquiriesService {
     const enquiries = rows.slice(0, SELLER_PAGE_SIZE).map((r): SellerEnquiryLine => {
       const intake = Array.isArray(r.intake) ? r.intake[0] : r.intake;
       const due = sellerDue(r, intake, nowIso);
+      // D-CLOSED: not taken hides the customer at once, and free text can name them.
+      const notTaken = r.line_status === 'CANCELLED';
       return {
         lineId: r.id,
         intakeNumber: intake.intake_number,
@@ -244,14 +250,14 @@ class EnquiriesService {
         productId: r.product_id ?? null,
         productName: r.item_name,
         quantity: r.quantity,
-        notes: r.notes ?? null,
+        notes: notTaken ? null : r.notes ?? null,
         status: r.line_status,
         listedPrice: r.price_snapshot?.total ?? null,
-        quote: r.quote_total != null ? { total: Number(r.quote_total), note: r.quote_note ?? null, at: r.quoted_at, via: r.quoted_via ?? null } : null,
+        quote: r.quote_total != null ? { total: Number(r.quote_total), note: notTaken ? null : r.quote_note ?? null, at: r.quoted_at, via: r.quoted_via ?? null } : null,
         priceDueAt: r.line_status === 'QUOTE_PENDING' ? due.priceDueAt : null,
         late: due.flag === 'OVERDUE' || due.flag === 'ESCALATE',
         closeReason: r.close_reason ?? null,
-        customer: r.line_status === 'CANCELLED' ? null : handoverCustomer(intake),
+        customer: notTaken ? null : handoverCustomer(intake),
       };
     });
     return { enquiries, page, hasMore: rows.length > SELLER_PAGE_SIZE };
@@ -295,8 +301,8 @@ class EnquiriesService {
   }
 
   /**
-   * One AC line plus its enquiry and seller. Unknown, service or out-of-scope lines are 404 (never 403);
-   * a line whose enquiry PYS has not approved is 409. The marketplace switch and the product's publish state are never
+   * One AC line plus its enquiry and seller. Unknown, service or out-of-scope lines are 404 (never 403), and for a
+   * seller scope so is a line that was never handed over; a line whose enquiry PYS has not approved is 409. The marketplace switch and the product's publish state are never
    * looked at: an approved line keeps its workflow whatever happens to either.
    */
   private async loadEnquiryLine(scope: SellerScope, lineId: string): Promise<{ line: EnquiryLineRow; intake: any; seller: SellerRow }> {
@@ -310,6 +316,7 @@ class EnquiriesService {
     if (!data) throw new NotFoundError('Enquiry not found');
     const row = data as unknown as EnquiryLineRow & { intake: any };
     assertInScope(scope, row.seller_id ?? '');
+    if (scope.kind === 'SELLER' && !row.seller_notified_at) throw new NotFoundError('Enquiry not found');
     const intake = Array.isArray(row.intake) ? row.intake[0] : row.intake;
     const seller = row.seller_id ? (await this.sellersById([row.seller_id])).get(row.seller_id) : undefined;
     if (!intake || !seller) throw new NotFoundError('Enquiry not found');
@@ -325,6 +332,7 @@ class EnquiriesService {
    * A save that would change something is a 409 if someone else saved a price, since the page was opened
    * (`expectedQuotedAt`) or during this call. An identical save changes nothing, so an old page may repeat it.
    * An outside seller's line needs the hand-over first; a suspended seller's line cannot be priced.
+   * A seller (not staff) can have only PRICE_EMAIL_LIMIT prices of a line emailed in 24 hours.
    */
   async quoteEnquiry(
     actor: ListingActor,
@@ -346,6 +354,7 @@ class EnquiriesService {
     if (input.expectedQuotedAt !== undefined && !sameInstant(input.expectedQuotedAt, line.quoted_at ?? null)) {
       throw new ConflictError(ENQUIRY_CHANGED);
     }
+    if (actor.kind === 'SELLER') await this.assertPriceChangeAllowed(line.id);
     const now = new Date().toISOString();
     let write: any = getSupabaseClient()
       .from('web_intake_items')
@@ -366,6 +375,22 @@ class EnquiriesService {
       details: updated ? { lineId: line.id, total: input.total, previousTotal } : { lineId: line.id, total: input.total },
     });
     return { lineId: line.id, status: 'QUOTED', updated, emailed: true };
+  }
+
+  /** Counts every price email of the line, whoever saved the price: it is the customer's inbox that is protected. */
+  private async assertPriceChangeAllowed(lineId: string): Promise<void> {
+    const { data, error } = await getSupabaseClient()
+      .from('outbound_events')
+      .select('id')
+      .eq('event_type', 'WEB_ENQUIRY_QUOTED')
+      .eq('aggregate_type', 'WEB_INTAKE_ITEM')
+      .eq('aggregate_id', lineId)
+      .gte('created_at', new Date(Date.now() - PRICE_EMAIL_WINDOW_MS).toISOString())
+      .limit(PRICE_EMAIL_LIMIT);
+    if (error) dbFail('check the price changes', error);
+    if ((data ?? []).length >= PRICE_EMAIL_LIMIT) {
+      throw new AppError(409, 'PRICE_CHANGE_LIMIT', 'You changed this price 3 times today. Try again tomorrow or call ESS.');
+    }
   }
 
   private async queueQuoteEvent(line: EnquiryLineRow, updated: boolean, quotedAt: string): Promise<void> {

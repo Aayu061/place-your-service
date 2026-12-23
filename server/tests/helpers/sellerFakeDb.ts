@@ -102,6 +102,14 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
         rows().push(...made);
         return { data: out(made), error: null };
       }
+      if (table === 'outbound_events') {
+        // as the database: created_at by default, idempotency_key unique
+        if (items.some((it) => it.idempotency_key != null && rows().some((r) => r.idempotency_key === it.idempotency_key))) {
+          return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+        }
+        rows().push(...items.map((it) => ({ created_at: new Date().toISOString(), ...it })));
+        return { data: items, error: null };
+      }
       rows().push(...items);
       return { data: items, error: null };
     }
@@ -129,6 +137,7 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
       filters.push((r) => (r[c] ?? null) !== v);
       return b;
     },
+    gte: (c: string, v: any) => (filters.push((r) => r[c] >= v), b),
     neq: (c: string, v: any) => (filters.push((r) => r[c] !== v), b),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),
