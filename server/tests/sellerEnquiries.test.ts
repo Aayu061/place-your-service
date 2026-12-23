@@ -426,9 +426,15 @@ describe('POST price and close: what is out of reach', () => {
     // not handed over is 404 before "not approved" is told
     addLine('not-sent-pending', { seller_notified_at: null }, { status: 'PENDING_REVIEW' });
     const before = written();
+    // the same answer for all of them: a seller must not learn that another seller's line id exists
+    const answer = (res: any) => {
+      const { requestId: _r, timestamp: _t, ...error } = res.body.error;
+      return { status: res.status, success: res.body.success, error };
+    };
+    const notFound = { status: 404, success: false, error: { code: 'NOT_FOUND', message: 'Enquiry not found' } };
     for (const id of ['theirs', 'unknown', 'not-sent', 'not-sent-pending']) {
-      expect((await quote(id, { total: 40000 })).status, id).toBe(404);
-      expect((await close(id, { result: 'SOLD' })).status, id).toBe(404);
+      expect(answer(await quote(id, { total: 40000 })), `quote ${id}`).toEqual(notFound);
+      expect(answer(await close(id, { result: 'SOLD' })), `close ${id}`).toEqual(notFound);
     }
     expect(written()).toEqual(before);
   });

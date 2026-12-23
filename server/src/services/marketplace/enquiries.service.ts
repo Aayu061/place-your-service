@@ -315,8 +315,9 @@ class EnquiriesService {
     if (error) dbFail('load the enquiry', error);
     if (!data) throw new NotFoundError('Enquiry not found');
     const row = data as unknown as EnquiryLineRow & { intake: any };
+    // One answer for another seller's line, a line never handed over and an unknown id: the message must not tell them apart.
+    if (scope.kind === 'SELLER' && (row.seller_id !== scope.sellerId || !row.seller_notified_at)) throw new NotFoundError('Enquiry not found');
     assertInScope(scope, row.seller_id ?? '');
-    if (scope.kind === 'SELLER' && !row.seller_notified_at) throw new NotFoundError('Enquiry not found');
     const intake = Array.isArray(row.intake) ? row.intake[0] : row.intake;
     const seller = row.seller_id ? (await this.sellersById([row.seller_id])).get(row.seller_id) : undefined;
     if (!intake || !seller) throw new NotFoundError('Enquiry not found');
