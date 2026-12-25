@@ -401,7 +401,7 @@ export function installSellerDb(): SellerFake {
   const getUser = vi.fn(async (token: string) =>
     bySub.has(token)
       ? { data: { user: { id: bySub.get(token), email: `${bySub.get(token)}@x`, user_metadata: { must_change_password: false } } }, error: null }
-      : { data: { user: null }, error: { message: 'bad token' } },
+      : { data: { user: null }, error: { message: 'bad token', status: 403 } },
   );
   const verdicts: Record<string, string> = { 'sess-gone': 'NO_SESSION', 'sess-stale': 'STALE_SESSION' };
   const rpc = vi.fn(async (fn: string, args: any) => {

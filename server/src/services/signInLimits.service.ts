@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
-import { clearVisitorKey, recordVisitorHit, visitorWindowStart } from './visitorLimits.js';
+import { clearVisitorKey, isClientIpHash, recordVisitorHit, visitorWindowStart } from './visitorLimits.js';
 
 /**
  * S14 R2.5: counts password sign-in tries (website staff and sellers, and PYS /auth/login) BEFORE the password is
@@ -16,7 +16,7 @@ const LIMITS: Record<Counter, { max: number; windowMinutes: number }> = {
   email: { max: 100, windowMinutes: 60 },
 };
 
-/** The tries could not be counted or cleared. Answered as it is (503); the cause is never passed on. */
+/** A sign-in check could not be made (a database or sign-in service failure). Answered as it is (503), without the cause. */
 export class SignInCheckUnavailableError extends AppError {
   constructor() {
     super(503, 'SIGN_IN_CHECK_UNAVAILABLE', 'Sign-in is not available right now. Please try again in a minute.');
@@ -40,7 +40,7 @@ function counterKey(counter: Counter, value: string): string {
 function keysFor(rawEmail: string, clientIpHash: unknown): Record<Counter, string> {
   const email = rawEmail.trim().toLowerCase();
   // A missing or malformed fingerprint does not switch the limit off: all such calls share one visitor key.
-  const visitor = typeof clientIpHash === 'string' && /^[0-9a-f]{64}$/.test(clientIpHash) ? clientIpHash : 'unknown';
+  const visitor = isClientIpHash(clientIpHash) ? clientIpHash : 'unknown';
   return {
     'visitor-email': counterKey('visitor-email', `${visitor}:${email}`),
     visitor: counterKey('visitor', visitor),
@@ -72,7 +72,8 @@ export function countSignInAttempt(
       if (hits > max) {
         const startedAt = await visitorWindowStart(keys[counter]);
         const left = startedAt === null ? windowMinutes : Math.ceil((startedAt - Date.now()) / 60_000 + windowMinutes);
-        return { allowed: false as const, retryAfterMinutes: Math.max(1, left) };
+        // the cap: this server's clock may be a little behind the database's
+        return { allowed: false as const, retryAfterMinutes: Math.min(windowMinutes, Math.max(1, left)) };
       }
     }
     return { allowed: true as const };

@@ -172,7 +172,7 @@ function installDb() {
       getUser: async (token: string) =>
         tokens[token]
           ? { data: { user: { id: tokens[token], email: `${tokens[token]}@x` } }, error: null }
-          : { data: { user: null }, error: { message: 'bad token' } },
+          : { data: { user: null }, error: { message: 'bad token', status: 403 } },
     },
   } as any);
 }

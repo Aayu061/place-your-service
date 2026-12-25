@@ -7,6 +7,11 @@ import { getSupabaseClient } from '../lib/supabase.js';
  */
 const TABLE = 'customer_portal_visitor_limits';
 
+/** The visitor fingerprint the website sends: 64 lowercase hex characters. Anything else is not used. */
+export function isClientIpHash(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
 /** Counts one hit (atomic) and returns the hits in the current window. */
 export async function recordVisitorHit(key: string, windowMinutes: number): Promise<number> {
   const { data, error } = await getSupabaseClient().rpc('record_portal_visitor_hit', {

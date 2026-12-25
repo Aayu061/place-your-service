@@ -4,9 +4,16 @@ import { UserProfileResponse, UserRole } from '../types/index.js';
 import { NotFoundError, BadRequestError, UnauthorizedError, ForbiddenError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
-import { clearSignInAttempts, countSignInAttempt, signInLimitedError } from './signInLimits.service.js';
+import { visitorAddress } from '../utils/visitorAddress.js';
+import { SignInCheckUnavailableError, clearSignInAttempts, countSignInAttempt, signInLimitedError } from './signInLimits.service.js';
 
 const INVALID_LOGIN = 'Invalid email or password. Please check your credentials.';
+
+/** PostgREST's code for "no row" on .single(). */
+const NO_ROW = 'PGRST116';
+
+/** A read that failed, not a missing record. Still a 404 to every caller that does not ask; login does. */
+class ProfileReadError extends NotFoundError {}
 
 export class AuthService {
   /**
@@ -21,7 +28,8 @@ export class AuthService {
       .eq('id', profileId)
       .single();
 
-    if (profileErr || !profile) {
+    if (profileErr && profileErr.code !== NO_ROW) throw new ProfileReadError('User profile not found');
+    if (!profile) {
       throw new NotFoundError('User profile not found');
     }
 
@@ -31,7 +39,8 @@ export class AuthService {
       .eq('profile_id', profileId)
       .single();
 
-    if (staffErr || !staff) {
+    if (staffErr && staffErr.code !== NO_ROW) throw new ProfileReadError('Staff authorization record not found');
+    if (!staff) {
       throw new NotFoundError('Staff authorization record not found');
     }
 
@@ -64,7 +73,8 @@ export class AuthService {
     };
     user: UserProfileResponse;
   }> {
-    const visitor = ipAddress ? createHash('sha256').update(ipAddress).digest('hex') : undefined;
+    const address = visitorAddress(ipAddress);
+    const visitor = address ? createHash('sha256').update(address).digest('hex') : undefined;
     const counted = await countSignInAttempt(payload.email, visitor);
     if (!counted.allowed) throw signInLimitedError(counted.retryAfterMinutes);
 
@@ -80,9 +90,12 @@ export class AuthService {
     }
 
     const userProfile = await this.getCurrentUser(data.user.id).catch((err) => {
+      if (err instanceof ProfileReadError || !(err instanceof NotFoundError)) {
+        logger.error('The staff record could not be read at sign-in');
+        throw new SignInCheckUnavailableError();
+      }
       // Not staff (a seller, for example): the same answer as a wrong password, and the counters stay, or this page
       // would tell a guesser that the password is right.
-      if (!(err instanceof NotFoundError)) throw err;
       logger.warn('Failed login attempt', { error: 'No staff record' });
       throw new UnauthorizedError(INVALID_LOGIN);
     });

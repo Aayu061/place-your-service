@@ -4,6 +4,7 @@ import { ESS_ACTOR_HEADER } from '../../middleware/essActor.js';
 import { getSupabaseClient } from '../../lib/supabase.js';
 import { sendError, sendSuccess } from '../../utils/apiResponse.js';
 import { UnauthorizedError } from '../../utils/errors.js';
+import { logger } from '../../utils/logger.js';
 import {
   SignInCheckUnavailableError,
   clearSignInAttempts,
@@ -38,14 +39,18 @@ essSignInRouter.post(
   }),
 );
 
-/** The email of a valid access token; anything else, a failed lookup included, is null. */
+/** The email of an access token, or null when Supabase refuses the token (4xx). Any other failure is a 503. */
 async function emailOfToken(token: string): Promise<string | null> {
   try {
     const { data, error } = await getSupabaseClient().auth.getUser(token);
-    return error ? null : data?.user?.email || null;
+    if (!error) return data?.user?.email || null;
+    const status = error.status ?? 0;
+    if (status >= 400 && status < 500 && status !== 429) return null;
   } catch {
-    return null;
+    // thrown: no answer at all, handled like an outage below
   }
+  logger.error('The session could not be checked after a sign-in');
+  throw new SignInCheckUnavailableError();
 }
 
 essSignInRouter.post(

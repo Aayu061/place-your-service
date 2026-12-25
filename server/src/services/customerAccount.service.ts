@@ -7,7 +7,7 @@ import { customerStatusFor } from '../domain/customerStatus.js';
 import { customerPortalService } from './customerPortal.service.js';
 import { emailOutboxService } from './email/emailOutbox.service.js';
 import { logActivity } from './audit.service.js';
-import { recordVisitorHit } from './visitorLimits.js';
+import { isClientIpHash, recordVisitorHit } from './visitorLimits.js';
 
 /**
  * S11: customer accounts on the ESS website (migration 20261125030000).
@@ -71,7 +71,7 @@ function codeHash(customerId: string, code: string): string {
 export function visitorKey(kind: 'code' | 'signin', clientIpHash: unknown): string {
   // A missing or malformed value does not switch the limit off: all such requests share one strict bucket, so
   // leaving the field out can never be a way round the per-visitor limit.
-  if (typeof clientIpHash !== 'string' || !/^[0-9a-f]{64}$/.test(clientIpHash)) return sha256(`portal:${kind}:ip:unknown`);
+  if (!isClientIpHash(clientIpHash)) return sha256(`portal:${kind}:ip:unknown`);
   return sha256(`portal:${kind}:ip:${clientIpHash}`);
 }
 

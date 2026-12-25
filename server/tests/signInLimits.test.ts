@@ -170,6 +170,8 @@ describe('counting sign-in tries', () => {
     };
     expect(await left(4 * MIN + 30_000)).toEqual({ allowed: false, retryAfterMinutes: 11 });
     expect(await left(14 * MIN + 50_000)).toEqual({ allowed: false, retryAfterMinutes: 1 });
+    // this server's clock a little behind the database's: never more than the window
+    expect(await left(-20_000)).toEqual({ allowed: false, retryAfterMinutes: 15 });
 
     // the window ends, or the row is deleted, between the count and the read
     const real = fake.rpc.getMockImplementation()!;
@@ -206,11 +208,36 @@ describe('after a good sign-in', () => {
       expect((await success('bogus', { clientIpHash: visitor(1) }, root)).status).toBe(401);
       expect((await success(undefined, { clientIpHash: visitor(1) }, root)).status).toBe(401);
     }
-    fake.getUser.mockRejectedValueOnce(new Error('network'));
-    expect((await success(TOKENS.owner, { clientIpHash: visitor(1) })).status).toBe(401);
     fake.getUser.mockResolvedValueOnce({ data: { user: { id: 'u-owner', email: '' } }, error: null });
     expect((await success(TOKENS.owner, { clientIpHash: visitor(1) })).status).toBe(401);
     expect(rows()).toEqual(before);
+  });
+});
+
+describe('success while the sign-in service is down', () => {
+  it.each([
+    ['a thrown error', () => fake.getUser.mockRejectedValueOnce(new Error(`network ${EMAIL} ${TOKENS.owner}`))],
+    ['no connection (status 0)', () => fake.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: `fetch failed ${EMAIL}`, status: 0 } })],
+    ['a 5xx answer', () => fake.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: 'bad gateway', status: 502 } })],
+    ['too many requests', () => fake.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: 'slow down', status: 429 } })],
+    ['an error without a status', () => fake.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: 'unknown' } })],
+  ])('%s -> 503 and a log line without token or email; nothing is cleared', async (_name, breakIt) => {
+    await tryTimes(3, 'u-owner@x', visitor(1));
+    const before = structuredClone(rows());
+    const crash = vi.spyOn(telemetryLogService, 'recordCrash');
+    breakIt();
+    const res = await success(TOKENS.owner, { clientIpHash: visitor(1) });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('SIGN_IN_CHECK_UNAVAILABLE');
+    expect(crash).not.toHaveBeenCalled();
+    expect(printed.join('\n')).toContain('The session could not be checked after a sign-in');
+    for (const secret of [EMAIL, TOKENS.owner, 'u-owner@x', visitor(1)]) expect(printed.join('\n')).not.toContain(secret);
+    expect(rows()).toEqual(before);
+  });
+
+  it('an ended session (400) is a bad token: 401', async () => {
+    fake.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: 'Auth session missing!', status: 400 } });
+    expect((await success(TOKENS.owner)).status).toBe(401);
   });
 });
 
@@ -268,6 +295,75 @@ describe('PYS /auth/login', () => {
     expect(bad.status).toBe(401);
     expect([good.status, good.body]).toEqual([bad.status, bad.body]);
     expect(hitsList()).toEqual([2, 2, 2]); // nothing cleared: that would show it too
+  });
+
+  /** Makes one table's `.single()` answer with this error (or throw it). */
+  const breakRead = (table: string, error: unknown, thrown = false) => {
+    const client = vi.mocked(getSupabaseClient)() as any;
+    const realFrom = client.from;
+    client.from = (t: string) => {
+      const b = realFrom(t);
+      if (t === table) b.single = async () => { if (thrown) throw error; return { data: null, error }; };
+      return b;
+    };
+  };
+
+  it.each([
+    ['profiles', false], ['staff', false], ['profiles', true], ['staff', true],
+  ])('a failed read of %s after the right password (thrown: %s) -> 503, not "wrong password"', async (table, thrown) => {
+    signInWithPassword.mockResolvedValue(right('u-ess'));
+    breakRead(table, thrown ? new Error('network ess@ess.test') : { code: '57014', message: 'statement timeout ess@ess.test' }, thrown);
+    const crash = vi.spyOn(telemetryLogService, 'recordCrash');
+    const res = await login('ess@ess.test');
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('SIGN_IN_CHECK_UNAVAILABLE');
+    expect(crash).not.toHaveBeenCalled();
+    const log = printed.join('\n');
+    expect(log).toContain('The staff record could not be read at sign-in');
+    expect(log).not.toContain('No staff record');
+    expect(JSON.stringify([fake.db.system_error_logs ?? [], log, res.body])).not.toMatch(/ess@ess\.test|203\.0\.113\.7/);
+  });
+
+  it.each(['profiles', 'staff'])('no row in %s (PGRST116) after the right password -> the wrong-password 401', async (table) => {
+    signInWithPassword.mockResolvedValue(right('u-ess'));
+    breakRead(table, { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' });
+    const res = await login('ess@ess.test');
+    expect(res.status).toBe(401);
+    expect(res.body.error.message).toBe('Invalid email or password. Please check your credentials.');
+    expect(printed.join('\n')).toContain('No staff record');
+  });
+
+  it.each([
+    { code: 'PGRST116', message: 'no rows' },
+    { code: '57014', message: 'timeout' },
+  ])('GET /auth/me answers as before (404) for a staff read error $code', async (error) => {
+    const { authService } = await import('../src/services/auth.service.js');
+    breakRead('staff', error);
+    await expect(authService.getCurrentUser('u-ess')).rejects.toMatchObject({ statusCode: 404, code: 'NOT_FOUND', message: 'Staff authorization record not found' });
+  });
+
+  // One email from two addresses: 3 rows when both are one visitor, 5 when they are two.
+  it.each([
+    ['two addresses in one /64', '2001:db8:1:2::1', '2001:db8:1:2:ffff:eeee:dddd:cccc', 3],
+    ['two /64s', '2001:db8:1:2::1', '2001:db8:1:3::1', 5],
+    ['compressed, full and upper case forms', '2001:db8::1', '2001:0DB8:0000:0000:0000:0000:0000:0002', 3],
+    ['"::" inside the first half', '2001:db8::5:0:0:0:1', '2001:db8:0:5::9', 3],
+    ['a zone id', 'fe80::1%eth0', 'fe80::2', 3],
+    ['::ffff: IPv4', '::ffff:1.2.3.4', '1.2.3.4', 3],
+    ['::ffff: IPv4 in hex', '::ffff:102:304', '1.2.3.4', 3],
+    ['::ffff: IPv4 written in full', '0:0:0:0:0:FFFF:0102:0304', '1.2.3.4', 3],
+    ['two ::ffff: IPv4 addresses', '::ffff:1.2.3.4', '::ffff:1.2.3.5', 5],
+    ['two IPv4 addresses', '1.2.3.4', '1.2.3.5', 5],
+  ])('visitor address: %s (%s, %s) -> %i rows', async (_name, a, b, count) => {
+    await login('ess@ess.test', 'x', a);
+    await login('ess@ess.test', 'x', b);
+    expect(rows()).toHaveLength(count);
+  });
+
+  it('visitor address: anything unreadable shares the "unknown" visitor', async () => {
+    for (const bad of ['garbage', '1.2.3.4%x', '999.1.1.1', '1:2:3']) await login('ess@ess.test', 'x', bad);
+    await countSignInAttempt('ess@ess.test', undefined);
+    expect(hitsList()).toEqual([5, 5, 5]);
   });
 
   it('a new staff password of 9 characters -> 422; signing in with an old 8 character one still works', async () => {
