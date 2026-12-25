@@ -229,6 +229,13 @@ essAdminRouter.post(
   validate({ params: enquiryLineParamSchema }),
   wrap(async (req, res) => sendSuccess(res, await enquiriesService.handoverEnquiry(staffListingActor(req.essActor!), staffScope(), String(req.params.lineId)))),
 );
+/* R2.4: hide the customer of a finished enquiry from its seller, for good. ESS keeps its own copy. */
+essAdminRouter.post(
+  '/enquiries/:lineId/remove-customer',
+  ...staff,
+  validate({ params: enquiryLineParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await enquiriesService.removeCustomer(staffListingActor(req.essActor!), staffScope(), String(req.params.lineId)))),
+);
 essAdminRouter.get(
   '/enquiries/:lineId/handover-text',
   ...staff,

@@ -5,7 +5,7 @@ import { outboxService } from '../outbox.service.js';
 import type { EnquiryCloseReason } from '../../validators/ess.validator.js';
 // Types only: listings.service imports essAdmin.service, which imports this module.
 import type { ListingActor } from './listings.service.js';
-import { applySellerFilter, assertInScope, resolveSellerFilter, type SellerScope } from './scope.js';
+import { applySellerFilter, assertInScope, requireStaffScope, resolveSellerFilter, type SellerScope } from './scope.js';
 import { actorKind } from './sellerUsers.service.js';
 import { dueState, type DueState } from './workingDays.js';
 import { canClose, canHandover, canQuote, canTransition, OPEN_LINE_STATUSES } from './lineRules.js';
@@ -20,6 +20,9 @@ import { buildHandoverText, handoverCustomer, handoverIncludesEmail, type Handov
 const ENQUIRY_LINE_STATUSES = ['QUOTE_PENDING', 'QUOTED', 'FULFILLED', 'CANCELLED'];
 
 const ENQUIRY_CHANGED = 'This enquiry changed, reload it.';
+
+/** Final: no action moves a line out of these, so a line stamped as "customer removed" cannot be worked on again. */
+const CLOSED_LINE_STATUSES = ['FULFILLED', 'CANCELLED'];
 
 /** An identical save queues a missing price email only this soon after the price was saved. */
 const REQUEUE_WINDOW_MS = 24 * 3600_000;
@@ -44,7 +47,7 @@ function addSellerNote(old: string | null, note: string): string {
 
 const ENQUIRY_LINE_COLUMNS =
   'id, intake_id, line_no, seller_id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, ' +
-  'seller_notified_at, seller_notified_by, close_reason, close_note, created_at';
+  'seller_notified_at, seller_notified_by, close_reason, close_note, customer_removed_at, created_at';
 const ENQUIRY_INTAKE_COLUMNS =
   'id, intake_number, tracking_code, kind, status, contact_name, contact_phone, contact_email, area, address_line, city, pincode, message, created_at, reviewed_at, privacy_notice_version';
 const SELLER_COLUMNS = 'id, seller_code, legal_name, trade_name, is_first_party, status';
@@ -54,7 +57,7 @@ const SELLER_COLUMNS = 'id, seller_code, legal_name, trade_name, is_first_party,
  * The street line and email are read for handoverCustomer, which decides whether any of them goes out.
  */
 const SELLER_LINE_COLUMNS =
-  'id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, seller_notified_at, close_reason';
+  'id, item_name, product_id, quantity, notes, line_status, price_snapshot, quote_total, quote_note, quoted_at, quoted_via, seller_notified_at, close_reason, customer_removed_at';
 const SELLER_INTAKE_COLUMNS =
   'intake_number, kind, status, contact_name, contact_phone, contact_email, area, address_line, city, pincode, message, created_at, reviewed_at, privacy_notice_version';
 
@@ -117,6 +120,8 @@ export interface EnquiryLine {
   closeReason: EnquiryCloseReason | null;
   /** A chase note while open; the close note once closed. */
   closeNote: string | null;
+  /** When ESS removed the customer from the seller's view; staff keep seeing the customer. */
+  customerRemovedAt: string | null;
   customer: { name: string; phone: string; email: string | null; area: string | null; city: string | null; pincode: string | null; message: string | null };
 }
 
@@ -139,7 +144,9 @@ export interface SellerEnquiryLine {
   /** OVERDUE or ESCALATE. */
   late: boolean;
   closeReason: EnquiryCloseReason | null;
-  /** null when not taken (D-CLOSED): the customer details disappear at once. */
+  /** ESS removed the customer's details (D-SOLD): customer, notes and quote.note are null for good. */
+  customerRemoved: boolean;
+  /** null when not taken (D-CLOSED: the details disappear at once) or removed. */
   customer: HandoverCustomer | null;
 }
 
@@ -225,6 +232,7 @@ class EnquiriesService {
         due: dueState({ approvedAt, sellerNotifiedAt: r.seller_notified_at ?? null, status: r.line_status, isFirstParty: seller.is_first_party }, nowIso),
         closeReason: r.close_reason ?? null,
         closeNote: r.close_note ?? null,
+        customerRemovedAt: r.customer_removed_at ?? null,
         customer: {
           name: intake.contact_name,
           phone: intake.contact_phone,
@@ -261,8 +269,9 @@ class EnquiriesService {
     const enquiries = rows.slice(0, SELLER_PAGE_SIZE).map((r): SellerEnquiryLine => {
       const intake = Array.isArray(r.intake) ? r.intake[0] : r.intake;
       const due = sellerDue(r, intake, nowIso);
-      // D-CLOSED: not taken hides the customer at once, and free text can name them.
-      const notTaken = r.line_status === 'CANCELLED';
+      // D-CLOSED: not taken hides the customer at once. D-SOLD: so does a removal by ESS. Free text can name them too.
+      const removed = r.customer_removed_at != null;
+      const hidden = removed || r.line_status === 'CANCELLED';
       return {
         lineId: r.id,
         intakeNumber: intake.intake_number,
@@ -271,14 +280,15 @@ class EnquiriesService {
         productId: r.product_id ?? null,
         productName: r.item_name,
         quantity: r.quantity,
-        notes: notTaken ? null : r.notes ?? null,
+        notes: hidden ? null : r.notes ?? null,
         status: r.line_status,
         listedPrice: r.price_snapshot?.total ?? null,
-        quote: r.quote_total != null ? { total: Number(r.quote_total), note: notTaken ? null : r.quote_note ?? null, at: r.quoted_at, via: r.quoted_via ?? null } : null,
+        quote: r.quote_total != null ? { total: Number(r.quote_total), note: hidden ? null : r.quote_note ?? null, at: r.quoted_at, via: r.quoted_via ?? null } : null,
         priceDueAt: r.line_status === 'QUOTE_PENDING' ? due.priceDueAt : null,
         late: due.flag === 'OVERDUE' || due.flag === 'ESCALATE',
         closeReason: r.close_reason ?? null,
-        customer: notTaken ? null : handoverCustomer(intake),
+        customerRemoved: removed,
+        customer: hidden ? null : handoverCustomer(intake),
       };
     });
     return { enquiries, page, hasMore: rows.length > SELLER_PAGE_SIZE };
@@ -548,6 +558,63 @@ class EnquiriesService {
       details: { lineId: line.id, sellerId: line.seller_id, lineCount: ids.length },
     });
     return { lineId: line.id, alreadySent: false, sellerNotifiedAt: now, lineIds: ids };
+  }
+
+  /**
+   * After a sale, ESS hides the customer from the seller's view for good: every line of THIS seller in THIS enquiry, all
+   * of them closed. Nothing is deleted and staff keep seeing the customer. There is no way back.
+   */
+  async removeCustomer(actor: ListingActor, scope: SellerScope, lineId: string): Promise<{ lineId: string; lineIds: string[]; removedAt: string }> {
+    requireStaffScope(scope, "remove a customer's details");
+    const { line, seller } = await this.loadEnquiryLine(scope, lineId);
+    const readLines = async () => {
+      const { data, error } = await getSupabaseClient()
+        .from('web_intake_items')
+        .select('id, line_status, seller_notified_at, customer_removed_at')
+        .eq('intake_id', line.intake_id)
+        .eq('seller_id', line.seller_id as string)
+        .eq('item_type', 'PRODUCT')
+        .in('line_status', ENQUIRY_LINE_STATUSES);
+      if (error) dbFail('load the enquiry lines', error);
+      return (data ?? []) as Array<{ id: string; line_status: string; seller_notified_at: string | null; customer_removed_at: string | null }>;
+    };
+    let lines = await readLines();
+    const handed = lines.find((l) => l.seller_notified_at);
+    if (seller.is_first_party || !handed) throw new ConflictError('This enquiry was not passed to a seller.');
+    if (lines.some((l) => !CLOSED_LINE_STATUSES.includes(l.line_status))) {
+      throw new ConflictError("Close this seller's other lines of this enquiry first.");
+    }
+    const earlier = lines.map((l) => l.customer_removed_at).filter((v): v is string => v != null).sort()[0];
+    if (lines.some((l) => l.customer_removed_at == null)) {
+      const now = new Date().toISOString();
+      // One statement for all the lines; a line another call stamped first keeps its time.
+      const { data: stamped, error } = await getSupabaseClient()
+        .from('web_intake_items')
+        .update({ customer_removed_at: earlier ?? now, customer_removed_by: profileOf(actor), updated_at: now })
+        .eq('intake_id', line.intake_id)
+        .eq('seller_id', line.seller_id as string)
+        .eq('item_type', 'PRODUCT')
+        .in('line_status', CLOSED_LINE_STATUSES)
+        .is('customer_removed_at', null)
+        .select('id');
+      if (error) dbFail("remove the customer's details", error);
+      const lineCount = ((stamped ?? []) as unknown[]).length;
+      // One row per removal, straight after the write so a later failure does not lose it.
+      if (earlier === undefined && lineCount > 0) {
+        await logActivity({
+          ...activityActor(actor, { seller_id: line.seller_id, seller_notified_at: handed.seller_notified_at }),
+          action: 'ESS_ENQUIRY_CUSTOMER_REMOVED',
+          entityType: 'WEB_INTAKE',
+          entityId: line.intake_id,
+          details: { lineId: line.id, lineCount },
+        });
+      }
+      lines = await readLines();
+      // Never a success while one of the lines still shows the customer.
+      if (lines.some((l) => l.customer_removed_at == null)) throw new ConflictError(ENQUIRY_CHANGED);
+    }
+    const removedAt = lines.map((l) => l.customer_removed_at as string).sort()[0];
+    return { lineId: line.id, lineIds: lines.map((l) => l.id), removedAt };
   }
 
   /**

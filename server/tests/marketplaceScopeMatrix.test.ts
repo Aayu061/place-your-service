@@ -465,6 +465,7 @@ const MATRIX: MatrixRow[] = [
 const STAFF_ONLY: Record<string, string> = {
   'sellersService.create': 'adds a seller: requireStaffScope refuses a SELLER scope (403) before any read or write',
   'sellersService.createFromRequest': 'adds a seller from a dealer request: requireStaffScope refuses a SELLER scope (403) first',
+  'enquiriesService.removeCustomer': "ESS staff hide a customer from a seller's view: requireStaffScope refuses a SELLER scope (403) first",
   'listingsService.approve': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
   'listingsService.reject': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
   'listingsService.closeDraft': "ESS Admin closes a seller's unsent draft: refused for any actor without ESS_ADMIN (403) before any read or write",
@@ -613,6 +614,10 @@ describe('staff-only actions refuse a seller login before touching anything', ()
   it('sellersService.createFromRequest with a SELLER scope → ForbiddenError, nothing read or written', async () => {
     await expect(sellersService.createFromRequest(adminActor, SCOPE_S, 'intake-1', input, { confirmDuplicateGstin: false })).rejects.toBeInstanceOf(ForbiddenError);
     expect(db.sellers).toHaveLength(2);
+    expect(touched).toEqual({ read: [], written: [] });
+  });
+  it('enquiriesService.removeCustomer with a SELLER scope → ForbiddenError, nothing read or written', async () => {
+    await expect(enquiriesService.removeCustomer(staffListingActor(actor), SCOPE_S, 'line-S1')).rejects.toBeInstanceOf(ForbiddenError);
     expect(touched).toEqual({ read: [], written: [] });
   });
   it('listingsService.approve / reject by a non-admin actor → ForbiddenError, nothing written', async () => {

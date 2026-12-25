@@ -45,6 +45,7 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'POST /enquiries/:lineId/handover': 'staff',
   'GET /enquiries/:lineId/handover-text': 'staff',
   'POST /enquiries/:lineId/note': 'staff',
+  'POST /enquiries/:lineId/remove-customer': 'staff',
   'GET /users': 'admin',
   'POST /users': 'admin',
   'DELETE /users/:id': 'admin',
