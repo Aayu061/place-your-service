@@ -44,6 +44,8 @@ const SELLER_ACCESS: string[] = [
   'GET /change-requests',
   'POST /change-requests',
 ];
+/** R2.5: signed, no session. Counting sign-in tries: exactly these two routes answer without a seller session. */
+const SIGNED_NO_SESSION = ['POST /sign-in/attempt', 'POST /sign-in/success'];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
 const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);
 /** The two R2.1 routes a person reaches before the first password and while the seller is not active. */
@@ -124,7 +126,7 @@ describe('router-level switch and signature (T2-1)', () => {
 describe('seller route access table', () => {
   it('every route is in the table and every table entry has a route', () => {
     const routes = walk((essSellerRouter as any).stack).sort();
-    expect(routes).toEqual([...SELLER_ACCESS].sort());
+    expect(routes).toEqual([...SELLER_ACCESS, ...SIGNED_NO_SESSION].sort());
     expect(new Set(routes).size).toBe(routes.length);
   });
 
@@ -175,6 +177,29 @@ describe('seller route access table', () => {
       expect(res.body.error.code).toBe('SELLER_PORTAL_DISABLED');
       expect(fake.getUser).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('signed, no session: the two sign-in routes (R2.5)', () => {
+  it.each(SIGNED_NO_SESSION)('%s: unsigned -> 401, without seller:access -> 403, switch off -> 503', async (key) => {
+    const [method, path] = key.split(' ');
+    expect((await send(method, path, { signed: false, token: TOKENS.owner })).status).toBe(401);
+    fake.db.integration_client_keys[0].integration_clients.scopes = ['admin:access'];
+    integrationService.clearCache();
+    expect((await send(method, path, { token: TOKENS.owner })).status).toBe(403);
+    fake.db.integration_client_keys[0].integration_clients.scopes = ['seller:access'];
+    integrationService.clearCache();
+    vi.stubEnv('SELLER_PORTAL_ENABLED', 'false');
+    expect((await send(method, path, { token: TOKENS.owner })).status).toBe(503);
+    expect(fake.getUser).not.toHaveBeenCalled();
+  });
+
+  it('attempt never looks at a session; success needs a valid token but no seller membership', async () => {
+    expect((await send('POST', '/sign-in/attempt', { token: 'bogus' })).status).toBe(422); // the body has no email
+    expect(fake.getUser).not.toHaveBeenCalled();
+    expect((await send('POST', '/sign-in/success')).status).toBe(401);
+    expect((await send('POST', '/sign-in/success', { token: 'bogus' })).status).toBe(401);
+    expect((await send('POST', '/sign-in/success', { token: TOKENS.revoked })).status).toBe(200);
   });
 });
 

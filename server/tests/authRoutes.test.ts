@@ -160,6 +160,7 @@ describe('Auth Routes API (/api/v1/auth)', () => {
 
     it('returns 401 UNAUTHORIZED when credentials are invalid', async () => {
       const mockSupabase = {
+        rpc: vi.fn().mockResolvedValue({ data: 1, error: null }), // R2.5: the sign-in try is counted first
         auth: {
           signInWithPassword: vi.fn().mockResolvedValue({
             data: { session: null, user: null },
@@ -185,6 +186,7 @@ describe('Auth Routes API (/api/v1/auth)', () => {
 
     it('returns 200 OK with session and user profile when credentials are valid', async () => {
       const mockSupabase = {
+        rpc: vi.fn().mockResolvedValue({ data: 1, error: null }), // R2.5: the sign-in try is counted first
         auth: {
           signInWithPassword: vi.fn().mockResolvedValue({
             data: {
@@ -262,6 +264,7 @@ describe('Auth Routes API (/api/v1/auth)', () => {
       } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>;
 
       const serviceClientMock = {
+        rpc: vi.fn().mockResolvedValue({ data: 1, error: null }), // R2.5: the sign-in try is counted first
         auth: {
           signInWithPassword: vi.fn(),
         },

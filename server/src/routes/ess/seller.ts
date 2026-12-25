@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { essSignInRouter } from './signIn.js';
 import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
 import { requireSellerUser, sellerScopeOf } from '../../middleware/sellerActor.js';
 import { validate } from '../../middleware/validate.js';
@@ -42,6 +43,7 @@ import {
 /**
  * S14 R2.1: the seller area (/api/v1/ess/seller). Every route needs the ESS server's signed request (scope
  * seller:access) AND a signed-in seller user (X-PYS-Actor-Token). The seller id always comes from req.sellerActor.
+ * Only the two /sign-in routes (R2.5) need no seller session.
  * Off (SELLER_PORTAL_ENABLED) every route answers 503. Every response is no-store.
  */
 export const essSellerRouter = Router();
@@ -71,6 +73,8 @@ essSellerRouter.use((_req, res, next) => {
   }
   next();
 });
+
+essSellerRouter.use('/sign-in', essSignInRouter);
 
 essSellerRouter.get(
   '/me',

@@ -24,6 +24,24 @@ export interface FakeDb {
 const HOUR = 3_600_000;
 const nowIso = () => new Date().toISOString();
 
+/** Mirrors public.record_portal_visitor_hit (also used by sellerFakeDb). */
+export function recordPortalVisitorHit(db: Record<string, Row[]>, { p_key_hash, p_window_minutes }: Row): number {
+  const rows = (db.customer_portal_visitor_limits ??= []);
+  const now = Date.now();
+  let r = rows.find((x) => x.key_hash === p_key_hash);
+  if (!r) {
+    r = { key_hash: p_key_hash, hits: 0, window_started_at: new Date(now).toISOString() };
+    rows.push(r);
+  }
+  if (new Date(r.window_started_at).getTime() <= now - p_window_minutes * 60_000) {
+    r.hits = 0;
+    r.window_started_at = new Date(now).toISOString();
+  }
+  r.hits += 1;
+  r.updated_at = new Date(now).toISOString();
+  return r.hits;
+}
+
 export function createFakeDb(initial: Record<string, Row[]>): FakeDb {
   const db = initial;
   let idSeq = 0;
@@ -168,23 +186,7 @@ export function createFakeDb(initial: Record<string, Row[]>): FakeDb {
       acct.signin_locked_until = new Date(Date.now() + p_lock_hours * HOUR).toISOString();
       return true;
     },
-    /** Mirrors public.record_portal_visitor_hit. */
-    record_portal_visitor_hit({ p_key_hash, p_window_minutes }) {
-      const rows = (db.customer_portal_visitor_limits ??= []);
-      const now = Date.now();
-      let r = rows.find((x) => x.key_hash === p_key_hash);
-      if (!r) {
-        r = { key_hash: p_key_hash, hits: 0, window_started_at: new Date(now).toISOString() };
-        rows.push(r);
-      }
-      if (new Date(r.window_started_at).getTime() <= now - p_window_minutes * 60_000) {
-        r.hits = 0;
-        r.window_started_at = new Date(now).toISOString();
-      }
-      r.hits += 1;
-      r.updated_at = new Date(now).toISOString();
-      return r.hits;
-    },
+    record_portal_visitor_hit: (args) => recordPortalVisitorHit(db, args),
     complete_email_delivery({ p_delivery_id, p_succeeded, p_transport, p_provider_message_id, p_error, p_retryable }) {
       const d = (db.email_deliveries ?? []).find((x) => x.id === p_delivery_id);
       if (!d) return null;

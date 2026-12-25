@@ -11,6 +11,7 @@ import { sellerChangeRequestsService } from '../../services/marketplace/sellerCh
 import { staffScope } from '../../services/marketplace/scope.js';
 import { adminSellersRouter } from './adminSellers.js';
 import { adminListingsRouter } from './adminListings.js';
+import { essSignInRouter } from './signIn.js';
 import { productPhotoStorage } from '../../services/mediaStorage.service.js';
 import { deleteProductPhoto } from '../../services/productPhotos.service.js';
 import { AppError } from '../../utils/errors.js';
@@ -46,6 +47,7 @@ import {
  * server (scope admin:access) AND the signed-in person's session (X-PYS-Actor-Token) with an
  * ESS role. ESS Staff: overview, leads, products, content drafts. ESS Admin: also publishing,
  * business/legal content, what the website shows, service areas and users.
+ * Only the two /sign-in routes (S14 R2.5) need no session: the signed request alone.
  */
 export const essAdminRouter = Router();
 
@@ -72,6 +74,8 @@ essAdminRouter.use((_req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
+
+essAdminRouter.use('/sign-in', requireIntegrationClient('admin:access'), essSignInRouter);
 
 essAdminRouter.get('/me', ...staff, wrap(async (req, res) => sendSuccess(res, essAdminService.me(req.essActor!))));
 

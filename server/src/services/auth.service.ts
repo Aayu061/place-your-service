@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto';
 import { getSupabaseClient, createAuthClient } from '../lib/supabase.js';
 import { UserProfileResponse, UserRole } from '../types/index.js';
 import { NotFoundError, BadRequestError, UnauthorizedError, ForbiddenError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
+import { clearSignInAttempts, countSignInAttempt, signInLimitedError } from './signInLimits.service.js';
+
+const INVALID_LOGIN = 'Invalid email or password. Please check your credentials.';
 
 export class AuthService {
   /**
@@ -46,6 +50,7 @@ export class AuthService {
 
   /**
    * Authenticates user via Supabase Auth and returns JWT token & user profile details.
+   * Every try is counted first, under the same email counters as the website's sign-in pages (S14 R2.5).
    */
   public async login(
     payload: { email: string; password: string },
@@ -59,6 +64,10 @@ export class AuthService {
     };
     user: UserProfileResponse;
   }> {
+    const visitor = ipAddress ? createHash('sha256').update(ipAddress).digest('hex') : undefined;
+    const counted = await countSignInAttempt(payload.email, visitor);
+    if (!counted.allowed) throw signInLimitedError(counted.retryAfterMinutes);
+
     const authClient = createAuthClient();
     const { data, error } = await authClient.auth.signInWithPassword({
       email: payload.email,
@@ -67,15 +76,24 @@ export class AuthService {
 
     if (error || !data.session || !data.user) {
       logger.warn('Failed login attempt', { error: error?.message });
-      throw new UnauthorizedError('Invalid email or password. Please check your credentials.');
+      throw new UnauthorizedError(INVALID_LOGIN);
     }
 
-    const userProfile = await this.getCurrentUser(data.user.id);
+    const userProfile = await this.getCurrentUser(data.user.id).catch((err) => {
+      // Not staff (a seller, for example): the same answer as a wrong password, and the counters stay, or this page
+      // would tell a guesser that the password is right.
+      if (!(err instanceof NotFoundError)) throw err;
+      logger.warn('Failed login attempt', { error: 'No staff record' });
+      throw new UnauthorizedError(INVALID_LOGIN);
+    });
 
     if (!userProfile.isActive) {
       logger.warn('Inactive user attempted login', { userId: data.user.id });
       throw new ForbiddenError('Account is inactive. Please contact the system administrator.');
     }
+
+    // The password was right: a counter that could not be cleared (already logged) must not stop the sign-in.
+    await clearSignInAttempts(payload.email, visitor).catch(() => undefined);
 
     await logActivity({
       actorProfileId: userProfile.profileId,

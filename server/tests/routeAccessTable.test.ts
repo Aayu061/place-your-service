@@ -81,6 +81,9 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'PUT /products/:id/display-order': 'admin',
 };
 
+/** S14 R2.5: signed, no session. Counting sign-in tries: exactly these two routes answer without an ESS session. */
+const SIGNED_NO_SESSION = ['POST /sign-in/attempt', 'POST /sign-in/success'];
+
 /* ------------------------------------------------------------------ walk the Express 4 router */
 function mountPath(layer: any): string {
   const src: string = layer.regexp?.source ?? '';
@@ -111,7 +114,7 @@ let db: Record<string, Row[]>;
 
 function query(table: string) {
   const filters: Array<(r: Row) => boolean> = [];
-  let op: 'select' | 'insert' | 'update' = 'select';
+  let op: 'select' | 'insert' | 'update' | 'delete' = 'select';
   let payload: any = null;
   const rows = () => (db[table] ??= []);
   const run = async () => {
@@ -122,12 +125,14 @@ function query(table: string) {
     }
     const matched = rows().filter((r) => filters.every((f) => f(r)));
     if (op === 'update') matched.forEach((r) => Object.assign(r, payload));
+    if (op === 'delete') db[table] = rows().filter((r) => !matched.includes(r));
     return { data: matched, error: null };
   };
   const b: any = {
     select: () => b,
     insert: (p: any) => ((op = 'insert'), (payload = p), b),
     update: (p: any) => ((op = 'update'), (payload = p), b),
+    delete: () => ((op = 'delete'), b),
     eq: (c: string, v: any) => (c.includes('.') ? b : (filters.push((r) => r[c] === v), b)),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),
@@ -194,7 +199,7 @@ describe('X-07 ESS admin route access table', () => {
   const routes = walk((essAdminRouter as any).stack).sort();
 
   it('every route is in the table and every table entry has a route', () => {
-    expect(routes).toEqual(Object.keys(ACCESS).sort());
+    expect(routes).toEqual([...Object.keys(ACCESS), ...SIGNED_NO_SESSION].sort());
     expect(new Set(routes).size).toBe(routes.length);
   });
 
@@ -217,5 +222,20 @@ describe('X-07 ESS admin route access table', () => {
         expect((await send(method, path, { signed: true, token: 'staff-token' })).status).toBe(403);
       });
     }
+  });
+
+  it.each(SIGNED_NO_SESSION)('%s (signed, no session): unsigned -> 401, without admin:access -> 403', async (key) => {
+    const [method, path] = key.split(' ');
+    expect((await send(method, path, { signed: false, token: 'admin-token' })).status).toBe(401);
+    db.integration_client_keys[0].integration_clients.scopes = ['seller:access'];
+    integrationService.clearCache();
+    expect((await send(method, path, { signed: true, token: 'admin-token' })).status).toBe(403);
+  });
+
+  it('attempt never looks at a session; success needs a valid token but no ESS role', async () => {
+    expect((await send('POST', '/sign-in/attempt', { signed: true, token: 'bogus' })).status).toBe(422); // no email sent
+    expect((await send('POST', '/sign-in/success', { signed: true })).status).toBe(401);
+    expect((await send('POST', '/sign-in/success', { signed: true, token: 'bogus' })).status).toBe(401);
+    expect((await send('POST', '/sign-in/success', { signed: true, token: 'nobody-token' })).status).toBe(200);
   });
 });

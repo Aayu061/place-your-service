@@ -664,6 +664,7 @@ describe('Technician Management API (/api/v1/technicians)', () => {
     });
 
     it('25. Technicians cannot authenticate or obtain session tokens (not auth users)', async () => {
+      mockSupabase.rpc = vi.fn(async () => ({ data: 1, error: null })); // R2.5: the sign-in try is counted first
       // Technicians are not registered in Supabase auth; attempting login with technician email fails
       const res = await request(app)
         .post('/api/v1/auth/login')
