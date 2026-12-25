@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   AlertCircle,
-  RotateCcw,
   Camera,
   Trash2,
 } from 'lucide-react';
@@ -18,6 +17,7 @@ import {
   BREAKDOWN_REPAIR_TYPES,
   getBreakdownCategoryLabel,
 } from '@/domain/breakdownTypes';
+import { SignaturePad } from './SignaturePad';
 
 export interface TechnicianServiceReportFormProps {
   scheduleId: string;
@@ -68,9 +68,9 @@ export function TechnicianServiceReportForm({
 
   // Customer Sign-off
   const [customerRep, setCustomerRep] = useState('');
-  const [isDigitallySigned, setIsDigitallySigned] = useState(false);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [isDrawing, setIsDrawing] = useState(false);
+  // The signature picture itself. "Digitally signed" is true only while there is one.
+  const [signature, setSignature] = useState<string | null>(null);
+  const isDigitallySigned = signature !== null;
 
   // Photo Evidence
   const [beforePhoto, setBeforePhoto] = useState<string | null>(null);
@@ -191,6 +191,7 @@ export function TechnicianServiceReportForm({
         if (draft.paymentReference) setPaymentReference(draft.paymentReference);
         if (draft.beforePhoto) setBeforePhoto(draft.beforePhoto);
         if (draft.afterPhoto) setAfterPhoto(draft.afterPhoto);
+        if (draft.signature) setSignature(draft.signature);
         setHasRecoveredDraft(true);
       }
     } catch {
@@ -222,11 +223,17 @@ export function TechnicianServiceReportForm({
         beforePhoto,
         afterPhoto,
       };
-      localStorage.setItem(`pys_draft_report_${scheduleId}`, JSON.stringify(draft));
+      const key = `pys_draft_report_${scheduleId}`;
+      try {
+        localStorage.setItem(key, JSON.stringify({ ...draft, signature }));
+      } catch {
+        // No room for the picture: still save everything else.
+        localStorage.setItem(key, JSON.stringify(draft));
+      }
     } catch {
       /* ignore localStorage quota/access errors */
     }
-  }, [scheduleId, isLoading, reportNumber, reportedDate, startTime, endTime, selectedAssetId, assistantName, performedServiceType, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep, paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto]);
+  }, [scheduleId, isLoading, reportNumber, reportedDate, startTime, endTime, selectedAssetId, assistantName, performedServiceType, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep, paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto, signature]);
 
   const handleClearDraft = () => {
     try {
@@ -248,6 +255,8 @@ export function TechnicianServiceReportForm({
         if (loadedReport) {
           setExistingReport(loadedReport);
           setIsReadOnly(true);
+          // A signature left in an old draft does not belong to the report already on the server.
+          setSignature(null);
           setReportNumber(loadedReport.reportNumber || loadedReport.report_number || '');
           setReportedDate(loadedReport.serviceDate || loadedReport.service_date || schedule.scheduled_date || '');
           setCustomerRep(loadedReport.customerRepresentative || loadedReport.customer_representative || schedule.customers?.name || '');
@@ -334,54 +343,6 @@ export function TechnicianServiceReportForm({
       });
   }, [scheduleId, onBack]);
 
-  // Touch signature canvas handlers
-  const startDrawing = (e: React.MouseEvent | React.TouchEvent) => {
-    setIsDrawing(true);
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = 'touches' in e ? e.touches[0].clientX - rect.left : e.clientX - rect.left;
-    const y = 'touches' in e ? e.touches[0].clientY - rect.top : e.clientY - rect.top;
-
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 2.5;
-    ctx.lineCap = 'round';
-  };
-
-  const draw = (e: React.MouseEvent | React.TouchEvent) => {
-    if (!isDrawing) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = 'touches' in e ? e.touches[0].clientX - rect.left : e.clientX - rect.left;
-    const y = 'touches' in e ? e.touches[0].clientY - rect.top : e.clientY - rect.top;
-
-    ctx.lineTo(x, y);
-    ctx.stroke();
-    setIsDigitallySigned(true);
-  };
-
-  const stopDrawing = () => {
-    setIsDrawing(false);
-  };
-
-  const clearSignature = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    setIsDigitallySigned(false);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!job) return;
@@ -428,11 +389,6 @@ export function TechnicianServiceReportForm({
       setIsSubmitting(true);
       setError(null);
 
-      let signatureDataUrl: string | null = null;
-      if (canvasRef.current && isDigitallySigned) {
-        signatureDataUrl = canvasRef.current.toDataURL('image/png');
-      }
-
       const payload = {
         scheduleId,
         manualReportNumber: reportNumber.trim(),
@@ -448,7 +404,7 @@ export function TechnicianServiceReportForm({
         customerAcknowledgement: isDigitallySigned
           ? 'Digitally Signed by Customer on Field Device'
           : 'Confirmed on-site by Customer Representative',
-        signatureDataUrl,
+        signatureDataUrl: signature,
         beforePhotoUrl: beforePhoto,
         afterPhotoUrl: afterPhoto,
         paymentCollected,
@@ -1811,70 +1767,7 @@ export function TechnicianServiceReportForm({
             </div>
 
             {/* Signature Box */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Customer Digital Signature</label>
-                <button
-                  type="button"
-                  onClick={clearSignature}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontSize: '11px',
-                    color: 'var(--text-secondary)',
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <RotateCcw size={12} />
-                  <span>Clear</span>
-                </button>
-              </div>
-
-              <div
-                style={{
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: '#ffffff',
-                  overflow: 'hidden',
-                  touchAction: 'none',
-                  position: 'relative',
-                  boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.06)',
-                }}
-              >
-                <canvas
-                  ref={canvasRef}
-                  width={340}
-                  height={140}
-                  onMouseDown={startDrawing}
-                  onMouseMove={draw}
-                  onMouseUp={stopDrawing}
-                  onTouchStart={startDrawing}
-                  onTouchMove={draw}
-                  onTouchEnd={stopDrawing}
-                  style={{ width: '100%', height: '140px', cursor: 'crosshair', display: 'block' }}
-                />
-                {!isDigitallySigned && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      pointerEvents: 'none',
-                      color: '#94a3b8',
-                      fontSize: 'var(--text-xs)',
-                      fontStyle: 'italic',
-                    }}
-                  >
-                    Customer sign with finger here
-                  </div>
-                )}
-              </div>
-            </div>
+            <SignaturePad value={signature} onChange={setSignature} />
 
             {/* Final Submit Button */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px' }}>
