@@ -25,7 +25,8 @@ export class SignInCheckUnavailableError extends AppError {
 
 /**
  * True when Supabase itself refused the credentials or token (4xx, but not "too many requests"). Anything else (no
- * status, no connection, 429, 5xx) is an outage: it says nothing about what was sent.
+ * status, no connection, 429, 5xx) is an outage: it says nothing about what was sent. A 401 or 403 can also mean that
+ * the server's own key is wrong, so callers log the status (only that: never the message, email or token).
  */
 export function isSupabaseRefusal(error: { status?: number }): boolean {
   const status = error.status ?? 0;

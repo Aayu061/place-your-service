@@ -96,7 +96,7 @@ export class AuthService {
     const { data, error } = answer;
 
     if (error || !data.session || !data.user) {
-      logger.warn('Failed login attempt');
+      logger.warn('Failed login attempt', { supabaseStatus: error?.status });
       throw new UnauthorizedError(INVALID_LOGIN);
     }
 

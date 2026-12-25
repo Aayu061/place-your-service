@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { essSignInRouter } from './signIn.js';
 import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
 import { requireSellerUser, sellerScopeOf } from '../../middleware/sellerActor.js';
+import { signInVisitorLimiter } from '../../middleware/sellerLimits.js';
 import { validate } from '../../middleware/validate.js';
 import { sendError, sendSuccess } from '../../utils/apiResponse.js';
 import { AppError, BadRequestError, NotFoundError } from '../../utils/errors.js';
@@ -66,6 +67,7 @@ const firstAccess = { allowBeforePasswordChange: true, allowSuspended: true } as
 // Every route, now and later, needs the signed ESS request, and then the switch: off, every path under /seller answers
 // 503 before any session lookup (requireSellerUser keeps its own check as a backstop).
 essSellerRouter.use(signed);
+essSellerRouter.use('/sign-in', signInVisitorLimiter); // before the switch: staff sign-ins share the address count
 essSellerRouter.use((_req, res, next) => {
   if (!isSellerPortalEnabled()) {
     sendError(res, 503, 'SELLER_PORTAL_DISABLED', 'The seller area is not available yet.');

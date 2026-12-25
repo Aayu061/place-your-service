@@ -1,5 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
+import { signInVisitorLimiter } from '../../middleware/sellerLimits.js';
 import { requireEssRole } from '../../middleware/essActor.js';
 import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
@@ -75,7 +76,7 @@ essAdminRouter.use((_req, res, next) => {
   next();
 });
 
-essAdminRouter.use('/sign-in', requireIntegrationClient('admin:access'), essSignInRouter);
+essAdminRouter.use('/sign-in', requireIntegrationClient('admin:access'), signInVisitorLimiter, essSignInRouter);
 
 essAdminRouter.get('/me', ...staff, wrap(async (req, res) => sendSuccess(res, essAdminService.me(req.essActor!))));
 

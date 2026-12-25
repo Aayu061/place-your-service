@@ -16,8 +16,9 @@ import { signInAttemptSchema, signInSuccessSchema } from '../../validators/ess.v
 
 /**
  * S14 R2.5: the website asks here before each password check and reports a good sign-in after it. Mounted at /sign-in on
- * the seller and the admin router, each BEHIND its own signature check (and the seller switch). These two routes are the
- * only ones there that need no user session.
+ * the seller and the admin router, each BEHIND its own signature check and the per-visitor request limit
+ * (sellerLimits.ts), and on the seller router the seller switch. These two routes are the only ones there that need no
+ * user session.
  */
 export const essSignInRouter = Router();
 
@@ -45,7 +46,10 @@ async function emailOfToken(token: string): Promise<string | null> {
   try {
     const { data, error } = await getSupabaseClient().auth.getUser(token);
     if (!error) return data?.user?.email || null;
-    if (isSupabaseRefusal(error)) return null;
+    if (isSupabaseRefusal(error)) {
+      logger.warn('The session was refused after a sign-in', { supabaseStatus: error.status });
+      return null;
+    }
   } catch {
     // thrown: no answer at all, handled like an outage below
   }

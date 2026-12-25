@@ -39,7 +39,7 @@ const envSchema = z.object({
   SELLER_RATE_LIMIT_WRITES: z.coerce.number().int().positive().default(60),
   SELLER_RATE_LIMIT_UPLOADS: z.coerce.number().int().positive().default(30),
   SELLER_UPLOAD_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(3600000), // 1 hour
-  // The two signed sign-in paths, per calling address, in RATE_LIMIT_WINDOW_MS.
+  // The sign-in paths, in RATE_LIMIT_WINDOW_MS: per visitor for signed calls, per calling address for all others.
   SIGN_IN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
   M2M_API_KEY: z.string().min(16).optional(),
   // Signs technician portal tokens. Must be at least 32 characters in production. It is not

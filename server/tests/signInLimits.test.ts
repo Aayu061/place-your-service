@@ -239,6 +239,14 @@ describe('success while the sign-in service is down', () => {
     fake.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: 'Auth session missing!', status: 400 } });
     expect((await success(TOKENS.owner)).status).toBe(401);
   });
+
+  it("a refusal logs Supabase's status (401 = the server's own key), and no message, email or token", async () => {
+    fake.getUser.mockResolvedValueOnce({ data: { user: null }, error: { message: `RAW Invalid API key ${EMAIL}`, status: 401 } });
+    expect((await success(TOKENS.owner, { clientIpHash: visitor(1) })).status).toBe(401);
+    const log = printed.join('\n');
+    expect(log).toContain('"supabaseStatus":401');
+    for (const secret of ['RAW', EMAIL, TOKENS.owner, visitor(1)]) expect(log).not.toContain(secret);
+  });
 });
 
 describe('PYS /auth/login', () => {
@@ -317,12 +325,14 @@ describe('PYS /auth/login', () => {
     expect(hitsList()).toEqual([1, 1, 1]); // the try stays counted
   });
 
-  it('a refusal by Supabase stays the same 401, and its text is not logged', async () => {
-    signInWithPassword.mockResolvedValue(failed({ message: 'RAW Invalid login credentials', status: 400 }));
+  it.each([400, 401, 403])('a refusal by Supabase (%i) stays the same 401; the log has its status, not its text', async (status) => {
+    signInWithPassword.mockResolvedValue(failed({ message: 'RAW Invalid login credentials ess@ess.test', status }));
     const res = await login('ess@ess.test');
     expect(res.status).toBe(401);
     expect(res.body.error.message).toBe('Invalid email or password. Please check your credentials.');
-    expect(printed.join('\n')).not.toContain('RAW');
+    const log = printed.join('\n');
+    expect(log).toContain(`"supabaseStatus":${status}`);
+    for (const secret of ['RAW', 'ess@ess.test', 'oldpass8']) expect(log).not.toContain(secret);
   });
 
   /** Makes one table's `.single()` answer with this error (or throw it). */
