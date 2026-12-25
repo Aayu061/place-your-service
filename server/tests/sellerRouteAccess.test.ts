@@ -35,6 +35,10 @@ const SELLER_ACCESS: string[] = [
   'POST /enquiries/:lineId/close',
   // R2.4: what was done on the seller's account (falls into the listing rules: readable while not active)
   'GET /activity',
+  // R2.4: the seller's messages (listing rules: readable while not active, marking read is a write)
+  'GET /notifications',
+  'POST /notifications/:id/read',
+  'POST /notifications/read',
 ];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
 const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);
@@ -42,10 +46,13 @@ const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote
 const FIRST_ACCESS = new Set(['GET /me', 'POST /password']);
 const LISTING_ROUTES = SELLER_ACCESS.filter((k) => !FIRST_ACCESS.has(k) && !ENQUIRY_ROUTES.has(k) && k !== 'GET /overview');
 
+const MESSAGE_ID = '0b000000-0000-4000-8000-000000000001';
+
 /** A concrete path: :id becomes a product or revision of the given seller (sel-1 unless said), :lineId an enquiry line. */
 function concrete(path: string, seller: 'acme' | 'susp' = 'acme'): string {
   return path
     .replace(':lineId', 'line-1')
+    .replace('/notifications/:id', `/notifications/${MESSAGE_ID}`)
     .replace('/listings/:id', `/listings/${seller === 'acme' ? LISTING.acmeRevision : LISTING.suspRevision}`)
     .replace('/products/:id', `/products/${seller === 'acme' ? LISTING.acmeProduct : LISTING.suspProduct}`);
 }
@@ -167,9 +174,9 @@ describe('seller route access table', () => {
   });
 });
 
-/** Everything a write could touch: the two listing tables, the enquiry lines and events, the audit log and the photo storage (upload links). */
+/** Everything a write could touch: the two listing tables, the enquiry lines and events, the messages, the audit log and the photo storage (upload links). */
 const writable = () =>
-  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, i: fake.db.web_intake_items, e: fake.db.outbound_events, u: fake.storage.createSignedUploadUrl.mock.calls });
+  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, i: fake.db.web_intake_items, e: fake.db.outbound_events, n: fake.db.seller_notifications, u: fake.storage.createSignedUploadUrl.mock.calls });
 
 describe('seller listing routes: first password and non-active sellers (R2.2)', () => {
   describe.each(LISTING_ROUTES)('%s', (key) => {

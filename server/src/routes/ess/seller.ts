@@ -14,15 +14,19 @@ import { logger } from '../../utils/logger.js';
 import { sellerPasswordSchema } from '../../validators/sellerPortal.validator.js';
 import {
   enquiryLineParamSchema,
+  notificationIdParamSchema,
   productIdParamSchema,
   productPhotoUploadSchema,
   sellerActivityQuerySchema,
   sellerEnquiriesQuerySchema,
   sellerEnquiryCloseSchema,
   sellerEnquiryQuoteSchema,
+  sellerNotificationsQuerySchema,
+  sellerNotificationsReadSchema,
 } from '../../validators/ess.validator.js';
 import { enquiriesService, type SellerEnquiryTab } from '../../services/marketplace/enquiries.service.js';
 import { sellerActivityService } from '../../services/marketplace/sellerActivity.service.js';
+import { sellerNotificationsService } from '../../services/marketplace/sellerNotifications.service.js';
 import {
   revisionIdParamSchema,
   sellerChangeDraftSchema,
@@ -314,8 +318,43 @@ essSellerRouter.get(
   }),
 );
 
+/* ------------------------------------------------------------------ R2.4: messages and Home counts */
+
+/* Read state is shared by the seller's users. Marking is a write, so a seller that is not ACTIVE may only read. */
+essSellerRouter.get(
+  '/notifications',
+  seller,
+  validate({ query: sellerNotificationsQuerySchema }),
+  wrap(async (req, res) => {
+    const { page } = req.query as unknown as { page: number };
+    return sendSuccess(res, await sellerNotificationsService.listMessages(scopeOf(req), page));
+  }),
+);
+
+essSellerRouter.post(
+  '/notifications/read',
+  seller,
+  validate({ body: sellerNotificationsReadSchema }),
+  wrap(async (req, res) => sendSuccess(res, await sellerNotificationsService.markManyRead(req.sellerActor!, req.body.ids))),
+);
+
+essSellerRouter.post(
+  '/notifications/:id/read',
+  seller,
+  validate({ params: notificationIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await sellerNotificationsService.markRead(req.sellerActor!, id(req)))),
+);
+
 essSellerRouter.get(
   '/overview',
   seller,
-  wrap(async (req, res) => sendSuccess(res, { enquiries: await enquiriesService.sellerEnquiryCounts(scopeOf(req)) })),
+  wrap(async (req, res) => {
+    const scope = scopeOf(req);
+    const [enquiries, listings, unread] = await Promise.all([
+      enquiriesService.sellerEnquiryCounts(scope),
+      listingsService.sellerListingCounts(scope),
+      sellerNotificationsService.unreadCount(scope),
+    ]);
+    return sendSuccess(res, { enquiries, listings, unread });
+  }),
 );

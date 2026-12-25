@@ -234,7 +234,7 @@ describe('GET /overview', () => {
     const res = await get('/overview?sellerId=sel-5');
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.body.data).toEqual({ enquiries: { waiting: 3, overdue: 1, escalated: 1 } });
+    expect(res.body.data).toEqual({ enquiries: { waiting: 3, overdue: 1, escalated: 1 }, listings: { live: 1, waiting: 0, drafts: 0 }, unread: 0 });
   });
 });
 
@@ -253,7 +253,12 @@ describe('a seller that is not ACTIVE', () => {
     }
     const overview = await get('/overview', token);
     expect(overview.status).toBe(200);
-    expect(overview.body.data).toEqual({ enquiries: { waiting: 1, overdue: expect.any(Number), escalated: expect.any(Number) } });
+    expect(overview.body.data).toEqual({
+      enquiries: { waiting: 1, overdue: expect.any(Number), escalated: expect.any(Number) },
+      // only the suspended seller has a live product in the fixtures; pending and rejected have none
+      listings: { live: sellerId === 'sel-2' ? 1 : 0, waiting: 0, drafts: 0 },
+      unread: 0,
+    });
     expect(overview.text).not.toContain('Priya');
   });
 

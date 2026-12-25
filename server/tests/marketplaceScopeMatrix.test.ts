@@ -10,6 +10,7 @@ import { sellersService } from '../src/services/marketplace/sellers.service.js';
 import { listingsService, staffListingActor } from '../src/services/marketplace/listings.service.js';
 import { sellerUsersService } from '../src/services/marketplace/sellerUsers.service.js';
 import { sellerActivityService } from '../src/services/marketplace/sellerActivity.service.js';
+import { sellerNotificationsService } from '../src/services/marketplace/sellerNotifications.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { ForbiddenError, NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
@@ -53,6 +54,7 @@ function query(table: string) {
     if (table === 'web_intake_items' || table === 'ess_products' || table === 'ess_product_revisions') {
       (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.seller_id));
     }
+    if (table === 'seller_notifications') (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.seller_id));
     // A sellers row is seller-owned by its own id.
     if (table === 'sellers') (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.id));
     if (op === 'update') matched.forEach((r) => Object.assign(r, payload));
@@ -206,6 +208,27 @@ const MATRIX: MatrixRow[] = [
       // each row's number is looked up among the scope's own lines only
       for (const i of items) expect(i.subject).toBe(`WEB-intake-${i.id.slice(4)}`);
       return items.map((i) => db.activity_logs.find((r) => r.id === i.id)!.seller_id as string);
+    },
+  },
+  {
+    op: 'sellerNotificationsService.listMessages',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      db.seller_notifications = ['S', 'X'].map((s) => ({ id: `msg-${s}`, seller_id: s, kind: 'SELLER_SUSPENDED', read_at: null }));
+      const { messages } = await sellerNotificationsService.listMessages(scope, 1);
+      return messages.map((m) => db.seller_notifications.find((r) => r.id === m.id)!.seller_id as string);
+    },
+  },
+  {
+    op: 'sellerNotificationsService.markRead',
+    kind: 'single',
+    scoping: 'SELLER_SCOPE',
+    async run({ scope, targetSellerId }) {
+      db.seller_notifications = ['S', 'X'].map((s) => ({ id: `msg-${s}`, seller_id: s, read_at: null }));
+      // takes the session's seller actor, as the route does
+      const sellerActor = { sellerId: (scope as { sellerId: string }).sellerId, profileId: 'person' };
+      await sellerNotificationsService.markRead(sellerActor as any, `msg-${targetSellerId}`);
     },
   },
   {
@@ -467,7 +490,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService, sellerActivityService };
+const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService, sellerActivityService, sellerNotificationsService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 

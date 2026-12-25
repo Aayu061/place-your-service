@@ -49,6 +49,8 @@ export const LISTING = {
   otherRevision: '0a000000-0000-4000-8000-000000000005',
 } as const;
 
+const NOTIFICATIONS = 'seller_notifications';
+const MAX_ROWS = 1000;
 const LISTING_TABLES = ['ess_products', 'ess_product_revisions'];
 const OPEN_STATUSES = ['DRAFT', 'SUBMITTED'];
 let stampN = 0;
@@ -75,16 +77,31 @@ function approvedRevision(id: string, productId: string, sellerId: string, autho
 const QUERY = (db: Record<string, Row[]>, table: string) => {
   const filters: Array<(r: Row) => boolean> = [];
   const orders: Array<[string, boolean]> = [];
-  let op: 'select' | 'insert' | 'update' = 'select';
+  let op: 'select' | 'insert' | 'update' | 'upsert' = 'select';
   let payload: any = null;
+  let counting = false;
+  let headOnly = false;
   let max = Infinity;
   let offset = 0;
   const rows = () => (db[table] ??= []);
   // R2.2: the two listing tables behave a little more like PostgREST (copies out, revision defaults, the one-open-draft
   // index, updated_at moved on every write). Every other table keeps the R2.1 behaviour (live rows out).
   const listing = LISTING_TABLES.includes(table);
-  const out = (rs: Row[]) => (listing ? structuredClone(rs) : rs);
+  const out = (rs: Row[]) => (listing || table === NOTIFICATIONS ? structuredClone(rs) : rs);
   const run = async () => {
+    // R2.4 seller_notifications, as the database: source_key is unique; id and created_at by default.
+    const known = (key: unknown) => rows().some((r) => r.source_key === key);
+    const notification = (it: Row) => ({ id: randomUUID(), created_at: new Date().toISOString(), read_at: null, read_by: null, ...it });
+    if (op === 'upsert') {
+      // service_role may UPDATE only read_at and read_by, so only ON CONFLICT (source_key) DO NOTHING is allowed.
+      const made: Row[] = [];
+      for (const it of Array.isArray(payload) ? payload : [payload]) {
+        if (known(it.source_key)) continue;
+        made.push(notification(it));
+        rows().push(made[made.length - 1]);
+      }
+      return { data: out(made), error: null };
+    }
     if (op === 'insert') {
       const items = Array.isArray(payload) ? payload : [payload];
       if (table === 'ess_product_revisions') {
@@ -115,11 +132,20 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
         rows().push(...items.map((it) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...it })));
         return { data: items, error: null };
       }
+      if (table === NOTIFICATIONS) {
+        if (items.some((it) => known(it.source_key))) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+        const made = items.map(notification);
+        rows().push(...made);
+        return { data: out(made), error: null };
+      }
       rows().push(...items);
       return { data: items, error: null };
     }
     let matched = rows().filter((r) => filters.every((f) => f(r)));
     if (op === 'update') {
+      if (table === NOTIFICATIONS && Object.keys(payload).some((k) => k !== 'read_at' && k !== 'read_by')) {
+        return { data: null, error: { code: '42501', message: 'permission denied for table seller_notifications' } };
+      }
       matched.forEach((r) => {
         Object.assign(r, payload);
         if (listing) r.updated_at = stamp();
@@ -129,10 +155,22 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
     for (const [col, asc] of [...orders].reverse()) {
       matched = [...matched].sort((a, b) => (a[col] === b[col] ? 0 : (a[col] < b[col] ? -1 : 1) * (asc ? 1 : -1)));
     }
-    return { data: out(matched.slice(offset, offset + max)), error: null };
+    // `count: 'exact'` counts every match; PostgREST never returns more than 1000 rows.
+    const count = counting ? matched.length : null;
+    return { data: headOnly ? null : out(matched.slice(offset, offset + Math.min(max, MAX_ROWS))), count, error: null };
   };
   const b: any = {
-    select: () => b,
+    select: (_columns?: string, opts?: { count?: 'exact'; head?: boolean }) => {
+      if (opts?.count) counting = true;
+      if (opts?.head) headOnly = true;
+      return b;
+    },
+    upsert: (p: any, opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {
+      if (table !== NOTIFICATIONS || opts?.onConflict !== 'source_key' || opts.ignoreDuplicates !== true) {
+        throw new Error(`fake database: upsert on ${table} is only supported as ignore duplicates on source_key`);
+      }
+      return (op = 'upsert'), (payload = p), b;
+    },
     insert: (p: any) => ((op = 'insert'), (payload = p), b),
     update: (p: any) => ((op = 'update'), (payload = p), b),
     // `embedded.column` reads a row's embedded record (web_intake_items rows carry their `intake`)
@@ -142,7 +180,9 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
       filters.push((r) => (r[c] ?? null) !== v);
       return b;
     },
-    gte: (c: string, v: any) => (filters.push((r) => r[c] >= v), b),
+    // a null column never matches a comparison
+    gte: (c: string, v: any) => (filters.push((r) => r[c] != null && r[c] >= v), b),
+    lte: (c: string, v: any) => (filters.push((r) => r[c] != null && r[c] <= v), b),
     neq: (c: string, v: any) => (filters.push((r) => r[c] !== v), b),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),
@@ -279,6 +319,7 @@ export function installSellerDb(): SellerFake {
     ],
     app_role_grants: [{ id: 'g1', profile_id: 'u-grant', role: 'ESS_STAFF', revoked_at: null }],
     activity_logs: [],
+    seller_notifications: [],
     ess_products: [
       liveRow(LISTING.acmeProduct, 'sel-1', 'Acme Split 1.5T'),
       liveRow(LISTING.suspProduct, 'sel-2', 'Other Split 1T'),

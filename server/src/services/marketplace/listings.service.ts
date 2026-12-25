@@ -446,6 +446,27 @@ class ListingsService {
     return (await this.views([saved], staffScope()))[0];
   }
 
+  /**
+   * The Home counts: live = published products, waiting = SUBMITTED revisions, drafts = DRAFT revisions. Counted by the
+   * database (no rows read), so more than 1000 are counted too.
+   */
+  async sellerListingCounts(scope: SellerScope): Promise<{ live: number; waiting: number; drafts: number }> {
+    const count = async (table: string, column: string, value: string | boolean): Promise<number> => {
+      let q: any = getSupabaseClient().from(table).select('id', { count: 'exact', head: true }).eq(column, value);
+      q = applySellerFilter<any>(q, resolveSellerFilter(scope));
+      if (q === null) return 0;
+      const { count: found, error } = await q;
+      if (error) failDb(error, 'count your listings');
+      return found ?? 0;
+    };
+    const [live, waiting, drafts] = await Promise.all([
+      count('ess_products', 'is_published', true),
+      count(REVISIONS, 'status', 'SUBMITTED'),
+      count(REVISIONS, 'status', 'DRAFT'),
+    ]);
+    return { live, waiting, drafts };
+  }
+
   /** Every revision of a product (all statuses), newest first, within the scope. */
   async history(scope: SellerScope, productId: string): Promise<RevisionView[]> {
     let q: any = getSupabaseClient().from(REVISIONS).select(REV_COLUMNS).eq('product_id', productId);
