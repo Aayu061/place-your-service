@@ -87,6 +87,39 @@ describe('GET /company', () => {
 });
 
 describe('POST /change-requests', () => {
+  it('line endings are no change: CRLF and LF count as the same text', async () => {
+    Object.assign(seller('sel-1'), { address: '1 MG Road\r\nThane', return_policy: 'Seven days\nwith bill' });
+    const res = await ask({ address: '1 MG Road\nThane', returnPolicy: 'Seven days\r\nwith bill' });
+    expect(res.status, res.text).toBe(422);
+    expect(res.body.error.message).toBe(NOTHING);
+    expect(stored()).toEqual([]);
+  });
+
+  it('a multi-line value is stored with LF, and so is its base', async () => {
+    seller('sel-1').address = '1 MG Road\r\nThane';
+    const res = await ask({ address: '2 MG Road\r\nThane' });
+    expect(res.status, res.text).toBe(201);
+    expect(stored()[0].payload).toEqual({ address: '2 MG Road\nThane' });
+    expect(stored()[0].base).toEqual({ address: '1 MG Road\nThane' });
+    expect((await get('/company')).body.data.company.address).toBe('1 MG Road\nThane');
+  });
+
+  it('a stored GSTIN that is not valid cannot be emptied', async () => {
+    seller('sel-1').gstin = 'NOT-A-GSTIN';
+    const res = await ask({ gstin: '' });
+    expect(res.status, res.text).toBe(422);
+    expect(res.body.error.details).toEqual([{ field: 'changes.gstin', message: 'A valid GSTIN (format and state code) is required', code: 'required' }]);
+    expect(stored()).toEqual([]);
+  });
+
+  it('a suspended MEMBER is told the account is suspended, not OWNER_ONLY', async () => {
+    db.seller_users.find((u) => u.id === 'su-3')!.role = 'MEMBER';
+    const res = await ask({ phone: '9000000000' }, TOKENS.suspended);
+    expect(res.status, res.text).toBe(403);
+    expect(res.body.error).toMatchObject({ code: 'FORBIDDEN', message: 'Your seller account is suspended.' });
+    expect(stored()).toEqual([]);
+  });
+
   it('OWNER: stores only fields that differ, with base = the current values; activity SELLER_CHANGE_REQUESTED holds field names, no values', async () => {
     const before = structuredClone(seller('sel-1'));
     const res = await ask({ phone: ' 9111111111 ', tradeName: 'Acme', grievanceOfficerEmail: 'help@acme.test', returnPolicy: 'Ten days' });

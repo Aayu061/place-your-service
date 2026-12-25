@@ -38,6 +38,9 @@ const ALREADY_WAITING = 'You already have a request waiting for ESS.';
 
 type Values = Partial<Record<ChangeField, string | null>>;
 
+/** A browser sends a multi-line value with \r\n: the same text as with \n, so it is compared and kept with \n. */
+const lf = (v: string | null): string | null => v?.replace(/\r\n/g, '\n') ?? null;
+
 function fail(action: string, error: { message?: string }): never {
   throw new Error(`Failed to ${action}: ${error.message ?? 'unknown error'}`);
 }
@@ -91,8 +94,9 @@ class SellerChangeRequestsService {
     const base: Values = {};
     const after: Record<string, unknown> = { ...row };
     for (const field of CHANGE_FIELDS) {
-      const next = changes[field];
-      if (next === undefined || next === current[field]) continue;
+      if (changes[field] === undefined) continue;
+      const next = lf(changes[field]);
+      if (next === current[field]) continue;
       payload[field] = next;
       base[field] = current[field];
       after[FIELD_COLUMNS[field]] = next;
@@ -102,7 +106,10 @@ class SellerChangeRequestsService {
 
     // Only what this request would newly leave empty: a gap that is already there does not block other changes.
     const already = new Set(missingForActivation(row));
-    const emptied = missingForActivation(after as SellerRecord).filter((f) => !already.has(f));
+    // A GSTIN that is there but not valid already counts as missing, so emptying it is asked about on its own.
+    const emptied = missingForActivation(after as SellerRecord).filter(
+      (f) => !already.has(f) || (payload[f as ChangeField] === null && current[f as ChangeField] !== null),
+    );
     if (emptied.length > 0) {
       throw new ValidationError(
         'An active seller must keep its required details',
@@ -133,7 +140,7 @@ class SellerChangeRequestsService {
 
   private details(row: SellerRecord): Record<ChangeField, string | null> {
     return Object.fromEntries(
-      CHANGE_FIELDS.map((f) => [f, (row as Record<string, string | null>)[FIELD_COLUMNS[f]] || null]),
+      CHANGE_FIELDS.map((f) => [f, lf((row as Record<string, string | null>)[FIELD_COLUMNS[f]] || null)]),
     ) as Record<ChangeField, string | null>;
   }
 
