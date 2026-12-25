@@ -33,6 +33,8 @@ const SELLER_ACCESS: string[] = [
   'GET /overview',
   'POST /enquiries/:lineId/quote',
   'POST /enquiries/:lineId/close',
+  // R2.4: what was done on the seller's account (falls into the listing rules: readable while not active)
+  'GET /activity',
 ];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
 const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);

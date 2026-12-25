@@ -610,7 +610,7 @@ describe('R2.3 seller actor and safe re-pricing', () => {
   const priced = (quotedAt: string, over: Row = {}) => ({ line_status: 'QUOTED', quote_total: 40000, quoted_at: quotedAt, quoted_via: 'STAFF', ...over });
   const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
 
-  it('a seller actor: quoted_via SELLER, activity has actorKind SELLER and sellerId; staff rows are unchanged', async () => {
+  it('a seller actor: quoted_via SELLER, activity has actorKind SELLER and sellerId; staff rows carry the staff kind, and no seller for a line never handed over', async () => {
     line('line-out').seller_notified_at = SENT_AT;
     await enquiriesService.quoteEnquiry(sellerListingActor(sellerActor), { kind: 'SELLER', sellerId: 'seller-out1' }, 'line-out', { total: 39000 });
     expect(line('line-out')).toMatchObject({ quoted_via: 'SELLER', quoted_by: 'seller-person' });
@@ -620,7 +620,7 @@ describe('R2.3 seller actor and safe re-pricing', () => {
     expect((await quote('line-ess', { total: 100 })).status).toBe(200);
     expect(line('line-ess')).toMatchObject({ quoted_via: 'STAFF', quoted_by: 'ess-staff-user' });
     const staffRow = activityCalls('ESS_ENQUIRY_QUOTED')[1];
-    expect(staffRow).not.toHaveProperty('actorKind');
+    expect(staffRow).toMatchObject({ actorKind: 'ESS_STAFF' }); // R2.4
     expect(staffRow).not.toHaveProperty('sellerId');
   });
 

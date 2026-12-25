@@ -9,6 +9,7 @@ import { essSiteService } from '../src/services/essSite.service.js';
 import { sellersService } from '../src/services/marketplace/sellers.service.js';
 import { listingsService, staffListingActor } from '../src/services/marketplace/listings.service.js';
 import { sellerUsersService } from '../src/services/marketplace/sellerUsers.service.js';
+import { sellerActivityService } from '../src/services/marketplace/sellerActivity.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { ForbiddenError, NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
@@ -187,6 +188,24 @@ const MATRIX: MatrixRow[] = [
       const own = db.web_intake_items.filter((r) => scope.kind === 'SELLER' && r.seller_id === scope.sellerId);
       expect(waiting).toBe(own.length);
       return own.map((r) => r.seller_id);
+    },
+  },
+  {
+    op: 'sellerActivityService.listSellerActivity',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      handOverAll();
+      db.activity_logs = ['S', 'X'].map((s) => ({
+        id: `act-${s}`, seller_id: s, action: 'ESS_ENQUIRY_QUOTED', actor_profile_id: 'staff-1', actor_kind: 'ESS_STAFF',
+        entity_id: `intake-${s}`, details: { total: 1 }, created_at: '2026-12-02T00:00:00Z',
+      }));
+      // takes the session's seller actor: there is no requested id to smuggle in (the route test sends one)
+      const sellerActor = { sellerId: (scope as { sellerId: string }).sellerId, profileId: 'person' };
+      const { items } = await sellerActivityService.listSellerActivity(sellerActor as any, 1);
+      // each row's number is looked up among the scope's own lines only
+      for (const i of items) expect(i.subject).toBe(`WEB-intake-${i.id.slice(4)}`);
+      return items.map((i) => db.activity_logs.find((r) => r.id === i.id)!.seller_id as string);
     },
   },
   {
@@ -448,7 +467,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService };
+const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService, sellerActivityService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 

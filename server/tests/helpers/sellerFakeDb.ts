@@ -110,6 +110,11 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
         rows().push(...items.map((it) => ({ created_at: new Date().toISOString(), ...it })));
         return { data: items, error: null };
       }
+      if (table === 'activity_logs') {
+        // as the database: id and created_at by default
+        rows().push(...items.map((it) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...it })));
+        return { data: items, error: null };
+      }
       rows().push(...items);
       return { data: items, error: null };
     }

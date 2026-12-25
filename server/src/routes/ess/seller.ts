@@ -16,11 +16,13 @@ import {
   enquiryLineParamSchema,
   productIdParamSchema,
   productPhotoUploadSchema,
+  sellerActivityQuerySchema,
   sellerEnquiriesQuerySchema,
   sellerEnquiryCloseSchema,
   sellerEnquiryQuoteSchema,
 } from '../../validators/ess.validator.js';
 import { enquiriesService, type SellerEnquiryTab } from '../../services/marketplace/enquiries.service.js';
+import { sellerActivityService } from '../../services/marketplace/sellerActivity.service.js';
 import {
   revisionIdParamSchema,
   sellerChangeDraftSchema,
@@ -297,6 +299,19 @@ essSellerRouter.post(
   enquirySeller,
   validate({ params: enquiryLineParamSchema, body: sellerEnquiryCloseSchema }),
   wrap(async (req, res) => sendSuccess(res, await enquiriesService.closeEnquiry(actorOf(req), scopeOf(req), String(req.params.lineId), req.body))),
+);
+
+/* ------------------------------------------------------------------ R2.4: activity */
+
+/* What was done on the seller's account. Read only, so a seller that is not ACTIVE may read it too. */
+essSellerRouter.get(
+  '/activity',
+  seller,
+  validate({ query: sellerActivityQuerySchema }),
+  wrap(async (req, res) => {
+    const { page } = req.query as unknown as { page: number };
+    return sendSuccess(res, await sellerActivityService.listSellerActivity(req.sellerActor!, page));
+  }),
 );
 
 essSellerRouter.get(

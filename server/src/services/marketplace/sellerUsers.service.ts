@@ -125,7 +125,8 @@ function toView(row: UserRow, profile?: ProfileRow | null): SellerUserView {
   };
 }
 
-const actorKind = (actor: EssActor) => (actor.isPysAdmin ? ('PYS_STAFF' as const) : ('ESS_STAFF' as const));
+/** The activity_logs actor_kind of a staff person. */
+export const actorKind = (actor: EssActor) => (actor.isPysAdmin ? ('PYS_STAFF' as const) : ('ESS_STAFF' as const));
 
 async function loadSeller(sellerId: string): Promise<{ id: string; status: string; is_first_party?: boolean | null }> {
   const { data, error } = await getSupabaseClient().from('sellers').select('id, status, is_first_party').eq('id', sellerId).maybeSingle();

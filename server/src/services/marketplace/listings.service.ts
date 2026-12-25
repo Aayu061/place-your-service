@@ -9,6 +9,7 @@ import type { SellerActor } from '../../middleware/sellerActor.js';
 import { listingDraftSchema, submitIssues, type ListingPayload, type PhotoOwner } from '../../validators/listing.validator.js';
 import { takenDownBy } from './takenDown.js';
 import { photoProblem } from './listingPhotos.js';
+import { actorKind } from './sellerUsers.service.js';
 import { LISTING_APPROVAL_FIELDS, LISTING_COLUMN, type ListingApprovalField, type ListingField } from './listingFields.js';
 import { applySellerFilter, assertInScope, resolveSellerFilter, staffScope, type SellerScope } from './scope.js';
 
@@ -291,7 +292,7 @@ class ListingsService {
     await this.checkDraftPhoto(actor, payload);
     const productId = `${slugify(payload.name)}-${randomBytes(3).toString('hex')}`;
     const row = await this.insertDraft({ product_id: productId, seller_id: filter.sellerId, kind: 'NEW', payload, base_updated_at: null }, actor);
-    await this.log(actor, 'ESS_LISTING_DRAFTED', row.product_id, row.id, { kind: 'NEW' });
+    await this.log(actor, 'ESS_LISTING_DRAFTED', row.seller_id, row.product_id, row.id, { kind: 'NEW' });
     return (await this.views([row], scope))[0];
   }
 
@@ -316,7 +317,7 @@ class ListingsService {
       { product_id: productId, seller_id: live.seller_id, kind: 'CHANGE', payload, base_updated_at: live.updated_at },
       actor,
     );
-    await this.log(actor, 'ESS_LISTING_DRAFTED', productId, row.id, { kind: 'CHANGE' });
+    await this.log(actor, 'ESS_LISTING_DRAFTED', row.seller_id, productId, row.id, { kind: 'CHANGE' });
     return (await this.views([row], scope))[0];
   }
 
@@ -377,7 +378,7 @@ class ListingsService {
       'DRAFT',
       'send the listing for review',
     );
-    await this.log(actor, 'ESS_LISTING_SUBMITTED', cur.product_id, cur.id);
+    await this.log(actor, 'ESS_LISTING_SUBMITTED', cur.seller_id, cur.product_id, cur.id);
     return (await this.views([saved], scope))[0];
   }
 
@@ -388,14 +389,14 @@ class ListingsService {
     if (cur.status !== 'DRAFT' && cur.status !== 'SUBMITTED') throw new ConflictError('This listing can no longer be withdrawn');
     requireAuthorSide(actor, cur);
     const saved = await this.save(cur, { status: 'WITHDRAWN' }, cur.status, 'withdraw the listing');
-    await this.log(actor, 'ESS_LISTING_WITHDRAWN', cur.product_id, cur.id);
+    await this.log(actor, 'ESS_LISTING_WITHDRAWN', cur.seller_id, cur.product_id, cur.id);
     return (await this.views([saved], scope))[0];
   }
 
   /** ESS Admin. Approves exactly the version the admin saw (`expectedUpdatedAt`); the database function does everything else. */
   async approve(actor: EssActor, id: string, expectedUpdatedAt: string): Promise<RevisionView> {
     if (!isAdmin(actor)) throw new ForbiddenError('Only an ESS Admin can approve a listing.');
-    await this.checkPhotoForApproval(id);
+    const sellerId = await this.checkPhotoForApproval(id);
     const { data, error } = await getSupabaseClient().rpc('approve_ess_product_revision', {
       p_revision: id,
       p_actor: actor.profileId,
@@ -403,7 +404,7 @@ class ListingsService {
     });
     if (error) failRpc(error, 'approve the listing');
     const productId = (data as { productId?: string } | null)?.productId ?? null;
-    await this.log(staffListingActor(actor), 'ESS_LISTING_APPROVED', productId, id);
+    await this.log(staffListingActor(actor), 'ESS_LISTING_APPROVED', sellerId, productId, id);
     return this.getRevision(staffScope(), id);
   }
 
@@ -417,7 +418,7 @@ class ListingsService {
     });
     if (error) failRpc(error, 'reject the listing');
     const view = await this.getRevision(staffScope(), id);
-    await this.log(staffListingActor(actor), 'ESS_LISTING_REJECTED', view.productId, id, { reason: view.reviewReason });
+    await this.log(staffListingActor(actor), 'ESS_LISTING_REJECTED', view.sellerId, view.productId, id, { reason: view.reviewReason });
     return view;
   }
 
@@ -441,7 +442,7 @@ class ListingsService {
       'DRAFT',
       'close the draft',
     );
-    await this.log(staffListingActor(actor), 'ESS_LISTING_CLOSED', cur.product_id, cur.id, { reason: why, sellerId: cur.seller_id });
+    await this.log(staffListingActor(actor), 'ESS_LISTING_CLOSED', cur.seller_id, cur.product_id, cur.id, { reason: why, sellerId: cur.seller_id });
     return (await this.views([saved], staffScope()))[0];
   }
 
@@ -484,8 +485,8 @@ class ListingsService {
     if (!Number.isInteger(stock) || stock < 0 || stock > 100_000) {
       throw new ValidationError('Request validation failed', [{ field: 'stock', message: 'Stock is a whole number from 0 to 100000', code: 'invalid' }]);
     }
-    const saved = await this.writeNow(scope, productId, { stock, in_stock: stock > 0 }, 'set the stock');
-    await this.log(actor, 'ESS_PRODUCT_STOCK_SET', productId, null, { stock });
+    const { sellerId, saved } = await this.writeNow(scope, productId, { stock, in_stock: stock > 0 }, 'set the stock');
+    await this.log(actor, 'ESS_PRODUCT_STOCK_SET', sellerId, productId, null, { stock });
     return saved;
   }
 
@@ -497,7 +498,7 @@ class ListingsService {
   async setPublished(actor: ListingActor, scope: SellerScope, productId: string, published: boolean) {
     checkActorScope(actor, scope);
     let before: AuthorKind | null = null;
-    const saved = await this.writeNow(
+    const { sellerId, saved } = await this.writeNow(
       scope,
       productId,
       (cur) => {
@@ -511,7 +512,7 @@ class ListingsService {
     );
     // R2.2b: ESS taking down what the seller already hid only changes who holds it; it is never on the website in between
     const converted = !published && actor.kind === 'STAFF' && before === 'SELLER';
-    await this.log(actor, published ? 'ESS_PRODUCT_PUT_BACK' : 'ESS_PRODUCT_TAKEN_DOWN', productId, null, converted ? { previouslyTakenDownBy: 'SELLER' } : {});
+    await this.log(actor, published ? 'ESS_PRODUCT_PUT_BACK' : 'ESS_PRODUCT_TAKEN_DOWN', sellerId, productId, null, converted ? { previouslyTakenDownBy: 'SELLER' } : {});
     return saved;
   }
 
@@ -521,8 +522,8 @@ class ListingsService {
     if (!Number.isInteger(order) || order < 0 || order > 100_000) {
       throw new ValidationError('Request validation failed', [{ field: 'displayOrder', message: 'Display order is a whole number from 0 to 100000', code: 'invalid' }]);
     }
-    const saved = await this.writeNow(staffScope(), productId, { display_order: order }, 'set the display order');
-    await this.log(staffListingActor(actor), 'ESS_PRODUCT_DISPLAY_ORDER_SET', productId, null, { displayOrder: order });
+    const { sellerId, saved } = await this.writeNow(staffScope(), productId, { display_order: order }, 'set the display order');
+    await this.log(staffListingActor(actor), 'ESS_PRODUCT_DISPLAY_ORDER_SET', sellerId, productId, null, { displayOrder: order });
     return saved;
   }
 
@@ -553,18 +554,19 @@ class ListingsService {
    * Before ESS approves a revision, its photo is checked again on its own (409 otherwise): it does not trust that submit
    * checked it, and the file may have gone since. A revision changed after this read is refused by the database function
    * (its updated_at no longer matches expectedUpdatedAt), so the version checked is the version approved. An unknown id,
-   * or a revision that is not waiting for review, is left to the function.
+   * or a revision that is not waiting for review, is left to the function. Returns the revision's seller (for the log).
    */
-  private async checkPhotoForApproval(id: string): Promise<void> {
+  private async checkPhotoForApproval(id: string): Promise<string | null> {
     const { data, error } = await getSupabaseClient().from(REVISIONS).select('id, status, author_kind, seller_id, payload').eq('id', id).maybeSingle();
     if (error) {
       if (error.code === '22P02') throw new NotFoundError('Listing not found');
       failDb(error, 'load the listing');
     }
     const row = data as { status: string; author_kind?: string | null; seller_id: string; payload?: unknown } | null;
-    if (!row || row.status !== 'SUBMITTED') return;
+    if (!row) return null;
+    if (row.status !== 'SUBMITTED') return row.seller_id;
     const problem = await this.revisionPhotoProblem(row);
-    if (!problem) return;
+    if (!problem) return row.seller_id;
     if (problem.kind === 'NOT_ALLOWED') {
       throw sideOf(row) === 'SELLER'
         ? new AppError(409, 'PHOTO_NOT_SELLERS', 'This photo does not belong to the seller. Reject the listing.')
@@ -649,14 +651,18 @@ class ListingsService {
       .in('status', ['DRAFT', 'SUBMITTED'])
       .eq('base_updated_at', cur.updated_at);
     if (rebaseError) logger.warn('Listing draft could not be re-based after an immediate change', { productId, code: rebaseError.code });
+    // sellerId is for the activity log only; `saved` is what the caller may answer with
     return {
-      productId,
-      stock: Number(saved.stock ?? 0),
-      inStock: Boolean(saved.in_stock),
-      isPublished: saved.is_published !== false,
-      displayOrder: Number(saved.display_order ?? 100),
-      takenDownBy: takenDownBy(saved),
-      updatedAt: saved.updated_at as string,
+      sellerId: cur.seller_id as string,
+      saved: {
+        productId,
+        stock: Number(saved.stock ?? 0),
+        inStock: Boolean(saved.in_stock),
+        isPublished: saved.is_published !== false,
+        displayOrder: Number(saved.display_order ?? 100),
+        takenDownBy: takenDownBy(saved),
+        updatedAt: saved.updated_at as string,
+      },
     };
   }
 
@@ -727,11 +733,16 @@ class ListingsService {
     return data as unknown as RevisionRow;
   }
 
-  /** Staff writes are logged as before; a seller write also carries actorKind SELLER and the session's seller id. */
-  private async log(actor: ListingActor, action: string, productId: string | null, revisionId: string | null, extra: Record<string, unknown> = {}) {
+  /**
+   * Every row carries the seller it belongs to, so the seller can see it (sellerActivity.service). A seller actor's comes
+   * from the session; for staff it is `sellerId`, the seller of the row that was written.
+   */
+  private async log(actor: ListingActor, action: string, sellerId: string | null, productId: string | null, revisionId: string | null, extra: Record<string, unknown> = {}) {
     await logActivity({
       actorProfileId: profileOf(actor),
-      ...(actor.kind === 'SELLER' ? { actorKind: 'SELLER' as const, sellerId: actor.seller.sellerId } : {}),
+      ...(actor.kind === 'SELLER'
+        ? { actorKind: 'SELLER' as const, sellerId: actor.seller.sellerId }
+        : { actorKind: actorKind(actor.staff), sellerId }),
       action,
       entityType: ENTITY,
       entityId: null,

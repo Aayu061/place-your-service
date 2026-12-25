@@ -6,6 +6,7 @@ import type { EnquiryCloseReason } from '../../validators/ess.validator.js';
 // Types only: listings.service imports essAdmin.service, which imports this module.
 import type { ListingActor } from './listings.service.js';
 import { applySellerFilter, assertInScope, resolveSellerFilter, type SellerScope } from './scope.js';
+import { actorKind } from './sellerUsers.service.js';
 import { dueState, type DueState } from './workingDays.js';
 import { canClose, canHandover, canQuote, canTransition, OPEN_LINE_STATUSES } from './lineRules.js';
 import { buildHandoverText, handoverCustomer, handoverIncludesEmail, type HandoverCustomer } from './handover.js';
@@ -159,10 +160,15 @@ function dbFail(action: string, error: { code?: string; message?: string }): nev
 
 const profileOf = (actor: ListingActor) => (actor.kind === 'STAFF' ? actor.staff.profileId : actor.seller.profileId);
 
-/** Staff writes are logged as before; a seller write also carries actorKind SELLER and the session's seller id. */
-const activityActor = (actor: ListingActor) => ({
+/**
+ * A seller write carries the session's seller id. A staff write carries the line's seller only once that seller has the
+ * enquiry (handed over): before that the seller must not learn of it from their activity page.
+ */
+const activityActor = (actor: ListingActor, line: { seller_id: string | null; seller_notified_at: string | null }) => ({
   actorProfileId: profileOf(actor),
-  ...(actor.kind === 'SELLER' ? { actorKind: 'SELLER' as const, sellerId: actor.seller.sellerId } : {}),
+  ...(actor.kind === 'SELLER'
+    ? { actorKind: 'SELLER' as const, sellerId: actor.seller.sellerId }
+    : { actorKind: actorKind(actor.staff), ...(line.seller_notified_at && line.seller_id ? { sellerId: line.seller_id } : {}) }),
 });
 
 /** One email event per saved price: the key is the line and the moment the price was saved. */
@@ -384,7 +390,7 @@ class EnquiriesService {
     if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
     await this.queueQuoteEvent(line, updated, now);
     await logActivity({
-      ...activityActor(actor),
+      ...activityActor(actor, line),
       action: updated ? 'ESS_ENQUIRY_REQUOTED' : 'ESS_ENQUIRY_QUOTED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
@@ -441,7 +447,7 @@ class EnquiriesService {
     await this.queueQuoteEvent(line, updated, quotedAt);
     const total = Number(line.quote_total);
     await logActivity({
-      ...activityActor(actor),
+      ...activityActor(actor, line),
       action: updated ? 'ESS_ENQUIRY_REQUOTED' : 'ESS_ENQUIRY_QUOTED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
@@ -478,7 +484,7 @@ class EnquiriesService {
     if (error) dbFail('close the enquiry', error);
     if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
     await logActivity({
-      ...activityActor(actor),
+      ...activityActor(actor, line),
       action: 'ESS_ENQUIRY_CLOSED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
@@ -535,7 +541,7 @@ class EnquiriesService {
     if (error) dbFail('record the hand-over', error);
     const ids = [line.id, ...((siblings ?? []) as Array<{ id: string }>).map((r) => r.id)];
     await logActivity({
-      ...activityActor(actor),
+      ...activityActor(actor, { ...line, seller_notified_at: now }),
       action: 'ESS_ENQUIRY_HANDED_OVER',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,
@@ -588,7 +594,7 @@ class EnquiriesService {
     if (error) dbFail('save the note', error);
     if (!data || data.length === 0) throw new ConflictError(ENQUIRY_CHANGED);
     await logActivity({
-      ...activityActor(actor),
+      ...activityActor(actor, line),
       action: 'ESS_ENQUIRY_NOTED',
       entityType: 'WEB_INTAKE',
       entityId: line.intake_id,

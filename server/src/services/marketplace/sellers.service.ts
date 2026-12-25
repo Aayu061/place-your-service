@@ -5,6 +5,7 @@ import { logActivity } from '../audit.service.js';
 import { mapSeller, type EssSellerDisclosure } from '../essSite.service.js';
 import type { EssActor } from '../../middleware/essActor.js';
 import type { SellerInput, SellerPatch, VerificationInput } from '../../validators/seller.validator.js';
+import { actorKind } from './sellerUsers.service.js';
 import { applySellerFilter, assertInScope, requireStaffScope, resolveSellerFilter, type SellerScope } from './scope.js';
 import {
   IDENTITY_FIELDS,
@@ -43,6 +44,8 @@ const FIELD_COLUMNS = {
   agreementAcceptedOn: 'agreement_accepted_on',
 } as const;
 type FieldName = keyof typeof FIELD_COLUMNS;
+/** The field names an ESS_SELLER_UPDATED (or change request) activity row may list. */
+export const SELLER_FIELD_NAMES: readonly string[] = Object.keys(FIELD_COLUMNS);
 
 const FIELD_LABELS: Record<string, string> = {
   legalName: 'Legal name is required',
@@ -249,6 +252,8 @@ class SellersService {
     const saved = await this.save(cur, updates, 'update the seller');
     await logActivity({
       actorProfileId: actor.profileId,
+      actorKind: actorKind(actor),
+      sellerId: id,
       action: 'ESS_SELLER_UPDATED',
       entityType: ENTITY,
       entityId: id,
@@ -318,6 +323,8 @@ class SellersService {
     const saved = await this.save(cur, { status: to, status_reason: cleanReason }, 'change the seller\'s status');
     await logActivity({
       actorProfileId: actor.profileId,
+      actorKind: actorKind(actor),
+      sellerId: id,
       action: 'ESS_SELLER_STATUS_CHANGED',
       entityType: ENTITY,
       entityId: id,
