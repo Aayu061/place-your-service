@@ -39,6 +39,10 @@ const SELLER_ACCESS: string[] = [
   'GET /notifications',
   'POST /notifications/:id/read',
   'POST /notifications/read',
+  // R2.4: company details and change requests (listing rules; sending is for the OWNER login only)
+  'GET /company',
+  'GET /change-requests',
+  'POST /change-requests',
 ];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
 const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);
@@ -176,7 +180,7 @@ describe('seller route access table', () => {
 
 /** Everything a write could touch: the two listing tables, the enquiry lines and events, the messages, the audit log and the photo storage (upload links). */
 const writable = () =>
-  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, i: fake.db.web_intake_items, e: fake.db.outbound_events, n: fake.db.seller_notifications, u: fake.storage.createSignedUploadUrl.mock.calls });
+  structuredClone({ p: fake.db.ess_products, r: fake.db.ess_product_revisions, l: fake.db.activity_logs, i: fake.db.web_intake_items, e: fake.db.outbound_events, n: fake.db.seller_notifications, c: fake.db.seller_change_requests, u: fake.storage.createSignedUploadUrl.mock.calls });
 
 describe('seller listing routes: first password and non-active sellers (R2.2)', () => {
   describe.each(LISTING_ROUTES)('%s', (key) => {

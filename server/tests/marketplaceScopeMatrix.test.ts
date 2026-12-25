@@ -11,6 +11,7 @@ import { listingsService, staffListingActor } from '../src/services/marketplace/
 import { sellerUsersService } from '../src/services/marketplace/sellerUsers.service.js';
 import { sellerActivityService } from '../src/services/marketplace/sellerActivity.service.js';
 import { sellerNotificationsService } from '../src/services/marketplace/sellerNotifications.service.js';
+import { sellerChangeRequestsService } from '../src/services/marketplace/sellerChangeRequests.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { ForbiddenError, NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
@@ -47,14 +48,14 @@ function query(table: string) {
       const items = Array.isArray(payload) ? payload : [payload];
       const out = items.map((it: Row) => ({ id: `${table}-${rows().length + 1}`, ...it }));
       rows().push(...out);
-      if (table === 'ess_product_revisions' || table === 'ess_products') touched.written.push(...out.map((r: Row) => r.seller_id));
+      if (table === 'ess_product_revisions' || table === 'ess_products' || table === 'seller_change_requests') touched.written.push(...out.map((r: Row) => r.seller_id));
       return { data: out, error: null };
     }
     const matched = rows().filter((r) => filters.every((f) => f(r)));
     if (table === 'web_intake_items' || table === 'ess_products' || table === 'ess_product_revisions') {
       (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.seller_id));
     }
-    if (table === 'seller_notifications') (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.seller_id));
+    if (table === 'seller_notifications' || table === 'seller_change_requests') (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.seller_id));
     // A sellers row is seller-owned by its own id.
     if (table === 'sellers') (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.id));
     if (op === 'update') matched.forEach((r) => Object.assign(r, payload));
@@ -229,6 +230,29 @@ const MATRIX: MatrixRow[] = [
       // takes the session's seller actor, as the route does
       const sellerActor = { sellerId: (scope as { sellerId: string }).sellerId, profileId: 'person' };
       await sellerNotificationsService.markRead(sellerActor as any, `msg-${targetSellerId}`);
+    },
+  },
+  {
+    op: 'sellerChangeRequestsService.getCompany',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      db.seller_change_requests = ['S', 'X'].map((s) => ({ id: `req-${s}`, seller_id: s, status: 'PENDING', payload: {}, base: {} }));
+      // takes the session's seller actor, as the route does
+      const sellerActor = { sellerId: (scope as { sellerId: string }).sellerId, role: 'OWNER', sellerStatus: 'ACTIVE' };
+      const { company, pending } = await sellerChangeRequestsService.getCompany(sellerActor as any);
+      expect(pending!.id).toBe(`req-${sellerActor.sellerId}`);
+      return [db.sellers.find((r) => r.legal_name === company.legalName)!.id as string];
+    },
+  },
+  {
+    op: 'sellerChangeRequestsService.listChangeRequests',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      db.seller_change_requests = ['S', 'X'].map((s) => ({ id: `req-${s}`, seller_id: s, status: 'PENDING', payload: {}, base: {} }));
+      const { requests } = await sellerChangeRequestsService.listChangeRequests(scope, 1);
+      return requests.map((r) => db.seller_change_requests.find((x) => x.id === r.id)!.seller_id as string);
     },
   },
   {
@@ -448,6 +472,14 @@ const STAFF_ONLY: Record<string, string> = {
   'sellerUsersService.revoke': 'seller logins (R2.1): ESS Admin route only; the user must belong to the path seller (another seller is a 404, sellerUsers.test.ts)',
 };
 
+/**
+ * Creates that take no scope and no record id: the only seller id there is comes from the session's seller actor, so no
+ * other seller can be named. Proven by the test below.
+ */
+const SESSION_SELLER_ONLY: Record<string, string> = {
+  'sellerChangeRequestsService.createChangeRequest': "writes a request for the session's own seller",
+};
+
 /** Private helpers that write a row a public method has already loaded inside the caller's scope. */
 const INTERNAL_HELPERS: Record<string, string> = {
   'sellersService.save': 'writes a seller row already loaded by update/changeStatus through load(scope, id)',
@@ -490,7 +522,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService, sellerActivityService, sellerNotificationsService };
+const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService, sellerActivityService, sellerNotificationsService, sellerChangeRequestsService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 
@@ -593,6 +625,15 @@ describe('staff-only actions refuse a seller login before touching anything', ()
   });
 });
 
+describe('creates for the session\'s own seller', () => {
+  it('createChangeRequest reads and writes only the actor\'s seller, whatever the changes object also holds', async () => {
+    const sellerActor = { sellerId: 'S', profileId: 'person' };
+    await sellerChangeRequestsService.createChangeRequest(sellerActor as any, { tradeName: 'Renamed', sellerId: 'X', seller_id: 'X' } as any);
+    expect(db.seller_change_requests.map((r) => [r.seller_id, r.payload])).toEqual([['S', { tradeName: 'Renamed' }]]);
+    expect([...touched.read, ...touched.written].every((id) => id === 'S')).toBe(true);
+  });
+});
+
 describe('scope matrix guard', () => {
   const methodsOf = (obj: object) =>
     Object.getOwnPropertyNames(Object.getPrototypeOf(obj)).filter(
@@ -604,6 +645,7 @@ describe('scope matrix guard', () => {
     ...Object.keys(NOT_SELLER_DATA),
     ...Object.keys(STAFF_ONLY),
     ...Object.keys(INTERNAL_HELPERS),
+    ...Object.keys(SESSION_SELLER_ONLY),
   ]);
 
   it('every list / single-record method of a registered service is in the matrix, pending, or not seller data', () => {
@@ -629,6 +671,7 @@ describe('scope matrix guard', () => {
       ...Object.keys(NOT_SELLER_DATA),
       ...Object.keys(STAFF_ONLY),
       ...Object.keys(INTERNAL_HELPERS),
+      ...Object.keys(SESSION_SELLER_ONLY),
     ];
     expect(all.length).toBe(new Set(all).size);
   });

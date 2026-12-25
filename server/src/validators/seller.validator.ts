@@ -91,6 +91,24 @@ export type SellerPatchBody = z.infer<typeof sellerPatchSchema>;
 export type SellerPatch = Omit<SellerPatchBody, 'confirmDuplicateGstin'>;
 
 /**
+ * S14 R2.4: what a seller OWNER may ask ESS to change, with the rules of sellerPatchSchema. Strict at both levels: status,
+ * seller code, agreement date, seller id and anything else is refused.
+ */
+export const sellerChangeRequestSchema = z
+  .object({
+    changes: sellerPatchSchema
+      .omit({ agreementAcceptedOn: true, confirmDuplicateGstin: true })
+      .refine((c) => Object.values(c).some((v) => v !== undefined), 'Change at least one detail.'),
+  })
+  .strict();
+export type SellerChangeRequestBody = z.infer<typeof sellerChangeRequestSchema>;
+
+/** The seller area's request list. Unknown keys (a sellerId) are dropped. */
+export const sellerChangeRequestsQuerySchema = z.object({
+  page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
+});
+
+/**
  * What the ESS Admin checked (spec F2 "Verification procedure"): GST portal status and legal name seen, how the
  * phone number on record was confirmed, the date checked, a note. Who recorded it and when come from the session.
  */

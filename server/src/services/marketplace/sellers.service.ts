@@ -30,7 +30,7 @@ const COLUMNS: string =
   'verified_by, verification, reverify_due_on, created_from_intake_id, created_at, updated_at';
 
 /** Input field (camelCase) to column. */
-const FIELD_COLUMNS = {
+export const FIELD_COLUMNS = {
   legalName: 'legal_name',
   tradeName: 'trade_name',
   gstin: 'gstin',
@@ -47,7 +47,7 @@ type FieldName = keyof typeof FIELD_COLUMNS;
 /** The field names an ESS_SELLER_UPDATED (or change request) activity row may list. */
 export const SELLER_FIELD_NAMES: readonly string[] = Object.keys(FIELD_COLUMNS);
 
-const FIELD_LABELS: Record<string, string> = {
+export const FIELD_LABELS: Record<string, string> = {
   legalName: 'Legal name is required',
   address: 'Address is required',
   phone: 'Phone is required',
