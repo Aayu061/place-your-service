@@ -5,7 +5,13 @@ import { NotFoundError, BadRequestError, UnauthorizedError, ForbiddenError } fro
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
 import { visitorAddress } from '../utils/visitorAddress.js';
-import { SignInCheckUnavailableError, clearSignInAttempts, countSignInAttempt, signInLimitedError } from './signInLimits.service.js';
+import {
+  SignInCheckUnavailableError,
+  clearSignInAttempts,
+  countSignInAttempt,
+  isSupabaseRefusal,
+  signInLimitedError,
+} from './signInLimits.service.js';
 
 const INVALID_LOGIN = 'Invalid email or password. Please check your credentials.';
 
@@ -79,13 +85,18 @@ export class AuthService {
     if (!counted.allowed) throw signInLimitedError(counted.retryAfterMinutes);
 
     const authClient = createAuthClient();
-    const { data, error } = await authClient.auth.signInWithPassword({
-      email: payload.email,
-      password: payload.password,
-    });
+    const answer = await authClient.auth
+      .signInWithPassword({ email: payload.email, password: payload.password })
+      .catch(() => null);
+    // Supabase unreachable or broken is not a wrong password. Its own text is never logged.
+    if (!answer || (answer.error && !isSupabaseRefusal(answer.error))) {
+      logger.error('The password could not be checked at sign-in');
+      throw new SignInCheckUnavailableError();
+    }
+    const { data, error } = answer;
 
     if (error || !data.session || !data.user) {
-      logger.warn('Failed login attempt', { error: error?.message });
+      logger.warn('Failed login attempt');
       throw new UnauthorizedError(INVALID_LOGIN);
     }
 

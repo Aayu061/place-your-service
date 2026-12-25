@@ -164,7 +164,7 @@ describe('Auth Routes API (/api/v1/auth)', () => {
         auth: {
           signInWithPassword: vi.fn().mockResolvedValue({
             data: { session: null, user: null },
-            error: { message: 'Invalid login credentials' },
+            error: { message: 'Invalid login credentials', status: 400 },
           }),
         },
       } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>;

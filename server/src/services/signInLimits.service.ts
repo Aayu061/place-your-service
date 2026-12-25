@@ -23,6 +23,15 @@ export class SignInCheckUnavailableError extends AppError {
   }
 }
 
+/**
+ * True when Supabase itself refused the credentials or token (4xx, but not "too many requests"). Anything else (no
+ * status, no connection, 429, 5xx) is an outage: it says nothing about what was sent.
+ */
+export function isSupabaseRefusal(error: { status?: number }): boolean {
+  const status = error.status ?? 0;
+  return status >= 400 && status < 500 && status !== 429;
+}
+
 /** The same words for a known and an unknown email. */
 export function signInLimitedError(retryAfterMinutes: number): AppError {
   const wait = retryAfterMinutes === 1 ? '1 minute' : `${retryAfterMinutes} minutes`;

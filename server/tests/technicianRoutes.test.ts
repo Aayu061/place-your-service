@@ -89,7 +89,7 @@ describe('Technician Management API (/api/v1/technicians)', () => {
           return { data: { user: null }, error: { message: 'Invalid token' } };
         }),
         signInWithPassword: vi.fn(async () => {
-          return { data: { user: null, session: null }, error: { message: 'Invalid login credentials' } };
+          return { data: { user: null, session: null }, error: { message: 'Invalid login credentials', status: 400 } };
         }),
       },
       from: vi.fn((table: string) => {
@@ -225,6 +225,7 @@ describe('Technician Management API (/api/v1/technicians)', () => {
     };
 
     vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
+    vi.spyOn(supabaseLib, 'createAuthClient').mockReturnValue(mockSupabase); // sign-in must not go to a real client
   });
 
   // ----------------------------------------------------

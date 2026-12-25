@@ -9,6 +9,7 @@ import {
   SignInCheckUnavailableError,
   clearSignInAttempts,
   countSignInAttempt,
+  isSupabaseRefusal,
   signInLimitedError,
 } from '../../services/signInLimits.service.js';
 import { signInAttemptSchema, signInSuccessSchema } from '../../validators/ess.validator.js';
@@ -44,8 +45,7 @@ async function emailOfToken(token: string): Promise<string | null> {
   try {
     const { data, error } = await getSupabaseClient().auth.getUser(token);
     if (!error) return data?.user?.email || null;
-    const status = error.status ?? 0;
-    if (status >= 400 && status < 500 && status !== 429) return null;
+    if (isSupabaseRefusal(error)) return null;
   } catch {
     // thrown: no answer at all, handled like an outage below
   }

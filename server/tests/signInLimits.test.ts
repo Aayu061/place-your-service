@@ -247,7 +247,7 @@ describe('PYS /auth/login', () => {
     request(app).post('/api/v1/auth/login').set('X-Forwarded-For', ip).send({ email, password });
   const ipHash = (ip: string) => createHash('sha256').update(ip).digest('hex');
   const right = (id: string) => ({ data: { session: { access_token: 'at', refresh_token: 'rt', expires_at: 1 }, user: { id } }, error: null });
-  const wrong = { data: { session: null, user: null }, error: { message: 'Invalid login credentials' } };
+  const wrong = { data: { session: null, user: null }, error: { message: 'Invalid login credentials', status: 400 } };
 
   beforeEach(() => {
     signInWithPassword.mockReset().mockResolvedValue(wrong);
@@ -295,6 +295,34 @@ describe('PYS /auth/login', () => {
     expect(bad.status).toBe(401);
     expect([good.status, good.body]).toEqual([bad.status, bad.body]);
     expect(hitsList()).toEqual([2, 2, 2]); // nothing cleared: that would show it too
+  });
+
+  const failed = (error: unknown) => ({ data: { session: null, user: null }, error });
+  it.each([
+    ['a thrown error', () => signInWithPassword.mockRejectedValueOnce(new Error('network RAW ess@ess.test 203.0.113.7'))],
+    ['no connection (status 0)', () => signInWithPassword.mockResolvedValueOnce(failed({ message: 'RAW fetch failed', status: 0 }))],
+    ['a 5xx answer', () => signInWithPassword.mockResolvedValueOnce(failed({ message: 'RAW bad gateway', status: 502 }))],
+    ['too many requests', () => signInWithPassword.mockResolvedValueOnce(failed({ message: 'RAW slow down', status: 429 }))],
+    ['an error without a status', () => signInWithPassword.mockResolvedValueOnce(failed({ message: 'RAW unknown' }))],
+  ])('a sign-in outage (%s) is 503, not "wrong password", and nothing raw is logged', async (_name, breakIt) => {
+    const crash = vi.spyOn(telemetryLogService, 'recordCrash');
+    breakIt();
+    const res = await login('ess@ess.test');
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('SIGN_IN_CHECK_UNAVAILABLE');
+    expect(crash).not.toHaveBeenCalled();
+    const log = printed.join('\n');
+    expect(log).toContain('The password could not be checked at sign-in');
+    for (const secret of ['RAW', 'ess@ess.test']) expect(log).not.toContain(secret);
+    expect(hitsList()).toEqual([1, 1, 1]); // the try stays counted
+  });
+
+  it('a refusal by Supabase stays the same 401, and its text is not logged', async () => {
+    signInWithPassword.mockResolvedValue(failed({ message: 'RAW Invalid login credentials', status: 400 }));
+    const res = await login('ess@ess.test');
+    expect(res.status).toBe(401);
+    expect(res.body.error.message).toBe('Invalid email or password. Please check your credentials.');
+    expect(printed.join('\n')).not.toContain('RAW');
   });
 
   /** Makes one table's `.single()` answer with this error (or throw it). */
