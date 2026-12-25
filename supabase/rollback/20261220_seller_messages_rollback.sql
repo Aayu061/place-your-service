@@ -2,6 +2,10 @@
 -- apply_seller_change_request, seller_notifications, seller_change_requests, web_intake_items.customer_removed_at / _by, the
 -- seller index on activity_logs, and the history row. Run it only after ESS-web and PYS are back on R2.3 code.
 --
+-- FIRST STEP OF ANY UNDO, before PYS goes back to R2.3 code: switch the seller area off (SELLER_PORTAL_ENABLED absent), and keep it
+-- off while any web_intake_items.customer_removed_at is set. R2.3 code does not know that column, so with the seller area on it would
+-- show the removed customers to the seller again.
+--
 -- Loses every seller message, read or not, and who read it. Listing decisions stay recorded in ess_product_revisions and
 -- hand-over times in web_intake_items. Not recorded in their own table: late-price messages (ENQUIRY_OVERDUE) and earlier
 -- suspend / reactivate changes (sellers holds only the current status; activity_logs has those made through the API, if the
