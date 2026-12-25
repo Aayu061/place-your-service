@@ -20,17 +20,27 @@ export function SignaturePad({ value, onChange }: SignaturePadProps) {
   /* The same as hasStroke, but readable at once by the next event, before React has rendered again. */
   const strokeRef = useRef(false);
 
+  // Ends any stroke in progress and forgets it, so nothing of it can be painted again.
+  const reset = (ctx: CanvasRenderingContext2D) => {
+    isDrawing.current = false;
+    strokeRef.current = false;
+    setHasStroke(false);
+    ctx.beginPath();
+    ctx.clearRect(0, 0, WIDTH, HEIGHT);
+  };
+
   // Paint the stored signature again, for example after coming back from another step.
   useEffect(() => {
     if (value === shownRef.current) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    ctx.clearRect(0, 0, WIDTH, HEIGHT);
     if (!value) {
+      reset(ctx);
       shownRef.current = null;
       return;
     }
+    ctx.clearRect(0, 0, WIDTH, HEIGHT);
     const img = new Image();
     img.onload = () => {
       ctx.drawImage(img, 0, 0, WIDTH, HEIGHT);
@@ -69,6 +79,11 @@ export function SignaturePad({ value, onChange }: SignaturePadProps) {
 
   const draw = (e: React.MouseEvent | React.TouchEvent) => {
     if (!isDrawing.current) return;
+    // The main button was released outside the box: this is only the pointer moving.
+    if (!('touches' in e) && !(e.buttons & 1)) {
+      stopDrawing();
+      return;
+    }
     const pen = penTarget(e);
     if (!pen) return;
     pen.ctx.lineTo(pen.x, pen.y);
@@ -93,10 +108,9 @@ export function SignaturePad({ value, onChange }: SignaturePadProps) {
   };
 
   const clear = () => {
-    canvasRef.current?.getContext('2d')?.clearRect(0, 0, WIDTH, HEIGHT);
+    const ctx = canvasRef.current?.getContext('2d');
+    if (ctx) reset(ctx);
     shownRef.current = null;
-    strokeRef.current = false;
-    setHasStroke(false);
     onChange(null);
   };
 

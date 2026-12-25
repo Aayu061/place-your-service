@@ -84,6 +84,7 @@ export function TechnicianServiceReportForm({
   const [paymentAmount, setPaymentAmount] = useState<string>('');
   const [paymentReference, setPaymentReference] = useState<string>('');
   const [hasRecoveredDraft, setHasRecoveredDraft] = useState(false);
+  const skipDraftSaveRef = useRef(false);
 
   const compressImage = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -202,6 +203,10 @@ export function TechnicianServiceReportForm({
   // Save draft on state changes
   useEffect(() => {
     if (!scheduleId || isLoading) return;
+    if (skipDraftSaveRef.current) {
+      skipDraftSaveRef.current = false;
+      return;
+    }
     try {
       const draft = {
         reportNumber,
@@ -224,21 +229,37 @@ export function TechnicianServiceReportForm({
         afterPhoto,
       };
       const key = `pys_draft_report_${scheduleId}`;
+      // The picture of a report already on the server does not belong in a draft.
+      const draftSignature = isReadOnly ? null : signature;
       try {
-        localStorage.setItem(key, JSON.stringify({ ...draft, signature }));
+        localStorage.setItem(key, JSON.stringify({ ...draft, signature: draftSignature }));
       } catch {
-        // No room for the picture: still save everything else.
-        localStorage.setItem(key, JSON.stringify(draft));
+        try {
+          // No room for the picture: still save everything else.
+          localStorage.setItem(key, JSON.stringify(draft));
+        } catch {
+          // No room at all. The old draft stays, but not a signature that was cleared or replaced since.
+          const old = JSON.parse(localStorage.getItem(key) || 'null');
+          if (old?.signature && old.signature !== draftSignature) {
+            delete old.signature;
+            localStorage.setItem(key, JSON.stringify(old));
+          }
+        }
       }
     } catch {
       /* ignore localStorage quota/access errors */
     }
-  }, [scheduleId, isLoading, reportNumber, reportedDate, startTime, endTime, selectedAssetId, assistantName, performedServiceType, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep, paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto, signature]);
+  }, [scheduleId, isLoading, reportNumber, reportedDate, startTime, endTime, selectedAssetId, assistantName, performedServiceType, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep, paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto, signature, isReadOnly]);
 
   const handleClearDraft = () => {
     try {
       localStorage.removeItem(`pys_draft_report_${scheduleId}`);
       setHasRecoveredDraft(false);
+      if (signature !== null) {
+        // Removing the signature must not write the discarded draft straight back.
+        skipDraftSaveRef.current = true;
+        setSignature(null);
+      }
     } catch {
       /* ignore localStorage access errors */
     }
@@ -255,8 +276,8 @@ export function TechnicianServiceReportForm({
         if (loadedReport) {
           setExistingReport(loadedReport);
           setIsReadOnly(true);
-          // A signature left in an old draft does not belong to the report already on the server.
-          setSignature(null);
+          // Only the server's signature counts here, never one left in an old draft.
+          setSignature(loadedReport.customerSignatureUrl || loadedReport.customer_signature_url || null);
           setReportNumber(loadedReport.reportNumber || loadedReport.report_number || '');
           setReportedDate(loadedReport.serviceDate || loadedReport.service_date || schedule.scheduled_date || '');
           setCustomerRep(loadedReport.customerRepresentative || loadedReport.customer_representative || schedule.customers?.name || '');

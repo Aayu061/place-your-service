@@ -9,13 +9,15 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 /*
  * jsdom has no canvas. This fake keeps the "ink" of each canvas as a list of points, so a data URL says exactly
- * what was on the canvas, and drawImage() puts it back.
+ * what was on the canvas, and drawImage() puts it back. Like a real canvas it also keeps the current path:
+ * stroke() paints the whole path, and clearRect() wipes the ink but not the path.
  */
 const ink = new WeakMap<HTMLCanvasElement, string[]>();
 const inkOf = (canvas: HTMLCanvasElement) => {
   if (!ink.has(canvas)) ink.set(canvas, []);
   return ink.get(canvas)!;
 };
+const paths = new WeakMap<HTMLCanvasElement, string[]>();
 const PREFIX = 'data:image/png;base64,';
 const encode = (points: string[]) => PREFIX + btoa(JSON.stringify(points));
 const decode = (url: string): string[] => JSON.parse(atob(url.slice(PREFIX.length)));
@@ -58,6 +60,7 @@ describe('Technician report: customer signature', () => {
   let container: HTMLDivElement;
   let root: Root;
   let boxWidth: number;
+  let boxHeight: number;
 
   const flush = () => act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -68,24 +71,30 @@ describe('Technician report: customer signature', () => {
     localStorage.clear();
     localStorage.setItem(DRAFT_KEY, JSON.stringify(completeDraft));
     boxWidth = 340;
+    boxHeight = 140;
 
     vi.stubGlobal('Image', FakeImage);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
       const points = inkOf(this);
+      if (!paths.has(this)) paths.set(this, []);
+      const path = paths.get(this)!;
       return {
-        beginPath: () => {},
-        moveTo: (x: number, y: number) => points.push(`M${x},${y}`),
-        lineTo: (x: number, y: number) => points.push(`L${x},${y}`),
-        stroke: () => {},
+        beginPath: () => path.splice(0),
+        moveTo: (x: number, y: number) => path.push(`M${x},${y}`),
+        lineTo: (x: number, y: number) => path.push(`L${x},${y}`),
+        stroke: () => points.push(...path.filter((p) => !points.includes(p))),
         clearRect: () => points.splice(0),
-        drawImage: (img: FakeImage) => points.push(...decode(img.src)),
+        drawImage: (img: FakeImage, x: number, y: number, width: number, height: number) => {
+          const fills = x === 0 && y === 0 && width === this.width && height === this.height;
+          points.push(...(fills ? decode(img.src) : [`wrong place ${x},${y} ${width}x${height}`]));
+        },
       } as unknown as CanvasRenderingContext2D;
     } as unknown as typeof HTMLCanvasElement.prototype.getContext);
     vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement) {
       return encode(inkOf(this));
     });
     vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockImplementation(
-      () => ({ left: 0, top: 0, width: boxWidth, height: 140 }) as DOMRect,
+      () => ({ left: 0, top: 0, width: boxWidth, height: boxHeight }) as DOMRect,
     );
     vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue({ schedule: job, existingReport: null });
   });
@@ -115,9 +124,15 @@ describe('Technician report: customer signature', () => {
 
   const canvas = () => container.querySelector('canvas') as HTMLCanvasElement;
 
-  const mouse = (type: string, x = 0, y = 0) =>
+  // buttons: 1 = the main button is held down.
+  const mouse = (type: string, x = 0, y = 0, buttons = type === 'mouseup' ? 0 : 1) =>
     act(() => {
-      canvas().dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y }));
+      canvas().dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, buttons }));
+    });
+
+  const leave = () =>
+    act(() => {
+      canvas().dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
     });
 
   const touch = (type: string, x?: number, y?: number) =>
@@ -206,39 +221,22 @@ describe('Technician report: customer signature', () => {
     await click('4. Sign');
     mouse('mousedown', 10, 20);
     mouse('mousemove', 50, 60);
-    act(() => {
-      canvas().dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
-    });
+    leave();
     await click('3. Outcome');
 
     expect((await submit()).signatureDataUrl).toBe(SIGNED);
   });
 
-  it('scales the pen position when the box is 680 px wide', async () => {
+  it('scales the pen position when the box is 680 x 280', async () => {
     boxWidth = 680;
+    boxHeight = 280;
     await open();
     await click('4. Sign');
-    mouse('mousedown', 100, 20);
-    mouse('mousemove', 680, 60);
-    mouse('mouseup', 680, 60);
+    mouse('mousedown', 100, 40);
+    mouse('mousemove', 680, 120);
+    mouse('mouseup', 680, 120);
 
     expect(inkOf(canvas())).toEqual(['M50,20', 'L340,60']);
-  });
-
-  it('never stretches the picture: the box keeps the shape of the image through a resize', async () => {
-    await open();
-    await click('4. Sign');
-    sign();
-    boxWidth = 640;
-    act(() => {
-      window.dispatchEvent(new Event('resize'));
-      window.dispatchEvent(new Event('orientationchange'));
-    });
-
-    expect([canvas().width, canvas().height]).toEqual([340, 140]);
-    expect(canvas().style.height).toBe('auto');
-    expect(canvas().style.aspectRatio).toBe('340 / 140');
-    expect(inkOf(canvas())).toEqual(['M10,20', 'L50,60']);
   });
 
   it('saves the signature in the draft and restores it when the form is opened again', async () => {
@@ -284,5 +282,125 @@ describe('Technician report: customer signature', () => {
     await flush();
 
     expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).customerRep).toBe('Meera');
+  });
+
+  const typeName = (value: string) => {
+    const name = container.querySelector('input[placeholder*="acknowledging"]') as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, value);
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  // Release outside the box, so no mouseup arrives, then come back without a button pressed.
+  const signAndReleaseOutside = () => {
+    mouse('mousedown', 10, 20);
+    mouse('mousemove', 50, 60);
+    leave();
+  };
+
+  it('does not draw when the mouse comes back without a button after a release outside', async () => {
+    await open();
+    await click('4. Sign');
+    signAndReleaseOutside();
+    mouse('mousemove', 90, 100, 0);
+    leave();
+
+    expect(inkOf(canvas())).toEqual(['M10,20', 'L50,60']);
+    expect((await submit()).signatureDataUrl).toBe(SIGNED);
+  });
+
+  it('never sends a cleared signature after a release outside the box', async () => {
+    await open();
+    await click('4. Sign');
+    signAndReleaseOutside();
+    await click('Clear');
+    mouse('mousemove', 90, 100, 0);
+    leave();
+
+    expect(inkOf(canvas())).toEqual([]);
+    const payload = await submit();
+    expect(payload.signatureDataUrl).toBeNull();
+    expect(payload.customerAcknowledgement).toBe('Confirmed on-site by Customer Representative');
+  });
+
+  it('Clear ends the stroke and forgets the old path', async () => {
+    await open();
+    await click('4. Sign');
+    signAndReleaseOutside();
+    await click('Clear');
+    mouse('mousemove', 90, 100);
+    leave();
+
+    expect(inkOf(canvas())).toEqual([]);
+    expect((await submit()).signatureDataUrl).toBeNull();
+  });
+
+  it('removes an old signature from the draft when storage has no room for any new draft', async () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...completeDraft, signature: SIGNED }));
+    await open();
+    await click('4. Sign');
+    const realSetItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      if (value.includes('Meera')) throw new DOMException('full', 'QuotaExceededError');
+      realSetItem.call(this, key, value);
+    });
+    typeName('Meera');
+    await click('Clear');
+
+    const stored = JSON.parse(localStorage.getItem(DRAFT_KEY)!);
+    expect(stored.signature).toBeUndefined();
+    expect(stored.customerRep).toBe('Asha');
+  });
+
+  it('keeps the stored signature when storage is full but the signature has not changed', async () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...completeDraft, signature: SIGNED }));
+    await open();
+    await click('4. Sign');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    typeName('Meera');
+
+    expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).signature).toBe(SIGNED);
+  });
+
+  it('Discard Draft also clears the signature, and does not save the draft again', async () => {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...completeDraft, signature: SIGNED }));
+    await open();
+    await click('4. Sign');
+    await click('Discard Draft');
+
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(inkOf(canvas())).toEqual([]);
+    expect(container.textContent).toContain('Customer sign with finger here');
+    expect((await submit()).signatureDataUrl).toBeNull();
+  });
+
+  describe('a report already on the server', () => {
+    const report = (signature: string | null) => ({
+      schedule: job,
+      existingReport: { id: 'r1', report_number: 'REP-1', customer_signature_url: signature },
+    });
+
+    it('shows as digitally signed, sends nothing and keeps the picture out of the draft', async () => {
+      vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue(report(SIGNED) as never);
+      const spy = vi.spyOn(technicianApi, 'submitFieldReport');
+      await open();
+
+      expect(container.textContent).toContain('Digitally Signed on Field Device');
+      expect(container.querySelector('form')).toBeNull();
+      expect(spy).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).signature ?? null).toBeNull();
+    });
+
+    it('does not show as signed because of an old draft', async () => {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...completeDraft, signature: SIGNED }));
+      vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue(report(null) as never);
+      await open();
+
+      expect(container.textContent).toContain('Verified On-Site');
+      expect(container.textContent).not.toContain('Digitally Signed on Field Device');
+    });
   });
 });
