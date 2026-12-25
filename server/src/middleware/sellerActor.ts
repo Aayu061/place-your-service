@@ -4,6 +4,7 @@ import { AppError, ForbiddenError, UnauthorizedError } from '../utils/errors.js'
 import { sendError } from '../utils/apiResponse.js';
 import { logger } from '../utils/logger.js';
 import { ESS_ACTOR_HEADER } from './essActor.js';
+import { applySellerUserLimits } from './sellerLimits.js';
 import { isSellerPortalEnabled } from '../services/marketplace/sellerPortal.js';
 import type { SellerScope } from '../services/marketplace/scope.js';
 
@@ -44,6 +45,8 @@ export interface RequireSellerUserOptions {
   suspendedMessage?: string;
   /** R2.4: only the OWNER login; a MEMBER is 403 OWNER_ONLY. Checked after the seller's status. */
   ownerOnly?: boolean;
+  /** R2.5: the route hands out a photo upload link, which has its own hourly limit. */
+  photoUpload?: boolean;
 }
 
 const EXPIRED = 'Your session has expired. Please sign in again.';
@@ -76,6 +79,7 @@ function sessionIdOf(token: string): string | null {
 /**
  * Resolves the seller user behind a request. Runs AFTER requireIntegrationClient('seller:access'): the request must be
  * signed by the ESS server AND carry a valid seller session. Fails closed: any error while checking the session is a 401.
+ * A request that passes is then counted against that seller user's limits (R2.5), so a new route has them by default.
  */
 export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -169,7 +173,7 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
         mustChangePassword,
         accessExpiresAt,
       };
-      next();
+      applySellerUserLimits(req, res, next, opts.photoUpload);
     } catch (err) {
       if (err instanceof AppError) {
         next(err);

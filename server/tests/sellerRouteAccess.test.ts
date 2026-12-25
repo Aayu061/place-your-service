@@ -3,6 +3,7 @@ import request from 'supertest';
 import app from '../src/app.js';
 import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essSellerRouter } from '../src/routes/ess/seller.js';
+import { resetSellerLimits, sellerLimitStores } from '../src/middleware/sellerLimits.js';
 import { integrationService } from '../src/services/integration.service.js';
 import { signRequest } from '../src/utils/integrationSignature.js';
 import { KEY_ID, LISTING, SECRET, TOKENS, installSellerDb, type SellerFake } from './helpers/sellerFakeDb.js';
@@ -169,6 +170,17 @@ describe('seller route access table', () => {
     it('a stale or ended session -> 401', async () => {
       expect((await send(method, path, { token: TOKENS.gone })).status).toBe(401);
       expect((await send(method, path, { token: TOKENS.stale })).status).toBe(401);
+    });
+    it('counted per seller user: over the request limit (and for a write the write limit) -> 429', async () => {
+      const over = async (store: (typeof sellerLimitStores)['requests'], limit: number) => {
+        resetSellerLimits();
+        for (let i = 0; i < limit; i++) await store.increment('su-1'); // the owner's seller_users id
+        const res = await send(method, path, { token: TOKENS.owner });
+        expect(res.status).toBe(429);
+        expect(res.body.error.code).toBe('SELLER_RATE_LIMITED');
+      };
+      await over(sellerLimitStores.requests, 300);
+      if (method !== 'GET') await over(sellerLimitStores.writes, 60);
     });
     it('switch off -> 503 SELLER_PORTAL_DISABLED, before any session lookup', async () => {
       vi.stubEnv('SELLER_PORTAL_ENABLED', 'false');

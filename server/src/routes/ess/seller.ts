@@ -274,7 +274,7 @@ essSellerRouter.post(
  */
 essSellerRouter.post(
   '/product-photos/upload-link',
-  seller,
+  requireSellerUser({ readOnlyWhenNotActive: true, photoUpload: true }),
   validate({ body: productPhotoUploadSchema }),
   wrap(async (req, res) => sendSuccess(res, await productPhotoStorage.createSellerUploadLink(req.sellerActor!.sellerCode, req.body), 201)),
 );

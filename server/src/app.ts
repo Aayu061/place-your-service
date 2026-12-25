@@ -2,13 +2,14 @@ import express, { Express } from 'express';
 import compression from 'compression';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { MemoryStore } from 'express-rate-limit';
 import { env } from './config/env.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { requestLoggerMiddleware } from './middleware/logger.js';
 import { errorHandlerMiddleware, notFoundHandler } from './middleware/errorHandler.js';
 import apiV1Router from './routes/index.js';
 import webhookRouter from './routes/webhook.routes.js';
+import { sellerLimitStores, signInAddressLimiter } from './middleware/sellerLimits.js';
 
 /** The ESS website's per-address limit is this many times the global one (see 6b in createApp). */
 export const ESS_RATE_LIMIT_FACTOR = 10;
@@ -17,6 +18,28 @@ export const ESS_RATE_LIMIT_FACTOR = 10;
 export function isEssPath(cleanPath: string): boolean {
   return cleanPath === '/api/v1/ess' || cleanPath.startsWith('/api/v1/ess/');
 }
+
+/** The path as Express routes it (any letter case), for choosing which ESS limit counts a request. */
+const routedPath = (originalUrl: string) => originalUrl.split('?')[0].toLowerCase();
+const isSellerPath = (path: string) => path === '/api/v1/ess/seller' || path.startsWith('/api/v1/ess/seller/');
+const isSignInPath = (path: string) => /^\/api\/v1\/ess\/(admin|seller)\/sign-in\//.test(path);
+
+/** A per-address limit for ESS paths, ESS_RATE_LIMIT_FACTOR times the global one. */
+function essAddressLimiter(skip: (path: string) => boolean, store?: MemoryStore) {
+  return rateLimit({
+    windowMs: env.RATE_LIMIT_WINDOW_MS,
+    max: env.RATE_LIMIT_MAX * ESS_RATE_LIMIT_FACTOR,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => skip(routedPath(req.originalUrl)),
+    ...(store ? { store } : {}),
+    message: {
+      success: false,
+      error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests from this IP. Please try again later.' },
+    },
+  });
+}
+const sellerAddressLimiter = essAddressLimiter(isSignInPath, sellerLimitStores.sellerAddress);
 
 export function createApp(): Express {
   const app = express();
@@ -116,17 +139,12 @@ export function createApp(): Express {
   // 6b. ESS website (signed server-to-server calls). Every website visitor arrives from the website's few server
   // addresses, so the per-address limit is ESS_RATE_LIMIT_FACTOR times the global one. Signatures, nonces and the
   // per-visitor / per-account limits of each route still apply. A forged request is still bounded by this limit.
-  const essLimiter = rateLimit({
-    windowMs: env.RATE_LIMIT_WINDOW_MS,
-    max: env.RATE_LIMIT_MAX * ESS_RATE_LIMIT_FACTOR,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: {
-      success: false,
-      error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests from this IP. Please try again later.' },
-    },
-  });
+  // S14 R2.5: seller paths have their own limit of the same size, and the two sign-in paths their own, so neither a
+  // busy seller nor sign-in tries can use up the shop's. Seller users are also limited one by one (sellerLimits.ts).
+  const essLimiter = essAddressLimiter((path) => isSellerPath(path) || isSignInPath(path));
   app.use('/api/v1/ess', essLimiter);
+  app.use('/api/v1/ess/seller', sellerAddressLimiter);
+  app.use('/api/v1/ess', (req, res, next) => (isSignInPath(routedPath(req.originalUrl)) ? signInAddressLimiter(req, res, next) : next()));
 
   // 7. Root service status handlers for platform HTTP/HEAD probes (e.g., Render startup checks)
   app.head('/', (_req, res) => {
