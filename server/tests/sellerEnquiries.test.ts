@@ -168,6 +168,8 @@ describe('GET /enquiries: which fields', () => {
     await get('/enquiries');
     await get('/overview');
     expect(selects).toHaveLength(2);
+    // without this column a removed customer would silently show again
+    expect(selects[0]).toContain('customer_removed_at');
     for (const s of selects) {
       expect(s).not.toMatch(/tracking_code|landmark|close_note|_by\b|\*/);
       // without !inner PostgREST keeps a line whose enquiry is not approved (the fake database would not)
@@ -688,6 +690,11 @@ describe('POST admin /enquiries/:lineId/remove-customer', () => {
     const by = Object.fromEntries(res.body.data.enquiries.map((e: Row) => [e.lineId, e]));
     expect(by.a).toMatchObject({ customerRemovedAt: removedAt, notes: 'LINE-NOTE', quote: { note: 'QUOTE-NOTE' }, customer: { name: 'Priya Shah', phone: '9820011122' } });
     expect(by.other.customerRemovedAt).toBeNull();
+    expect(Object.keys(by.a).sort()).toEqual([
+      'closeNote', 'closeReason', 'customer', 'customerRemovedAt', 'due', 'intakeNumber', 'lineId', 'listedPrice', 'notes',
+      'productId', 'productName', 'quantity', 'quote', 'quotedVia', 'receivedAt', 'seller', 'sellerNotifiedAt',
+      'sellerNotifiedVia', 'status', 'trackingCode', 'waitingSince',
+    ]);
   });
 
   it('no seller route can set or clear it', async () => {

@@ -173,7 +173,7 @@ class SellerChangeRequestsService {
     return view;
   }
 
-  /** ESS Admin: open or decided requests of every seller, newest first, CHANGE_REQUEST_PAGE_SIZE a page. */
+  /** ESS Admin: open requests (newest sent first) or decided ones (latest decision first) of every seller, CHANGE_REQUEST_PAGE_SIZE a page. */
   async listForStaff(
     actor: EssActor,
     scope: SellerScope,
@@ -186,7 +186,7 @@ class SellerChangeRequestsService {
       .from(TABLE)
       .select(STAFF_COLUMNS)
       .in('status', status === 'PENDING' ? ['PENDING'] : ['APPLIED', 'REJECTED'])
-      .order('created_at', { ascending: false })
+      .order(status === 'PENDING' ? 'created_at' : 'reviewed_at', { ascending: false })
       .order('id', { ascending: false })
       .range(from, from + CHANGE_REQUEST_PAGE_SIZE);
     if (error) fail('load the change requests', error);

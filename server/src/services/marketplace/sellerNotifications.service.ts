@@ -50,9 +50,15 @@ interface LateLine {
 
 const TABLE = 'seller_notifications';
 
-function fail(action: string, error: { message?: string }): never {
-  throw new Error(`Failed to ${action}: ${error.message ?? 'unknown error'}`);
+function fail(action: string, error: { code?: string; message?: string }): never {
+  throw Object.assign(new Error(`Failed to ${action}: ${error.message ?? 'unknown error'}`), { code: error.code });
 }
+
+/** The database's error code, the one part of an error that may be logged. */
+const errorCode = (error: unknown): { code?: string } => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? { code } : {};
+};
 
 /**
  * Lines still waiting for a price, handed over since `since`, of approved enquiries and ACTIVE outside sellers; only
@@ -122,7 +128,7 @@ class SellerNotificationsService {
 
   /** A message already read keeps its first reader. Another seller's id is 404, like an unknown one. */
   async markRead(actor: SellerActor, id: string): Promise<{ id: string }> {
-    if ((await this.markUnread(actor, [id])) > 0) return { id };
+    if ((await this.applyRead(actor, [id])) > 0) return { id };
     const { data, error } = await getSupabaseClient().from(TABLE).select('id').eq('id', id).eq('seller_id', actor.sellerId).maybeSingle();
     if (error) fail('load the message', error);
     if (!data) throw new NotFoundError('Message not found');
@@ -134,12 +140,12 @@ class SellerNotificationsService {
    * earlier time. Another seller's id matches nothing.
    */
   async markManyRead(actor: SellerActor, ids: string[]): Promise<{ marked: number }> {
-    return { marked: await this.markUnread(actor, ids) };
+    return { marked: await this.applyRead(actor, ids) };
   }
 
   /**
    * Writes one ENQUIRY_OVERDUE message per enquiry and seller once a price is late; returns how many were new. Safe to
-   * run again or twice at once: source_key is unique and a conflict is ignored. Never throws; logs ids only.
+   * run again or twice at once: source_key is unique and a conflict is ignored. Never throws; logs ids and error codes only.
    */
   async notifyLatePrices(now: Date = new Date()): Promise<number> {
     if (!isSellerPortalEnabled()) return 0;
@@ -170,18 +176,18 @@ class SellerNotificationsService {
             .select('id');
           if (error) fail('write the message', error);
           written += (data ?? []).length;
-        } catch {
-          logger.warn('Late price message was not written', { intakeId: line.intakeId, sellerId: line.sellerId });
+        } catch (error) {
+          logger.warn('Late price message was not written', { intakeId: line.intakeId, sellerId: line.sellerId, ...errorCode(error) });
         }
       }
-    } catch {
-      logger.warn('Late price check failed');
+    } catch (error) {
+      logger.warn('Late price check failed', errorCode(error));
     }
     return written;
   }
 
   /** Marks the unread ones among these ids of this seller; returns how many. */
-  private async markUnread(actor: SellerActor, ids: string[]): Promise<number> {
+  private async applyRead(actor: SellerActor, ids: string[]): Promise<number> {
     const { data, error } = await getSupabaseClient()
       .from(TABLE)
       .update({ read_at: new Date().toISOString(), read_by: actor.profileId })

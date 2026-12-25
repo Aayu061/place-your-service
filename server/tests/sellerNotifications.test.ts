@@ -317,6 +317,25 @@ describe('late price tick', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain('PRIVATE-TEXT');
   });
 
+  it('a database error is logged with its code only, never its message or details', async () => {
+    addLine({ id: 'a' });
+    const error = { code: '42501', message: 'PRIVATE-TEXT', details: 'PRIVATE-TEXT', hint: 'PRIVATE-TEXT' };
+    const warn = vi.spyOn(logger, 'warn');
+    patchTable('seller_notifications', (q) => {
+      q.upsert = () => ({ select: async () => ({ data: null, error }) });
+    });
+    expect(await sellerNotificationsService.notifyLatePrices()).toBe(0);
+    expect(warn.mock.calls.map((c) => c[1])).toStrictEqual([{ intakeId: 'a', sellerId: 'sel-1', code: '42501' }]);
+
+    warn.mockClear();
+    patchTable('web_intake_items', (q) => {
+      q.range = () => Promise.resolve({ data: null, error: { ...error, code: 'PGRST116' } });
+    });
+    expect(await sellerNotificationsService.notifyLatePrices()).toBe(0);
+    expect(warn.mock.calls.map((c) => c[1])).toStrictEqual([{ code: 'PGRST116' }]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('PRIVATE-TEXT');
+  });
+
   it('a failing read is logged, not thrown', async () => {
     const warn = vi.spyOn(logger, 'warn');
     vi.mocked(getSupabaseClient).mockImplementation(() => {

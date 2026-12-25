@@ -410,6 +410,16 @@ describe('ESS Admin: GET /change-requests, POST apply and reject', () => {
       expect((await list('?status=DECIDED&page=2')).body.data.requests.map((r: Row) => r.id)).toEqual(['req-01']);
     });
 
+    it('DECIDED is ordered by the day of the decision, then id: an old request decided today comes first', async () => {
+      const decided = (id: string, created: string, reviewed: string) =>
+        pending({ phone: '1' }, { phone: null }, { id, status: 'APPLIED', reviewed_by: 'u-ess', created_at: created, reviewed_at: reviewed });
+      decided('req-new', '2026-12-20T05:00:00Z', '2026-12-20T06:00:00Z');
+      decided('req-old', '2026-11-01T05:00:00Z', '2026-12-21T06:00:00Z');
+      decided('req-tie', '2026-12-22T05:00:00Z', '2026-12-20T06:00:00Z');
+      const { requests } = (await list('?status=DECIDED')).body.data;
+      expect(requests.map((r: Row) => r.id)).toEqual(['req-old', 'req-tie', 'req-new']);
+    });
+
     it('a bad status or page -> 422', async () => {
       expect((await list('?status=APPLIED')).status).toBe(422);
       expect((await list('?page=0')).status).toBe(422);
