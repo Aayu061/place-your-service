@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
+import { createHash } from 'node:crypto';
 import app from '../src/app.js';
+import { requireCustomerAuth } from '../src/middleware/customerAuth.js';
 import { getSupabaseClient } from '../src/lib/supabase.js';
 import { integrationService } from '../src/services/integration.service.js';
 import { resetSellerLimits } from '../src/middleware/sellerLimits.js';
@@ -16,7 +18,10 @@ import { SIGNED_NO_SESSION } from './helpers/signInRoutes.js';
  *
  * "No service is called" is checked twice. The last handler of every route (outside /ess/portal, whose session check
  * is inside the handler) is replaced by a stand-in that only records that it was reached. And the fake database
- * records every table, rpc, storage and account call: a refused call may only look up who the caller is.
+ * records every table, rpc, storage and account call: a refused call may only look up who the caller is, and writes
+ * nothing but the signature check's own records.
+ *
+ * Limit: routes and routers are walked. A plain app.use function that answered requests by itself would not be seen.
  */
 
 vi.hoisted(() => {
@@ -175,13 +180,15 @@ interface Creds {
   apiKey?: string;
   actor?: string;
   session?: string;
+  /** Leave the website's signature off an /ess path. */
+  unsigned?: boolean;
 }
 
 async function send(key: string, creds: Creds = {}, path = concrete(key.split(' ')[1]), body: unknown = {}) {
   const method = key.split(' ')[0];
   const raw = method === 'GET' || method === 'HEAD' ? '' : JSON.stringify(body);
   let r = (request(app) as any)[method.toLowerCase()](path);
-  if (path.startsWith('/api/v1/ess/')) r = r.set(signRequest({ keyId: KEY_ID, secret: SECRET, method, pathWithQuery: path, body: raw }));
+  if (path.startsWith('/api/v1/ess/') && !creds.unsigned) r = r.set(signRequest({ keyId: KEY_ID, secret: SECRET, method, pathWithQuery: path, body: raw }));
   if (creds.bearer) r = r.set('Authorization', `Bearer ${creds.bearer}`);
   if (creds.apiKey) r = r.set('X-API-Key', creds.apiKey);
   if (creds.actor) r = r.set('X-PYS-Actor-Token', creds.actor);
@@ -201,8 +208,18 @@ let calls: string[] = [];
 /** Signature checks: the website's key and its one-time numbers. */
 const SIGNATURE_TABLES = ['integration_client_keys', 'integration_request_nonces', 'integration_clients'];
 
-/** Calls that are more than finding out who the caller is. */
-const beyond = (identity: string[]) => calls.filter((c) => !identity.map((t) => `from:${t}`).includes(c));
+/** What the signature check writes: the used one-time number, and when the key was last used. */
+const SIGNATURE_WRITES = ['insert:integration_request_nonces', 'update:integration_client_keys', 'update:integration_clients'];
+
+/**
+ * Calls that are more than finding out who the caller is. `identity` tables may only be read (`from:`); every write is
+ * recorded under its own name, so it counts, except the signature check's where a signature is checked.
+ */
+const beyond = (identity: string[]) => {
+  const allowed = new Set(identity.map((t) => `from:${t}`));
+  if (identity.includes('integration_client_keys')) for (const write of SIGNATURE_WRITES) allowed.add(write);
+  return calls.filter((c) => !allowed.has(c));
+};
 
 const PEOPLE = {
   pysAdmin: fakeJwt({ sub: 'u-pys-admin', session_id: 's-pys-admin' }),
@@ -235,6 +252,22 @@ beforeEach(() => {
     { id: 'g-es', profile_id: 'u-ess-staff', role: 'ESS_STAFF', revoked_at: null },
   );
 
+  fake.db.technicians = [
+    { id: ID, technician_code: 'TECH-001', name: 'Tech', phone: '9000000000', status: 'AVAILABLE', is_active: true, token_version: 0, pin_reset_required: false },
+  ];
+  fake.db.customers = [{ id: ID, customer_code: 'CUST-1', name: 'Customer', phone: '9000000000', email: null, is_active: true }];
+  fake.db.customer_portal_sessions = [
+    {
+      id: 'sess-1',
+      customer_id: ID,
+      token_hash: createHash('sha256').update(SESSION).digest('hex'),
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      last_seen_at: new Date().toISOString(),
+      revoked_at: null,
+    },
+  ];
+  fake.db.customer_portal_accounts = [{ customer_id: ID, enabled: true }];
+
   const sellerGetUser = fake.getUser.getMockImplementation()!;
   const own = new Map(Object.entries(PEOPLE).map(([, token]) => [token, JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub as string]));
   fake.getUser.mockImplementation(async (token: string) =>
@@ -256,6 +289,10 @@ beforeEach(() => {
         nonces.add(id);
         return insert(row);
       };
+    }
+    for (const op of ['insert', 'update', 'upsert', 'delete']) {
+      const write = query[op];
+      query[op] = (...args: unknown[]) => (calls.push(`${op}:${table}`), write(...args));
     }
     return query;
   };
@@ -286,6 +323,12 @@ async function refusals(routes: string[], tokens: Record<string, Creds>, expecte
   }
   return wrong;
 }
+
+/** A technician and a PYS portal customer, with the token each really gets. */
+const technicianToken = () => signTechToken({ id: ID, technicianCode: 'TECH-001', name: 'Tech', phone: '9000000000', tokenVersion: 0 });
+const customerToken = () => generateCustomerToken({ id: ID, customerCode: 'CUST-1', phone: '9000000000', name: 'Customer' });
+/** A website customer's session token, of the real shape; its live session and enabled account are seeded below. */
+const SESSION = 'websiteCustomerSession_0123456789-abcdefghi';
 
 const SELLERS: Record<string, Creds> = {
   owner: everywhere(TOKENS.owner),
@@ -326,6 +369,42 @@ describe('a seller token on every route (F10)', { timeout: 120_000 }, () => {
     expect(answered.sort()).toEqual([...WITHOUT_SIGN_IN].sort());
   });
 
+  it('every route signed by the website refuses an unsigned call, also one with a seller token', async () => {
+    const signedRoutes = [...SIGNED_SITE, ...SIGN_IN];
+    expect(signedRoutes.every((k) => k.includes(' /api/v1/ess/'))).toBe(true);
+    const wrong: string[] = [];
+    for (const key of signedRoutes) {
+      reached = [];
+      calls = [];
+      const res = await send(key, { ...everywhere(TOKENS.owner), unsigned: true });
+      // the code too: the customer sign-in answers 401 to a wrong code as well
+      if (res.status !== 401 || res.body?.error?.code !== 'INVALID_SIGNATURE') wrong.push(`${key}: ${res.status}`);
+      if (reached.length > 0) wrong.push(`${key}: the handler was reached`);
+      if (calls.length > 0) wrong.push(`${key}: ${calls.join(', ')}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('a route without a sign-in treats a seller token like no person: same answer, same database calls', async () => {
+    const outcome = async (key: string, creds: Creds) => {
+      reached = [];
+      calls = [];
+      const res = await send(key, creds);
+      const database = [...new Set(calls)].filter((c) => !SIGNATURE_TABLES.some((t) => c.endsWith(`:${t}`))).sort();
+      return { status: res.status, code: res.body?.error?.code, reached: reached.length, database };
+    };
+    for (const key of WITHOUT_SIGN_IN) {
+      const nobody = await outcome(key, {});
+      // sign-out ends the session named in the header, by its hash: with a seller token that is an update of no row
+      const expected =
+        key === 'POST /api/v1/ess/portal/sign-out'
+          ? { ...nobody, database: ['from:customer_portal_sessions', 'update:customer_portal_sessions'] }
+          : nobody;
+      for (const [who, creds] of Object.entries(SELLERS)) expect(await outcome(key, creds), `${key} [${who}]`).toEqual(expected);
+    }
+    expect(fake.db.customer_portal_sessions.map((s) => s.revoked_at)).toEqual([null]);
+  });
+
   it('the paused PYS customer portal stays shut for a seller token: 503, nothing runs', async () => {
     expect(await refusals(PAUSED, SELLERS, () => 503, [])).toEqual([]);
   });
@@ -359,21 +438,42 @@ describe('a seller token on every route (F10)', { timeout: 120_000 }, () => {
   });
 
   it('F10-04: staff, ESS-role and customer tokens on every seller route -> 401 or 403', async () => {
-    const technician = signTechToken({ id: ID, technician_code: 'TECH-001', name: 'Tech', phone: '9000000000', token_version: 0 } as any);
-    const customer = generateCustomerToken({ id: ID, customer_code: 'CUST-1', phone: '9000000000', name: 'Customer' } as any);
     const tokens: Record<string, Creds> = {
       'PYS Admin': everywhere(PEOPLE.pysAdmin),
       'PYS Staff': everywhere(PEOPLE.pysStaff),
       'ESS Admin': everywhere(PEOPLE.essAdmin),
       'ESS Staff': everywhere(PEOPLE.essStaff),
-      technician: everywhere(technician),
-      'PYS portal customer': everywhere(customer),
-      'website customer session': everywhere('portal-session-token-ab12cd34'),
-      'website customer session in its own header': { session: 'portal-session-token-ab12cd34' },
+      technician: everywhere(technicianToken()),
+      'PYS portal customer': everywhere(customerToken()),
+      'website customer session': everywhere(SESSION),
+      'website customer session in its own header': { session: SESSION },
     };
     const supabaseUsers = ['PYS Admin', 'PYS Staff', 'ESS Admin', 'ESS Staff'];
     const expected = (_key: string, who: string) => (supabaseUsers.includes(who) ? 403 : 401);
     expect(await refusals(SELLER_ROUTES, tokens, expected, [...SIGNATURE_TABLES, 'seller_users'])).toEqual([]);
+  });
+
+  it.each([
+    ['PYS Staff', 'GET /api/v1/customers', () => ({ bearer: PEOPLE.pysStaff })],
+    ['ESS Staff', 'GET /api/v1/ess/admin/me', () => ({ actor: PEOPLE.essStaff })],
+    ['technician', 'GET /api/v1/tech/me', () => ({ bearer: technicianToken() })],
+  ])('F10-04 control: the %s token is a working one', async (_who, key, creds) => {
+    expect((await send(key, creds())).status).toBe(PASSED);
+    expect(reached).toHaveLength(1);
+  });
+
+  it('F10-04 control: the website customer session is a working one', async () => {
+    // the /ess/portal handlers run for real; this one only ends the customer's sessions
+    expect((await send('POST /api/v1/ess/portal/sign-out-all', { session: SESSION })).status).toBe(200);
+  });
+
+  it('F10-04 control: the PYS portal customer token is a working one', async () => {
+    // its routes are paused (503 before any check), so the guard is asked directly
+    const req = { headers: { authorization: `Bearer ${customerToken()}` } } as unknown as Parameters<typeof requireCustomerAuth>[0];
+    const next = vi.fn();
+    await requireCustomerAuth(req, {} as Parameters<typeof requireCustomerAuth>[1], next);
+    expect(next).toHaveBeenCalledWith();
+    expect(req.customer?.id).toBe(ID);
   });
 
   it('F10-04 control: a seller owner passes the same guards', async () => {
