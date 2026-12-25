@@ -87,6 +87,9 @@ export function TechnicianServiceReportForm({
   const [paymentAmount, setPaymentAmount] = useState<string>('');
   const [paymentReference, setPaymentReference] = useState<string>('');
 
+  /** A photo still on its way when the draft is discarded must not come back. */
+  const discards = useRef(0);
+
   const compressImage = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -125,6 +128,7 @@ export function TechnicianServiceReportForm({
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: 'before' | 'after') => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const asked = discards.current;
     try {
       let resultUrl: string;
       try {
@@ -137,10 +141,11 @@ export function TechnicianServiceReportForm({
       } catch {
         resultUrl = await compressImage(file);
       }
+      if (asked !== discards.current) return;
       if (type === 'before') setBeforePhoto(resultUrl);
       else setAfterPhoto(resultUrl);
     } catch {
-      setError('Failed to process photo from device.');
+      if (asked === discards.current) setError('Failed to process photo from device.');
     }
   };
 
@@ -181,8 +186,6 @@ export function TechnicianServiceReportForm({
       primaryOutcome, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep,
       paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto, signature],
   );
-  const { status: draftStatus, recovered, load, begin, discard, finish } = useReportDraft(scheduleId, draftFields);
-
   const applyDraft = useCallback((d: ReportDraft) => {
     setReportNumber(d.reportNumber!);
     setReportedDate(d.reportedDate!);
@@ -212,11 +215,15 @@ export function TechnicianServiceReportForm({
     setAfterPhoto(d.afterPhoto!);
     setSignature(d.signature!);
   }, []);
+  const {
+    status: draftStatus, recovered, load, begin, discard, finish, retry, startOver,
+  } = useReportDraft(scheduleId, draftFields, applyDraft);
 
   // The form as it is before the job or a draft fills it.
   const blankRef = useRef(draftFields);
 
   const handleDiscardDraft = () => {
+    discards.current += 1;
     applyDraft(discard());
     setStep(1);
     setError(null);
@@ -736,7 +743,13 @@ export function TechnicianServiceReportForm({
         </div>
       )}
 
-      <DraftNotice status={draftStatus} recovered={recovered} onDiscard={handleDiscardDraft} />
+      <DraftNotice
+        status={draftStatus}
+        recovered={recovered}
+        onDiscard={handleDiscardDraft}
+        onRetry={() => void retry()}
+        onStartOver={() => void startOver()}
+      />
 
       {/* Step Indicator Wizard Bar */}
       <div

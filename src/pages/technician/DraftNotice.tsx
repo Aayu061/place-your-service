@@ -17,18 +17,33 @@ export function DraftNotice({
   status,
   recovered,
   onDiscard,
+  onRetry,
+  onStartOver,
 }: {
   status: DraftStatus;
   recovered: boolean;
   onDiscard: () => void;
+  onRetry: () => void;
+  onStartOver: () => void;
 }) {
   const [asking, setAsking] = useState(false);
+  const [startingOver, setStartingOver] = useState(false);
 
   return (
     <>
       {status && 'failed' in status && (
         <div role="alert" style={{ color: 'var(--color-error-text)', fontSize: '14px', fontWeight: 700 }}>
           Not saved on this phone: {status.failed}.
+        </div>
+      )}
+      {status && 'failed' in status && status.unreadable && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          <Button type="button" variant="outline" style={touchTarget} onClick={onRetry}>
+            Try again
+          </Button>
+          <Button type="button" variant="outline" style={touchTarget} onClick={() => setStartingOver(true)}>
+            Start over
+          </Button>
         </div>
       )}
       {status && 'savedAt' in status && (
@@ -56,6 +71,34 @@ export function DraftNotice({
           </Button>
         </div>
       )}
+      <Modal
+        isOpen={startingOver}
+        onClose={() => setStartingOver(false)}
+        title="Start over?"
+        maxWidth="440px"
+        footer={
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '8px' }}>
+            <Button type="button" autoFocus style={touchTarget} onClick={() => setStartingOver(false)}>
+              Keep it
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              style={touchTarget}
+              onClick={() => {
+                setStartingOver(false);
+                onStartOver();
+              }}
+            >
+              Yes, start over
+            </Button>
+          </div>
+        }
+      >
+        <p style={{ margin: 0, fontSize: '14px' }}>
+          The draft saved earlier for this report is removed from this phone. What you see now stays and is saved.
+        </p>
+      </Modal>
       <Modal
         isOpen={asking}
         onClose={() => setAsking(false)}

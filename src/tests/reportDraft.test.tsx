@@ -61,6 +61,8 @@ const mount = async (ui: ReactNode) => {
   root = createRoot(container);
   act(() => root!.render(ui));
   await flush();
+  // The form reads the phone before it shows: wait for it, however busy the PC is.
+  for (let i = 0; i < 100 && container.textContent?.includes('Loading appointment'); i++) await flush();
 };
 const unmount = async () => {
   if (!root) return;
@@ -404,6 +406,250 @@ describe('the report form', () => {
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
     await click('4. Sign');
     expect(valueOf('input[placeholder*="acknowledging"]')).toBe('Apex Towers');
+  });
+});
+
+describe('only what the technician changed is restored over the job', () => {
+  const select = () => container.querySelector('select') as HTMLSelectElement;
+  const choose = async (value: string) => {
+    await click('3. Outcome');
+    act(() => {
+      select().value = value;
+      select().dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+  const jobNow = (over: Partial<TechJob>, suggestedReportNumber = 'REP-1') =>
+    vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue({
+      schedule: { ...job, ...over }, existingReport: null, suggestedReportNumber,
+    });
+  const moved = { scheduled_date: '2026-12-01', start_time: '15:00', end_time: '16:00' };
+  const expectServerValues = async () => {
+    expect(valueOf(REP_NO)).toBe('REP-2');
+    expect(valueOf('input[type="date"]')).toBe('2026-12-01');
+    expect(valueOf('input[type="time"]')).toBe('15:00');
+    await click('3. Outcome');
+    expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Dirty coil');
+  };
+
+  it('a job opened offline does not put blank or default values over the job later', async () => {
+    vi.spyOn(technicianApi, 'getJobDetail').mockRejectedValue(new Error('offline'));
+    await openForm();
+    await click('3. Outcome');
+    type('textarea', 'Dirty coil');
+    await settle();
+    await unmount();
+
+    jobNow({ ...moved, planned_service_type: 'DIAGNOSTIC_INSPECTION' }, 'REP-2');
+    const send = vi.spyOn(technicianApi, 'submitFieldReport').mockResolvedValue({ id: 'r', reportNumber: 'REP-2' });
+    await openForm();
+    await expectServerValues();
+    await unmount();
+    expect(await stored()).toEqual({ diagnosisFindings: 'Dirty coil' });
+
+    await saveDraft('tech-A', 'sched-101', { ...(await stored())!, workPerformed: 'Washed', technicianRemarks: 'Fine' });
+    await openForm();
+    await submitForm();
+    expect(send.mock.calls[0][0].serviceExecutionType).toBe('DIAGNOSTIC_INSPECTION');
+  });
+
+  it('a rescheduled date and a new report number show over an untouched draft', async () => {
+    await openForm();
+    await click('3. Outcome');
+    type('textarea', 'Dirty coil');
+    await settle();
+    await unmount();
+
+    jobNow(moved, 'REP-2');
+    await openForm();
+    await expectServerValues();
+  });
+
+  it('a service type the technician chose wins, also when it is the blank default', async () => {
+    jobNow({ amc_id: 'amc-1', planned_service_type: 'WET_SERVICE' });
+    await openForm();
+    await choose('DRY_SERVICE');
+    await settle();
+    await unmount();
+
+    await openForm();
+    await click('3. Outcome');
+    expect(select().value).toBe('DRY_SERVICE');
+    // It stays chosen through later saves.
+    type('textarea', 'Dirty coil');
+    await settle();
+    expect((await stored())!.performedServiceType).toBe('DRY_SERVICE');
+  });
+
+  it('does not take the service type from an old draft, which held the default whether or not it was chosen', async () => {
+    localStorage.setItem(LEGACY_KEY, JSON.stringify(draft({ performedServiceType: 'DRY_SERVICE' })));
+    await openForm();
+    await settle();
+
+    expect((await stored())!.performedServiceType).toBeUndefined();
+  });
+});
+
+describe('a stored draft that cannot be read', () => {
+  const cannotRead = () =>
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(() => {
+      throw new DOMException('broken', 'UnknownError');
+    });
+  const warning = () => container.querySelector('[role="alert"]')?.textContent ?? '';
+  const openUnreadable = async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    const read = cannotRead();
+    const write = vi.spyOn(IDBObjectStore.prototype, 'put');
+    await openForm();
+    return { read, write };
+  };
+
+  it('is never written over, and comes back with what was typed meanwhile', async () => {
+    const { read, write } = await openUnreadable();
+    expect(warning()).toContain('could not be read');
+
+    type('input[placeholder="Helper / Assistant Full Name"]', 'Ravi');
+    await settle();
+    type(REP_NO, 'REP-50');
+    await settle();
+    expect(write).not.toHaveBeenCalled();
+    expect(warning()).toContain('Not saved on this phone');
+
+    read.mockRestore();
+    type(REP_NO, 'REP-51');
+    await settle();
+    expect(warning()).toBe('');
+    expect(valueOf(REP_NO)).toBe('REP-51');
+    expect(await stored()).toMatchObject({
+      reportNumber: 'REP-51', assistantName: 'Ravi', customerRep: 'Meera', workPerformed: 'Jet washed',
+    });
+    await click('4. Sign');
+    expect(valueOf('input[placeholder*="acknowledging"]')).toBe('Meera');
+  });
+
+  it('can be read again with "Try again"', async () => {
+    const { read } = await openUnreadable();
+    read.mockRestore();
+    await click('Try again');
+    await settle();
+
+    expect(warning()).toBe('');
+    expect(valueOf(REP_NO)).toBe('REP-7');
+  });
+
+  it('is replaced only when the technician chooses to start over', async () => {
+    const { write } = await openUnreadable();
+    type(REP_NO, 'REP-50');
+    await settle();
+
+    await click('Start over');
+    await click('Keep it');
+    expect(write).not.toHaveBeenCalled();
+
+    await click('Start over');
+    vi.mocked(IDBObjectStore.prototype.get).mockRestore();
+    await click('Yes, start over');
+    await settle();
+    expect(warning()).toBe('');
+    expect(await stored()).toEqual({ reportNumber: 'REP-50' });
+  });
+
+  it('leaves an old draft in place, and does not copy it into the phone', async () => {
+    localStorage.setItem(LEGACY_KEY, JSON.stringify(draft({ reportNumber: 'OLD-1' })));
+    const { write } = await openUnreadable();
+    type(REP_NO, 'REP-50');
+    await settle();
+
+    expect(write).not.toHaveBeenCalled();
+    expect(localStorage.getItem(LEGACY_KEY)).toContain('OLD-1');
+  });
+});
+
+describe('fix round 1', () => {
+  it('ignores a photo whose upload ends after the draft was discarded', async () => {
+    let finish!: (link: string) => void;
+    vi.spyOn(media, 'uploadFieldMediaFile').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    await saveDraft('tech-A', 'sched-101', draft());
+    await openForm();
+    await addPhoto();
+    await click('Discard Draft');
+    await click('Yes, discard');
+    await act(async () => finish(LINK));
+    await settle();
+
+    await click('2. Check');
+    expect(container.querySelector('img[alt="Before Service"]')).toBeNull();
+    expect(await stored()).toBeNull();
+  });
+
+  it('keeps the photo and signature of an old draft when only its text fits on the phone', async () => {
+    localStorage.setItem(LEGACY_KEY, JSON.stringify(draft({ beforePhoto: PHOTO, signature: 'data:image/png;base64,c2ln' })));
+    const realPut = IDBObjectStore.prototype.put;
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, record: unknown) {
+      const value = (record as { value: ReportDraft }).value;
+      if (value.signature || value.beforePhoto) throw new DOMException('full', 'QuotaExceededError');
+      return realPut.call(this, record);
+    });
+    await openForm();
+    await settle();
+    await unmount();
+
+    full.mockRestore();
+    await openForm();
+    await settle();
+    expect(await stored()).toMatchObject({ beforePhoto: PHOTO, signature: 'data:image/png;base64,c2ln', reportNumber: 'REP-7' });
+    expect(localStorage.getItem(LEGACY_KEY)).toBeNull();
+  });
+
+  it('removes an old draft of a job never reopened 14 days after it was first seen', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const key = 'pys_draft_report_sched-999';
+    localStorage.setItem(key, JSON.stringify(draft()));
+
+    await deleteExpiredDrafts(); // first sight: kept, however old it is
+    clock.mockReturnValue(now + 13 * DAY);
+    await deleteExpiredDrafts();
+    expect(localStorage.getItem(key)).not.toBeNull();
+
+    clock.mockReturnValue(now + 15 * DAY);
+    await deleteExpiredDrafts();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('pys_draft'))).toEqual([]);
+  });
+
+  it('keeps an old draft that was never shown when what was typed offline is erased again', async () => {
+    localStorage.setItem(LEGACY_KEY, JSON.stringify(draft()));
+    vi.spyOn(technicianApi, 'getJobDetail').mockRejectedValue(new Error('offline'));
+    await openForm();
+    type(REP_NO, 'x');
+    await settle();
+    type(REP_NO, '');
+    await settle();
+
+    expect(await stored()).toBeNull();
+    expect(localStorage.getItem(LEGACY_KEY)).not.toBeNull();
+  });
+
+  it('closes a connection that answers too late and keeps the newer one', async () => {
+    const real = indexedDB;
+    const late = {} as { result?: unknown; onsuccess?: () => void };
+    let opens = 0;
+    vi.stubGlobal('indexedDB', {
+      open: (name: string, version: number) => (++opens === 1 ? late : real.open(name, version)),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const first = expect(loadDraft('tech-A', 'sched-101')).rejects.toThrow('No answer');
+    await vi.advanceTimersByTimeAsync(5000);
+    await first;
+    vi.useRealTimers();
+
+    await loadDraft('tech-A', 'sched-101');
+    const close = vi.fn();
+    late.result = { close };
+    late.onsuccess!();
+    await loadDraft('tech-A', 'sched-101');
+
+    expect(close).toHaveBeenCalled();
+    expect(opens).toBe(2);
   });
 });
 

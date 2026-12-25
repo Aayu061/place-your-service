@@ -13,29 +13,59 @@ import {
 
 const SAVE_DELAY_MS = 400;
 
-export type DraftStatus = { savedAt: number } | { failed: string } | null;
+export type DraftStatus = { savedAt: number } | { failed: string; unreadable?: boolean } | null;
 
 export interface StoredReportDraft {
   draft: ReportDraft;
-  /** null for a draft of the earlier version, which still has to be saved. */
+  /** null when it holds something of the earlier version's draft, which still has to be saved. */
   savedAt: number | null;
+  /** The fields this technician's own record holds. */
+  kept: string[];
 }
 
-const same = (a: ReportDraft, b: ReportDraft) =>
-  (Object.keys(a) as (keyof ReportDraft)[]).every((key) => a[key] === b[key]);
+type Field = keyof ReportDraft;
 
-/** The job's starting values with the draft on top. An empty value never hides a starting value. */
-function withDraft(start: ReportDraft, draft: ReportDraft): ReportDraft {
+const same = (a: ReportDraft, b: ReportDraft) => (Object.keys(a) as Field[]).every((key) => a[key] === b[key]);
+
+const pick = (draft: ReportDraft, keys: Iterable<string>): ReportDraft =>
+  Object.fromEntries([...keys].map((key) => [key, draft[key as Field]]));
+
+/** The values with the draft on top. An empty value never hides what is there. */
+function withDraft(values: ReportDraft, draft: ReportDraft): ReportDraft {
   const filled = Object.entries(draft).filter(([, value]) => typeof value === 'boolean' || Boolean(value));
-  return { ...start, ...Object.fromEntries(filled) };
+  return { ...values, ...Object.fromEntries(filled) };
+}
+
+/**
+ * The earlier version's draft. It saved the service type whether or not it was chosen, and always put the job's
+ * own back when it restored, so that one is not taken.
+ */
+function readOldDraft(scheduleId: string): ReportDraft | null {
+  const old = readLegacyDraft(scheduleId);
+  if (old) delete old.performedServiceType;
+  return old;
+}
+
+/** This technician's draft of this job, with the earlier version's underneath once the server has opened the job. */
+async function readStored(technicianId: string, scheduleId: string, serverOpened: boolean): Promise<StoredReportDraft | null> {
+  const own = await loadDraft(technicianId, scheduleId);
+  const old = serverOpened ? readOldDraft(scheduleId) : null;
+  if (!own && !old) return null;
+  return {
+    // An old draft still here beside a record was never saved whole: it fills what the record lacks.
+    draft: { ...old, ...own?.draft },
+    savedAt: old ? null : own!.savedAt,
+    kept: Object.keys(own?.draft ?? {}),
+  };
 }
 
 /**
  * Keeps the report form's `fields` on the phone. The form calls `load`, then `begin` with the job's starting
- * values, and sets the fields `begin` returns. From then on every change is saved. A job that was only opened
- * is not saved.
+ * values, and sets the fields `begin` returns. From then on every change is saved. Only what the technician
+ * changed is kept, so that the job's own values are never frozen in a draft, and a job that was only opened is
+ * not saved. `apply` sets the form's fields when a draft is read late.
  */
-export function useReportDraft(scheduleId: string, fields: ReportDraft) {
+export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (values: ReportDraft) => void) {
   const [technicianId] = useState(() => technicianApi.getStoredTech()?.id ?? null);
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<DraftStatus>(null);
@@ -46,7 +76,14 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft) {
   /** What is already saved, or need not be. null: the last save failed. */
   const handled = useRef<ReportDraft | null>(fields);
   const active = useRef(false);
+  /** The fields that belong in the draft. */
+  const touched = useRef(new Set<string>());
+  /** The fields changed on screen since the form opened. */
+  const typed = useRef(new Set<string>());
+  /** The stored draft could not be read: nothing may be written over it. */
   const readFailed = useRef(false);
+  const opened = useRef(false);
+  const retrying = useRef<Promise<void> | null>(null);
   const failed = useRef(false);
   const legacy = useRef(false);
   /** Raised when the draft is removed, so that a save still on its way reports nothing. */
@@ -58,7 +95,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft) {
       handled.current = draft;
       const asked = removals.current;
       const saved = technicianId
-        ? saveDraft(technicianId, scheduleId, draft)
+        ? saveDraft(technicianId, scheduleId, pick(draft, touched.current))
         : Promise.reject(new DOMException('Signed out', 'NotSupportedError'));
       return saved.then(
         (savedAt) => {
@@ -84,7 +121,11 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft) {
     handled.current = start.current;
     failed.current = false;
     legacy.current = false;
-    removeLegacyDraft(scheduleId);
+    readFailed.current = false;
+    touched.current.clear();
+    typed.current.clear();
+    // An old draft that was never taken into the form (the job did not open) stays.
+    if (opened.current) removeLegacyDraft(scheduleId);
     setStatus(null);
     if (!technicianId) return Promise.resolve();
     return deleteDraft(technicianId, scheduleId).catch((error: unknown) => {
@@ -92,17 +133,85 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft) {
     });
   }, [technicianId, scheduleId]);
 
+  const reportUnreadable = useCallback((error: unknown) => {
+    const unreadable = (error as { name?: string }).name !== 'NotSupportedError';
+    // With no phone storage at all there is no record to protect.
+    readFailed.current = unreadable;
+    failed.current = typed.current.size > 0;
+    handled.current = null;
+    setStatus({
+      failed: unreadable ? 'the draft already saved here could not be read' : draftFailureReason(error),
+      unreadable,
+    });
+  }, []);
+
+  /** Reads the draft again. What was typed meanwhile wins over it. */
+  const retry = useCallback((): Promise<void> => {
+    retrying.current ??= (async () => {
+      const asked = removals.current;
+      try {
+        const stored = await readStored(technicianId!, scheduleId, opened.current);
+        if (asked !== removals.current) return;
+        readFailed.current = false;
+        failed.current = false;
+        setStatus(null);
+        const screen = latest.current;
+        const values = stored ? { ...withDraft(screen, stored.draft), ...pick(screen, typed.current) } : screen;
+        if (stored) {
+          stored.kept.forEach((key) => touched.current.add(key));
+          latest.current = values;
+          apply(values);
+          setRecovered(true);
+        }
+        if (stored?.savedAt && typed.current.size === 0) {
+          handled.current = values;
+          setStatus({ savedAt: stored.savedAt });
+        } else if (!same(values, start.current)) {
+          await write(values);
+        }
+      } catch (error) {
+        if (asked === removals.current) reportUnreadable(error);
+      }
+    })().finally(() => {
+      retrying.current = null;
+    });
+    return retrying.current;
+  }, [technicianId, scheduleId, apply, write, reportUnreadable]);
+
+  /** The technician gives up the stored draft that cannot be read: what is on screen takes its place. */
+  const startOver = useCallback(async () => {
+    try {
+      await deleteDraft(technicianId!, scheduleId);
+    } catch (error) {
+      reportUnreadable(error);
+      return;
+    }
+    readFailed.current = false;
+    failed.current = false;
+    setStatus(null);
+    setRecovered(false);
+    legacy.current = opened.current; // the old copy goes once the new one is saved
+    if (!same(latest.current, start.current)) await write(latest.current);
+  }, [technicianId, scheduleId, write, reportUnreadable]);
+
   /** Saves now what is waiting. */
   const flush = useCallback((): Promise<void> => {
     clearTimeout(timer.current);
     const draft = latest.current;
     if (!active.current || (handled.current && same(draft, handled.current))) return Promise.resolve();
-    if (!same(draft, start.current)) return write(draft);
-    // Back to the starting values. A draft that could not be read is left alone.
-    return readFailed.current ? Promise.resolve() : remove();
-  }, [write, remove]);
+    if (readFailed.current) return typed.current.size ? retry() : Promise.resolve();
+    return same(draft, start.current) ? remove() : write(draft);
+  }, [write, remove, retry]);
 
   useEffect(() => {
+    // Values set by `begin`, `discard` or `apply` are already in `latest`: a difference is the technician's.
+    if (active.current) {
+      for (const key of Object.keys(fields) as Field[]) {
+        if (fields[key] === latest.current[key]) continue;
+        touched.current.add(key);
+        typed.current.add(key);
+      }
+    }
     latest.current = fields;
     clearTimeout(timer.current);
     if (!ready || !active.current || (handled.current && same(fields, handled.current))) return;
@@ -129,22 +238,21 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft) {
     };
   }, [flush]);
 
-  /** This technician's draft of this job. The earlier version's draft only once the server has opened the job. */
+  /** The stored draft. The earlier version's only once the server has opened the job. */
   const load = useCallback(
     async (serverOpened: boolean): Promise<StoredReportDraft | null> => {
-      if (!technicianId) return null;
+      opened.current = serverOpened;
       readFailed.current = false;
+      if (!technicianId) return null;
       try {
-        const own = await loadDraft(technicianId, scheduleId);
-        if (own) return own;
+        return await readStored(technicianId, scheduleId, serverOpened);
       } catch (error) {
-        readFailed.current = true;
-        setStatus({ failed: draftFailureReason(error) });
+        reportUnreadable(error);
+        const old = serverOpened ? readOldDraft(scheduleId) : null;
+        return old ? { draft: old, savedAt: null, kept: [] } : null;
       }
-      const old = serverOpened ? readLegacyDraft(scheduleId) : null;
-      return old ? { draft: old, savedAt: null } : null;
     },
-    [technicianId, scheduleId],
+    [technicianId, scheduleId, reportUnreadable],
   );
 
   const begin = useCallback(
@@ -154,14 +262,19 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft) {
       latest.current = values;
       handled.current = values;
       active.current = true;
+      typed.current.clear();
+      touched.current = new Set(stored?.kept);
       if (stored?.savedAt) {
         setStatus({ savedAt: stored.savedAt });
         setRecovered(true);
       } else if (stored && !same(values, startValues)) {
+        for (const key of Object.keys(values) as Field[]) {
+          if (values[key] !== startValues[key]) touched.current.add(key);
+        }
         legacy.current = true;
         setRecovered(true);
-        void write(values);
-      } else if (stored) {
+        if (!readFailed.current) void write(values);
+      } else if (stored && !readFailed.current) {
         removeLegacyDraft(scheduleId); // it held nothing the job does not have
       }
       setReady(true);
@@ -183,8 +296,9 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft) {
   const finish = useCallback(() => {
     clearTimeout(timer.current);
     active.current = false;
+    removeLegacyDraft(scheduleId);
     return remove();
-  }, [remove]);
+  }, [scheduleId, remove]);
 
-  return { status, recovered, load, begin, discard, finish };
+  return { status, recovered, load, begin, discard, finish, retry, startOver };
 }

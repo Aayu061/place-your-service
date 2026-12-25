@@ -27,12 +27,17 @@ function openDb(): Promise<IDBDatabase> {
   if (!factory) return Promise.reject(new DOMException('No IndexedDB', 'NotSupportedError'));
   if (connection?.factory === factory) return connection.db;
 
+  // Only a newer connection than this one may stay cached.
   const forget = () => {
-    connection = null;
+    if (connection?.db === db) connection = null;
   };
-  const db = new Promise<IDBDatabase>((resolve, reject) => {
+  const db: Promise<IDBDatabase> = new Promise<IDBDatabase>((resolve, reject) => {
+    let late = false;
     // Some phones never answer. Say so instead of waiting for ever.
-    const timer = setTimeout(() => reject(new DOMException('No answer', 'TimeoutError')), OPEN_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      late = true;
+      reject(new DOMException('No answer', 'TimeoutError'));
+    }, OPEN_TIMEOUT_MS);
     const request = factory.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       for (const name of STORE_NAMES) {
@@ -44,6 +49,10 @@ function openDb(): Promise<IDBDatabase> {
     request.onsuccess = () => {
       clearTimeout(timer);
       const opened = request.result;
+      if (late) {
+        opened.close();
+        return;
+      }
       // A newer version of the app in another tab must be able to upgrade.
       opened.onversionchange = () => {
         opened.close();
@@ -178,18 +187,27 @@ async function toDataUrl(photo: string | Blob | null | undefined): Promise<strin
   return `data:${photo.type};base64,${btoa(binary)}`;
 }
 
-const fromStored = async (value: StoredDraft): Promise<ReportDraft> => ({
-  ...value,
-  beforePhoto: await toDataUrl(value.beforePhoto),
-  afterPhoto: await toDataUrl(value.afterPhoto),
-});
+/** Converts the photos the draft has. A draft holds only what was changed, so none is added. */
+async function fromStored(value: StoredDraft): Promise<ReportDraft> {
+  const draft = { ...value } as ReportDraft;
+  if ('beforePhoto' in value) draft.beforePhoto = await toDataUrl(value.beforePhoto);
+  if ('afterPhoto' in value) draft.afterPhoto = await toDataUrl(value.afterPhoto);
+  return draft;
+}
+
+function toStored(draft: ReportDraft): StoredDraft {
+  const value: StoredDraft = { ...draft };
+  if ('beforePhoto' in draft) value.beforePhoto = toBlob(draft.beforePhoto);
+  if ('afterPhoto' in draft) value.afterPhoto = toBlob(draft.afterPhoto);
+  return value;
+}
 
 const isExpired = (record: TechRecord<unknown>) => Date.now() - record.savedAt > DRAFT_LIFETIME_MS;
 
 /**
  * Resolves with the time of the save, only once it is really on the phone. When it cannot be saved, it rejects,
- * after trying to keep the typed text: pictures that changed are left out, and one that was removed or replaced
- * does not stay behind.
+ * after trying to keep the typed text: a picture that changed is left out (not recorded as removed), and one that
+ * was removed or replaced does not stay behind.
  */
 export function saveDraft(technicianId: string, scheduleId: string, draft: ReportDraft): Promise<number> {
   return inOrder(async () => {
@@ -197,7 +215,7 @@ export function saveDraft(technicianId: string, scheduleId: string, draft: Repor
       technicianId,
       id: scheduleId,
       savedAt: Date.now(),
-      value: { ...draft, beforePhoto: toBlob(draft.beforePhoto), afterPhoto: toBlob(draft.afterPhoto) } as StoredDraft,
+      value: toStored(draft),
     };
     try {
       await writeRecord('drafts', record);
@@ -208,7 +226,7 @@ export function saveDraft(technicianId: string, scheduleId: string, draft: Repor
         const before = old && (await fromStored(old.value));
         const value = { ...record.value };
         for (const key of PICTURES) {
-          if (!before || before[key] !== draft[key]) value[key] = null;
+          if (draft[key] && before?.[key] !== draft[key]) delete value[key];
         }
         await writeRecord('drafts', { ...record, value });
       } catch {
@@ -237,6 +255,7 @@ export async function countUnsentDrafts(technicianId: string): Promise<number> {
 }
 
 export function deleteExpiredDrafts(): Promise<void> {
+  deleteExpiredLegacyDrafts();
   return inOrder(async () => {
     const all = await transact<TechRecord<unknown>[]>('drafts', 'readonly', (s) => s.getAll());
     for (const record of all.filter(isExpired)) await removeRecord('drafts', record.technicianId, record.id);
@@ -269,7 +288,25 @@ export async function saveOpenDrafts(): Promise<{ unsaved: boolean }> {
 // ---------------------------------------------------------------------------------------------------------------
 // The draft of the earlier version: one per job in localStorage, with no technician on it.
 
-const legacyKey = (scheduleId: string) => `pys_draft_report_${scheduleId}`;
+const LEGACY_PREFIX = 'pys_draft_report_';
+const legacyKey = (scheduleId: string) => `${LEGACY_PREFIX}${scheduleId}`;
+/** When the sweep first saw an old draft: the draft itself carries no date. */
+const firstSeenKey = (scheduleId: string) => `pys_draft_seen_${scheduleId}`;
+
+/** An old draft goes 14 days after it was first seen, never on first sight. */
+function deleteExpiredLegacyDrafts(): void {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(LEGACY_PREFIX)) continue;
+      const scheduleId = key.slice(LEGACY_PREFIX.length);
+      const seen = Number(localStorage.getItem(firstSeenKey(scheduleId)));
+      if (!seen) localStorage.setItem(firstSeenKey(scheduleId), String(Date.now()));
+      else if (Date.now() - seen > DRAFT_LIFETIME_MS) removeLegacyDraft(scheduleId);
+    }
+  } catch {
+    /* Storage is full or not reachable: nothing is removed. */
+  }
+}
 
 export function readLegacyDraft(scheduleId: string): ReportDraft | null {
   try {
@@ -282,6 +319,7 @@ export function readLegacyDraft(scheduleId: string): ReportDraft | null {
 export function removeLegacyDraft(scheduleId: string): void {
   try {
     localStorage.removeItem(legacyKey(scheduleId));
+    localStorage.removeItem(firstSeenKey(scheduleId));
   } catch {
     /* Storage is not reachable: nothing to remove. */
   }

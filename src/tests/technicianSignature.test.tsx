@@ -137,6 +137,8 @@ describe('Technician report: customer signature', () => {
       root.render(<TechnicianServiceReportForm scheduleId="sched-101" onBack={vi.fn()} onSuccess={vi.fn()} />);
     });
     await flush();
+    // The form reads the phone before it shows: wait for it, however busy the PC is.
+    for (let i = 0; i < 200 && container.textContent?.includes('Loading appointment'); i++) await flush();
   };
 
   const click = async (text: string) => {
