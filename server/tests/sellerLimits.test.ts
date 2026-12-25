@@ -87,6 +87,15 @@ describe('limits per seller user', { timeout: 30_000 }, () => { // hundreds of r
   });
 });
 
+describe('a limiter that fails', () => {
+  it.each(['requests', 'writes', 'uploads'] as const)('the %s count cannot be read: the call is answered (401), it does not hang, nothing runs', async (name) => {
+    vi.spyOn(sellerLimitStores[name], 'increment').mockRejectedValue(new Error('store down'));
+    const res = await uploadLink().timeout(3000);
+    expect(res.status).toBe(401);
+    expect(fake.storage.createSignedUploadUrl).not.toHaveBeenCalled();
+  });
+});
+
 describe('limits per calling address', { timeout: 30_000 }, () => {
   const limitOf = async (r: PromiseLike<{ headers: Record<string, string> }>) => (await r).headers['ratelimit-limit'];
 

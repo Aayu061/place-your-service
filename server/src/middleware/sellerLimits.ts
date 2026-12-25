@@ -125,9 +125,13 @@ export async function withinSellerUserLimits(req: Request, res: Response, seller
   sellerUserOf.set(req, sellerUserId);
   for (const limit of photoUpload ? [requests, writes, uploads] : [requests, writes]) {
     let passed = false;
+    let failure: unknown;
     await limit(req, res, (err?: unknown) => {
       passed = !err;
+      failure = err;
     });
+    // A limiter that failed has sent nothing: the caller must answer, or the request would hang.
+    if (failure) throw failure;
     if (!passed) return false;
   }
   return true;
