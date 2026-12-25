@@ -6,6 +6,8 @@ import { TechnicianDashboard } from './TechnicianDashboard';
 import { TechnicianServiceReportForm } from './TechnicianServiceReportForm';
 import { TechnicianProfile } from './TechnicianProfile';
 import { TechnicianAnalytics } from './TechnicianAnalytics';
+import { SignOutWarning, UnsentOnSignOut } from './SignOutWarning';
+import { countUnsentDrafts, deleteExpiredDrafts, saveOpenDrafts } from '@/utils/reportDraftStore';
 
 export interface TechnicianPortalProps {
   onSwitchToAdmin: () => void;
@@ -35,6 +37,12 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
   const [tech, setTech] = useState<TechUser | null>(technicianApi.getStoredTech());
   const [currentTab, setCurrentTab] = useState<TechTab>(readTechTabFromUrl);
   const [activeScheduleId, setActiveScheduleId] = useState<string | null>(readTechJobIdFromUrl);
+  const [unsent, setUnsent] = useState<UnsentOnSignOut | null>(null);
+
+  useEffect(() => {
+    // Drafts older than 14 days go. A phone without storage has none.
+    deleteExpiredDrafts().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !token) return;
@@ -69,7 +77,16 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
     setCurrentTab('jobs');
   };
 
-  const handleLogout = () => {
+  // Signing out never deletes a draft. It warns first when a report is not sent.
+  const requestSignOut = async () => {
+    const { unsaved } = await saveOpenDrafts();
+    const count = tech ? await countUnsentDrafts(tech.id).catch(() => 0) : 0;
+    if (count === 0 && !unsaved) signOut();
+    else setUnsent({ count: Math.max(count, 1), unsaved });
+  };
+
+  const signOut = () => {
+    setUnsent(null);
     technicianApi.clearSession();
     setToken(null);
     setTech(null);
@@ -93,7 +110,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
         setCurrentTab(tab);
         setActiveScheduleId(null);
       }}
-      onLogout={handleLogout}
+      onLogout={() => void requestSignOut()}
       tech={tech}
       onTechChange={(updated) => setTech(updated)}
     >
@@ -111,7 +128,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
         />
       ) : currentTab === 'profile' ? (
         <TechnicianProfile
-          onLogout={handleLogout}
+          onLogout={() => void requestSignOut()}
           onBackToJobs={() => setCurrentTab('jobs')}
         />
       ) : currentTab === 'analytics' ? (
@@ -125,6 +142,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
           }}
         />
       )}
+      <SignOutWarning unsent={unsent} onStay={() => setUnsent(null)} onSignOut={signOut} />
     </TechnicianLayout>
   );
 }

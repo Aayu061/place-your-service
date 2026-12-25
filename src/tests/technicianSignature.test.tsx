@@ -3,6 +3,9 @@ import { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { TechnicianServiceReportForm } from '@/pages/technician/TechnicianServiceReportForm';
 import { technicianApi, TechJob } from '@/services/technicianApi';
+import { IDBObjectStore } from 'fake-indexeddb';
+import { loadDraft, saveDraft } from '@/utils/reportDraftStore';
+import { freshPhoneStorage } from './draftTestEnv';
 
 // @ts-expect-error global React flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -70,6 +73,8 @@ describe('Technician report: customer signature', () => {
     vi.restoreAllMocks();
     localStorage.clear();
     localStorage.setItem(DRAFT_KEY, JSON.stringify(completeDraft));
+    technicianApi.setSession('t', { id: 'tech-1', technicianCode: 'T-1', name: 'T', phone: '1', email: 't@example.com', status: 'AVAILABLE' });
+    freshPhoneStorage();
     boxWidth = 340;
     boxHeight = 140;
 
@@ -104,6 +109,25 @@ describe('Technician report: customer signature', () => {
     container.remove();
     vi.unstubAllGlobals();
   });
+
+  // Longer than the wait before a save.
+  const settle = () => act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+  });
+  const storedDraft = async () => (await loadDraft('tech-1', 'sched-101'))!.draft;
+  // The phone holds a draft, as this version keeps it.
+  const keep = async (extra: object) => {
+    localStorage.clear();
+    technicianApi.setSession('t', { id: 'tech-1', technicianCode: 'T-1', name: 'T', phone: '1', email: 't@example.com', status: 'AVAILABLE' });
+    await saveDraft('tech-1', 'sched-101', { ...completeDraft, ...extra });
+  };
+  const fill = (refuse: (value: { signature?: string | null; customerRep?: string }) => boolean) => {
+    const realPut = IDBObjectStore.prototype.put;
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, record: unknown, key?: Parameters<IDBObjectStore['put']>[1]) {
+      if (refuse((record as { value: object }).value)) throw new DOMException('full', 'QuotaExceededError');
+      return realPut.call(this, record, key);
+    });
+  };
 
   const open = async () => {
     container = document.createElement('div');
@@ -243,8 +267,8 @@ describe('Technician report: customer signature', () => {
     await open();
     await click('4. Sign');
     sign();
-    await flush();
-    expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).signature).toBe(SIGNED);
+    await settle();
+    expect((await storedDraft()).signature).toBe(SIGNED);
 
     act(() => root.unmount());
     container.remove();
@@ -266,31 +290,24 @@ describe('Technician report: customer signature', () => {
   });
 
   it('still saves the rest of the draft when storage has no room for the signature', async () => {
-    const realSetItem = Storage.prototype.setItem;
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-      if (value.includes('data:image/png')) throw new DOMException('full', 'QuotaExceededError');
-      realSetItem.call(this, key, value);
-    });
+    fill((value) => Boolean(value.signature));
     await open();
     await click('4. Sign');
     sign();
-    const name = container.querySelector('input[placeholder*="acknowledging"]') as HTMLInputElement;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Meera');
-      name.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flush();
+    typeName('Meera');
+    await settle();
 
-    expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).customerRep).toBe('Meera');
+    expect((await storedDraft()).customerRep).toBe('Meera');
+    expect(container.textContent).toContain('Not saved on this phone');
   });
 
-  const typeName = (value: string) => {
+  function typeName(value: string) {
     const name = container.querySelector('input[placeholder*="acknowledging"]') as HTMLInputElement;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, value);
       name.dispatchEvent(new Event('input', { bubbles: true }));
     });
-  };
+  }
 
   // Release outside the box, so no mouseup arrives, then come back without a button pressed.
   const signAndReleaseOutside = () => {
@@ -336,45 +353,41 @@ describe('Technician report: customer signature', () => {
     expect((await submit()).signatureDataUrl).toBeNull();
   });
 
-  it('removes an old signature from the draft when storage has no room for any new draft', async () => {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...completeDraft, signature: SIGNED }));
+  it('removes a cleared signature from the draft even when the new draft does not fit', async () => {
+    await keep({ signature: SIGNED });
     await open();
     await click('4. Sign');
-    const realSetItem = Storage.prototype.setItem;
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-      if (value.includes('Meera')) throw new DOMException('full', 'QuotaExceededError');
-      realSetItem.call(this, key, value);
-    });
+    fill((value) => value.customerRep === 'Meera' && Boolean(value.signature));
     typeName('Meera');
     await click('Clear');
+    await settle();
 
-    const stored = JSON.parse(localStorage.getItem(DRAFT_KEY)!);
-    expect(stored.signature).toBeUndefined();
-    expect(stored.customerRep).toBe('Asha');
+    expect((await storedDraft()).signature ?? null).toBeNull();
   });
 
   it('keeps the stored signature when storage is full but the signature has not changed', async () => {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...completeDraft, signature: SIGNED }));
+    await keep({ signature: SIGNED });
     await open();
     await click('4. Sign');
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('full', 'QuotaExceededError');
-    });
+    fill(() => true);
     typeName('Meera');
+    await settle();
 
-    expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).signature).toBe(SIGNED);
+    expect((await storedDraft()).signature).toBe(SIGNED);
   });
 
   it('Discard Draft also clears the signature, and does not save the draft again', async () => {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...completeDraft, signature: SIGNED }));
+    await keep({ signature: SIGNED });
     await open();
     await click('4. Sign');
     await click('Discard Draft');
+    await click('Yes, discard');
+    await settle();
+    await click('4. Sign');
 
-    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(await loadDraft('tech-1', 'sched-101')).toBeNull();
     expect(inkOf(canvas())).toEqual([]);
     expect(container.textContent).toContain('Customer sign with finger here');
-    expect((await submit()).signatureDataUrl).toBeNull();
   });
 
   describe('a report already on the server', () => {
@@ -391,7 +404,8 @@ describe('Technician report: customer signature', () => {
       expect(container.textContent).toContain('Digitally Signed on Field Device');
       expect(container.querySelector('form')).toBeNull();
       expect(spy).not.toHaveBeenCalled();
-      expect(JSON.parse(localStorage.getItem(DRAFT_KEY)!).signature ?? null).toBeNull();
+      await settle();
+      expect(await loadDraft('tech-1', 'sched-101')).toBeNull();
     });
 
     it('does not show as signed because of an old draft', async () => {

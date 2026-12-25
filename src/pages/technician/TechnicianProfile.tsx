@@ -54,11 +54,6 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
       .finally(() => setIsLoading(false));
   }, []);
 
-  const handleLogout = () => {
-    technicianApi.clearSession();
-    onLogout();
-  };
-
   if (isLoading) {
     return (
       <div style={{ padding: '32px', textAlign: 'center', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
@@ -328,7 +323,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
       {/* Logout Action */}
       <button
         type="button"
-        onClick={handleLogout}
+        onClick={onLogout}
         style={{
           width: '100%',
           padding: '12px 16px',

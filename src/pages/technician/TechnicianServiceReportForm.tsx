@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -18,6 +18,9 @@ import {
   getBreakdownCategoryLabel,
 } from '@/domain/breakdownTypes';
 import { SignaturePad } from './SignaturePad';
+import { ReportDraft } from '@/utils/reportDraftStore';
+import { useReportDraft } from './useReportDraft';
+import { DraftNotice } from './DraftNotice';
 
 export interface TechnicianServiceReportFormProps {
   scheduleId: string;
@@ -83,8 +86,6 @@ export function TechnicianServiceReportForm({
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'CASH' | 'CHEQUE' | 'NEFT'>('UPI');
   const [paymentAmount, setPaymentAmount] = useState<string>('');
   const [paymentReference, setPaymentReference] = useState<string>('');
-  const [hasRecoveredDraft, setHasRecoveredDraft] = useState(false);
-  const skipDraftSaveRef = useRef(false);
 
   const compressImage = (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -167,116 +168,76 @@ export function TechnicianServiceReportForm({
     }
   };
 
-  // Draft Auto-Recovery from LocalStorage
-  useEffect(() => {
-    if (!scheduleId) return;
-    try {
-      const saved = localStorage.getItem(`pys_draft_report_${scheduleId}`);
-      if (saved) {
-        const draft = JSON.parse(saved);
-        if (draft.reportNumber) setReportNumber(draft.reportNumber);
-        if (draft.reportedDate) setReportedDate(draft.reportedDate);
-        if (draft.startTime) setStartTime(draft.startTime);
-        if (draft.endTime) setEndTime(draft.endTime);
-        if (draft.selectedAssetId) setSelectedAssetId(draft.selectedAssetId);
-        if (draft.assistantName) setAssistantName(draft.assistantName);
-        if (draft.performedServiceType) setPerformedServiceType(draft.performedServiceType);
-        if (draft.diagnosisFindings) setDiagnosisFindings(draft.diagnosisFindings);
-        if (draft.workPerformed) setWorkPerformed(draft.workPerformed);
-        if (draft.technicianRemarks) setTechnicianRemarks(draft.technicianRemarks);
-        if (draft.pendingItemDesc) setPendingItemDesc(draft.pendingItemDesc);
-        if (draft.customerRep) setCustomerRep(draft.customerRep);
-        if (draft.paymentCollected !== undefined) setPaymentCollected(draft.paymentCollected);
-        if (draft.paymentAmount) setPaymentAmount(draft.paymentAmount);
-        if (draft.paymentMethod) setPaymentMethod(draft.paymentMethod);
-        if (draft.paymentReference) setPaymentReference(draft.paymentReference);
-        if (draft.beforePhoto) setBeforePhoto(draft.beforePhoto);
-        if (draft.afterPhoto) setAfterPhoto(draft.afterPhoto);
-        if (draft.signature) setSignature(draft.signature);
-        setHasRecoveredDraft(true);
-      }
-    } catch {
-      /* ignore localStorage access/parse errors */
-    }
-  }, [scheduleId]);
+  // Everything the technician can change, kept on the phone as a draft.
+  const draftFields = useMemo<ReportDraft>(
+    () => ({
+      reportNumber, reportedDate, startTime, endTime, selectedAssetId, assistantName, performedServiceType,
+      filterCleaned, coilJetWashed, drainCleared, electricalTightened, gasAdded, gasType, gasQty,
+      primaryOutcome, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep,
+      paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto, signature,
+    }),
+    [reportNumber, reportedDate, startTime, endTime, selectedAssetId, assistantName, performedServiceType,
+      filterCleaned, coilJetWashed, drainCleared, electricalTightened, gasAdded, gasType, gasQty,
+      primaryOutcome, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep,
+      paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto, signature],
+  );
+  const { status: draftStatus, recovered, load, begin, discard, finish } = useReportDraft(scheduleId, draftFields);
 
-  // Save draft on state changes
-  useEffect(() => {
-    if (!scheduleId || isLoading) return;
-    if (skipDraftSaveRef.current) {
-      skipDraftSaveRef.current = false;
-      return;
-    }
-    try {
-      const draft = {
-        reportNumber,
-        reportedDate,
-        startTime,
-        endTime,
-        selectedAssetId,
-        assistantName,
-        performedServiceType,
-        diagnosisFindings,
-        workPerformed,
-        technicianRemarks,
-        pendingItemDesc,
-        customerRep,
-        paymentCollected,
-        paymentAmount,
-        paymentMethod,
-        paymentReference,
-        beforePhoto,
-        afterPhoto,
-      };
-      const key = `pys_draft_report_${scheduleId}`;
-      // The picture of a report already on the server does not belong in a draft.
-      const draftSignature = isReadOnly ? null : signature;
-      try {
-        localStorage.setItem(key, JSON.stringify({ ...draft, signature: draftSignature }));
-      } catch {
-        try {
-          // No room for the picture: still save everything else.
-          localStorage.setItem(key, JSON.stringify(draft));
-        } catch {
-          // No room at all. The old draft stays, but not a signature that was cleared or replaced since.
-          const old = JSON.parse(localStorage.getItem(key) || 'null');
-          if (old?.signature && old.signature !== draftSignature) {
-            delete old.signature;
-            localStorage.setItem(key, JSON.stringify(old));
-          }
-        }
-      }
-    } catch {
-      /* ignore localStorage quota/access errors */
-    }
-  }, [scheduleId, isLoading, reportNumber, reportedDate, startTime, endTime, selectedAssetId, assistantName, performedServiceType, diagnosisFindings, workPerformed, technicianRemarks, pendingItemDesc, customerRep, paymentCollected, paymentAmount, paymentMethod, paymentReference, beforePhoto, afterPhoto, signature, isReadOnly]);
+  const applyDraft = useCallback((d: ReportDraft) => {
+    setReportNumber(d.reportNumber!);
+    setReportedDate(d.reportedDate!);
+    setStartTime(d.startTime!);
+    setEndTime(d.endTime!);
+    setSelectedAssetId(d.selectedAssetId!);
+    setAssistantName(d.assistantName!);
+    setPerformedServiceType(d.performedServiceType!);
+    setFilterCleaned(d.filterCleaned!);
+    setCoilJetWashed(d.coilJetWashed!);
+    setDrainCleared(d.drainCleared!);
+    setElectricalTightened(d.electricalTightened!);
+    setGasAdded(d.gasAdded!);
+    setGasType(d.gasType!);
+    setGasQty(d.gasQty!);
+    setPrimaryOutcome(d.primaryOutcome!);
+    setDiagnosisFindings(d.diagnosisFindings!);
+    setWorkPerformed(d.workPerformed!);
+    setTechnicianRemarks(d.technicianRemarks!);
+    setPendingItemDesc(d.pendingItemDesc!);
+    setCustomerRep(d.customerRep!);
+    setPaymentCollected(d.paymentCollected!);
+    setPaymentAmount(d.paymentAmount!);
+    setPaymentMethod(d.paymentMethod!);
+    setPaymentReference(d.paymentReference!);
+    setBeforePhoto(d.beforePhoto!);
+    setAfterPhoto(d.afterPhoto!);
+    setSignature(d.signature!);
+  }, []);
 
-  const handleClearDraft = () => {
-    try {
-      localStorage.removeItem(`pys_draft_report_${scheduleId}`);
-      setHasRecoveredDraft(false);
-      if (signature !== null) {
-        // Removing the signature must not write the discarded draft straight back.
-        skipDraftSaveRef.current = true;
-        setSignature(null);
-      }
-    } catch {
-      /* ignore localStorage access errors */
-    }
+  // The form as it is before the job or a draft fills it.
+  const blankRef = useRef(draftFields);
+
+  const handleDiscardDraft = () => {
+    applyDraft(discard());
+    setStep(1);
+    setError(null);
   };
 
   useEffect(() => {
     if (!scheduleId) return;
+    let cancelled = false;
 
     technicianApi
       .getJobDetail(scheduleId)
-      .then(({ schedule, existingReport: loadedReport, suggestedReportNumber, siteAssets: loadedSiteAssets }) => {
+      .then(async ({ schedule, existingReport: loadedReport, suggestedReportNumber, siteAssets: loadedSiteAssets }) => {
+        if (cancelled) return;
         setJob(schedule);
 
         if (loadedReport) {
+          // The server has this report: a draft of it is of no more use.
+          void finish();
           setExistingReport(loadedReport);
           setIsReadOnly(true);
-          // Only the server's signature counts here, never one left in an old draft.
+          // Only the server's signature counts here.
           setSignature(loadedReport.customerSignatureUrl || loadedReport.customer_signature_url || null);
           setReportNumber(loadedReport.reportNumber || loadedReport.report_number || '');
           setReportedDate(loadedReport.serviceDate || loadedReport.service_date || schedule.scheduled_date || '');
@@ -323,46 +284,43 @@ export function TechnicianServiceReportForm({
           return;
         }
 
-        setCustomerRep((prev) => prev || schedule.customers?.name || '');
-
-        if (suggestedReportNumber) {
-          setReportNumber((prev) => prev || suggestedReportNumber);
-        }
-
-        const resolvedDate = schedule.scheduled_date || getIstTodayIso();
-        setReportedDate((prev) => prev || resolvedDate);
-
-        if (schedule.start_time) {
-          setStartTime((prev) => prev || schedule.start_time.slice(0, 5));
-        }
-        if (schedule.end_time) {
-          setEndTime((prev) => prev || schedule.end_time.slice(0, 5));
-        }
-
         const resolvedAssets =
           loadedSiteAssets && loadedSiteAssets.length > 0
             ? loadedSiteAssets
             : schedule.ac_assets
               ? [schedule.ac_assets]
               : [];
-        setSiteAssets(resolvedAssets);
-        setSelectedAssetId((prev) => prev || schedule.ac_assets?.id || resolvedAssets[0]?.id || '');
 
-        if (schedule.planned_service_type) {
-          setPerformedServiceType(schedule.planned_service_type);
-        } else if (!schedule.amc_id) {
-          setPerformedServiceType('DIAGNOSTIC_INSPECTION');
-        } else {
-          setPerformedServiceType('DRY_SERVICE');
-        }
+        const startValues: ReportDraft = {
+          ...blankRef.current,
+          customerRep: schedule.customers?.name || '',
+          reportNumber: suggestedReportNumber || '',
+          reportedDate: schedule.scheduled_date || getIstTodayIso(),
+          startTime: schedule.start_time?.slice(0, 5) || '',
+          endTime: schedule.end_time?.slice(0, 5) || '',
+          selectedAssetId: schedule.ac_assets?.id || resolvedAssets[0]?.id || '',
+          performedServiceType:
+            schedule.planned_service_type || (schedule.amc_id ? 'DRY_SERVICE' : 'DIAGNOSTIC_INSPECTION'),
+        };
+        const stored = await load(true);
+        if (cancelled) return;
+        setSiteAssets(resolvedAssets);
+        applyDraft(begin(startValues, stored));
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
+        if (cancelled) return;
         setError(getApiErrorMessage(err, 'Failed to load appointment details.'));
+        // No job (no network, perhaps): still show what this technician has already written.
+        const stored = await load(false);
+        if (!cancelled) applyDraft(begin(blankRef.current, stored));
       })
       .finally(() => {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       });
-  }, [scheduleId, onBack]);
+    return () => {
+      cancelled = true;
+    };
+  }, [scheduleId, load, begin, finish, applyDraft]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -470,11 +428,7 @@ export function TechnicianServiceReportForm({
       };
 
       await technicianApi.submitFieldReport(payload);
-      try {
-        localStorage.removeItem(`pys_draft_report_${scheduleId}`);
-      } catch {
-        /* ignore localStorage access errors */
-      }
+      await finish();
       onSuccess();
     } catch (err: unknown) {
       const msg = getApiErrorMessage(err, 'Failed to submit service report.');
@@ -782,39 +736,7 @@ export function TechnicianServiceReportForm({
         </div>
       )}
 
-      {/* Draft Recovery Notification */}
-      {hasRecoveredDraft && (
-        <div
-          style={{
-            padding: '8px 12px',
-            borderRadius: 'var(--radius-md)',
-            backgroundColor: 'rgba(59, 130, 246, 0.08)',
-            border: '1px solid rgba(59, 130, 246, 0.25)',
-            color: '#2563eb',
-            fontSize: '11px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span>📝 Resumed from auto-saved draft.</span>
-          <button
-            type="button"
-            onClick={handleClearDraft}
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#dc2626',
-              fontWeight: 600,
-              cursor: 'pointer',
-              fontSize: '11px',
-              padding: 0,
-            }}
-          >
-            Discard Draft
-          </button>
-        </div>
-      )}
+      <DraftNotice status={draftStatus} recovered={recovered} onDiscard={handleDiscardDraft} />
 
       {/* Step Indicator Wizard Bar */}
       <div
