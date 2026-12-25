@@ -8,9 +8,9 @@ import type { SellerInput, SellerPatch, VerificationInput } from '../../validato
 import { actorKind } from './sellerUsers.service.js';
 import { applySellerFilter, assertInScope, requireStaffScope, resolveSellerFilter, type SellerScope } from './scope.js';
 import {
-  IDENTITY_FIELDS,
   addTwelveMonths,
   canTransition,
+  clearsVerification,
   isReverifyOverdue,
   missingForActivation,
   type SellerRecord,
@@ -99,7 +99,7 @@ const isAdmin = (actor: EssActor) => actor.roles.includes('ESS_ADMIN');
 const issue = (field: string, message: string, code = 'required') => ({ field, message, code });
 
 /** A database error becomes the right HTTP answer (never the raw database text). */
-function failDb(error: { code?: string; message?: string; details?: string }, action: string): never {
+export function failDb(error: { code?: string; message?: string; details?: string }, action: string): never {
   const text = `${error.message ?? ''} ${error.details ?? ''}`;
   switch (error.code) {
     case '23505':
@@ -218,36 +218,8 @@ class SellersService {
       throw new ForbiddenError('Only an ESS Admin can edit a seller that is not pending review.');
     }
 
-    const updates: Record<string, unknown> = {};
-    const changed: FieldName[] = [];
-    for (const field of Object.keys(FIELD_COLUMNS) as FieldName[]) {
-      const next = (patch as Record<string, unknown>)[field];
-      if (next === undefined) continue;
-      const column = FIELD_COLUMNS[field];
-      if (!sameValue((cur as Record<string, unknown>)[column], next)) {
-        updates[column] = next;
-        changed.push(field);
-      }
-    }
+    const { updates, changed, identityChanged } = await this.prepareUpdate(cur, patch, opts);
     if (changed.length === 0) return this.view(cur);
-
-    if (updates.gstin) await this.refuseUnconfirmedDuplicateGstin(updates.gstin as string, id, Boolean(opts.confirmDuplicateGstin));
-
-    // The first-party seller (ESS) is not verified like an outside seller, so identity edits leave it alone.
-    const firstParty = cur.is_first_party === true;
-    if (!firstParty && cur.status === 'ACTIVE') {
-      const missing = missingForActivation({ ...cur, ...updates }).filter((f) => f !== 'verification');
-      if (missing.length > 0) throw new ValidationError('An active seller must keep its required details', missing.map((f) => issue(f, FIELD_LABELS[f])));
-    }
-
-    const identityChanged =
-      !firstParty && IDENTITY_FIELDS.some((f) => changed.includes(f)) && (cur.status === 'ACTIVE' || cur.status === 'SUSPENDED' || cur.verification != null);
-    if (identityChanged) {
-      updates.verification = null;
-      updates.verified_at = null;
-      updates.verified_by = null;
-      updates.reverify_due_on = cur.status === 'ACTIVE' || cur.status === 'SUSPENDED' ? getIstTodayIso() : null;
-    }
 
     const saved = await this.save(cur, updates, 'update the seller');
     await logActivity({
@@ -260,6 +232,48 @@ class SellersService {
       details: { fields: changed, ...(identityChanged ? { reason: 'IDENTITY_CHANGED' } : {}) },
     });
     return this.view(saved);
+  }
+
+  /**
+   * The rules of an edit, without writing: the columns to save, the fields that really change and whether the verification is
+   * cleared. Refuses (422) an active seller left without a required detail and (409) an unconfirmed duplicate GSTIN.
+   * Shared by update() and the change requests (R2.4).
+   */
+  async prepareUpdate(
+    cur: SellerRecord,
+    patch: SellerPatch,
+    opts: SellerWriteOptions = {},
+  ): Promise<{ updates: Record<string, unknown>; changed: FieldName[]; identityChanged: boolean }> {
+    const updates: Record<string, unknown> = {};
+    const changed: FieldName[] = [];
+    for (const field of Object.keys(FIELD_COLUMNS) as FieldName[]) {
+      const next = (patch as Record<string, unknown>)[field];
+      if (next === undefined) continue;
+      const column = FIELD_COLUMNS[field];
+      if (!sameValue((cur as Record<string, unknown>)[column], next)) {
+        updates[column] = next;
+        changed.push(field);
+      }
+    }
+    if (changed.length === 0) return { updates, changed, identityChanged: false };
+
+    if (updates.gstin) await this.refuseUnconfirmedDuplicateGstin(updates.gstin as string, cur.id as string, Boolean(opts.confirmDuplicateGstin));
+
+    // The first-party seller (ESS) is not verified like an outside seller, so identity edits leave it alone.
+    const firstParty = cur.is_first_party === true;
+    if (!firstParty && cur.status === 'ACTIVE') {
+      const missing = missingForActivation({ ...cur, ...updates }).filter((f) => f !== 'verification');
+      if (missing.length > 0) throw new ValidationError('An active seller must keep its required details', missing.map((f) => issue(f, FIELD_LABELS[f])));
+    }
+
+    const identityChanged = clearsVerification(cur, changed);
+    if (identityChanged) {
+      updates.verification = null;
+      updates.verified_at = null;
+      updates.verified_by = null;
+      updates.reverify_due_on = cur.status === 'ACTIVE' || cur.status === 'SUSPENDED' ? getIstTodayIso() : null;
+    }
+    return { updates, changed, identityChanged };
   }
 
   /** ESS Admin records what they checked (GST portal, phone call). Sets the 12-month re-check date. */
@@ -366,7 +380,7 @@ class SellersService {
   }
 
   /** One seller by id inside the scope: outside it (or unknown) is 404, never 403. */
-  private async load(scope: SellerScope, id: string): Promise<SellerRecord> {
+  async load(scope: SellerScope, id: string): Promise<SellerRecord> {
     const filter = resolveSellerFilter(scope, id);
     const q = applySellerFilter<any>(getSupabaseClient().from('sellers').select(COLUMNS), filter, 'id');
     if (q === null) throw new NotFoundError('Seller not found');

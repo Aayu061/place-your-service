@@ -7,6 +7,7 @@ import { essAdminService } from '../../services/essAdmin.service.js';
 import { intakeService } from '../../services/intake.service.js';
 import { enquiriesService } from '../../services/marketplace/enquiries.service.js';
 import { staffListingActor } from '../../services/marketplace/listings.service.js';
+import { sellerChangeRequestsService } from '../../services/marketplace/sellerChangeRequests.service.js';
 import { staffScope } from '../../services/marketplace/scope.js';
 import { adminSellersRouter } from './adminSellers.js';
 import { adminListingsRouter } from './adminListings.js';
@@ -33,6 +34,12 @@ import {
   serviceAreaSchema,
   servicePricePatchSchema,
 } from '../../validators/ess.validator.js';
+import {
+  adminChangeRequestsQuerySchema,
+  changeRequestApplySchema,
+  changeRequestIdParamSchema,
+  changeRequestRejectSchema,
+} from '../../validators/seller.validator.js';
 
 /**
  * ESS admin area (/api/v1/ess/admin). Every route needs BOTH a signed request from the ESS
@@ -80,6 +87,37 @@ essAdminRouter.get(
 
 /* sellers (S14 F2) */
 essAdminRouter.use('/sellers', adminSellersRouter);
+
+/* what a seller OWNER asked ESS to change (S14 R2.4): ESS Admin only */
+essAdminRouter.get(
+  '/change-requests',
+  ...admin,
+  validate({ query: adminChangeRequestsQuerySchema }),
+  wrap(async (req, res) => {
+    const { status, page } = req.query as unknown as { status: 'PENDING' | 'DECIDED'; page: number };
+    sendSuccess(res, await sellerChangeRequestsService.listForStaff(req.essActor!, staffScope(), status, page));
+  }),
+);
+essAdminRouter.post(
+  '/change-requests/:id/apply',
+  ...admin,
+  validate({ params: changeRequestIdParamSchema, body: changeRequestApplySchema }),
+  wrap(async (req, res) =>
+    sendSuccess(res, {
+      request: await sellerChangeRequestsService.apply(req.essActor!, staffScope(), String(req.params.id), {
+        confirmDuplicateGstin: req.body.confirmDuplicateGstin === true,
+      }),
+    }),
+  ),
+);
+essAdminRouter.post(
+  '/change-requests/:id/reject',
+  ...admin,
+  validate({ params: changeRequestIdParamSchema, body: changeRequestRejectSchema }),
+  wrap(async (req, res) =>
+    sendSuccess(res, { request: await sellerChangeRequestsService.reject(req.essActor!, staffScope(), String(req.params.id), req.body.reason) }),
+  ),
+);
 
 /* products: the list; listing drafts, approval, stock and take-down are in adminListings (S14 F3) */
 essAdminRouter.get('/products', ...staff, wrap(async (_req, res) => sendSuccess(res, { products: await essAdminService.listProducts() })));

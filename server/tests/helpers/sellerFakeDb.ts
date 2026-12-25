@@ -176,6 +176,13 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
         if (matched.some((r) => r.status !== 'PENDING')) {
           return { data: null, error: { code: '23514', message: 'seller_change_requests: a decided request cannot be changed' } };
         }
+        // the two CHECKs: decided means a reviewer and a time (and only then); a rejection needs a reason
+        const bad = matched.some((r) => {
+          const n = { ...r, ...payload };
+          const decided = n.status !== 'PENDING';
+          return decided !== (n.reviewed_by != null) || decided !== (n.reviewed_at != null) || (n.status === 'REJECTED' && !String(n.reason ?? '').trim());
+        });
+        if (bad) return { data: null, error: { code: '23514', message: 'violates check constraint on seller_change_requests' } };
       }
       matched.forEach((r) => {
         Object.assign(r, payload);

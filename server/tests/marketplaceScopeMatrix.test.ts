@@ -468,6 +468,9 @@ const STAFF_ONLY: Record<string, string> = {
   'listingsService.approve': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
   'listingsService.reject': 'ESS Admin decides what goes live: refused for any actor without ESS_ADMIN (403) before the RPC',
   'listingsService.closeDraft': "ESS Admin closes a seller's unsent draft: refused for any actor without ESS_ADMIN (403) before any read or write",
+  'sellerChangeRequestsService.listForStaff': "every seller's requests, for ESS Admin: requireStaffScope refuses a SELLER scope (403) first",
+  'sellerChangeRequestsService.apply': 'ESS Admin decides a request: requireStaffScope refuses a SELLER scope (403) before any read or write',
+  'sellerChangeRequestsService.reject': 'ESS Admin decides a request: requireStaffScope refuses a SELLER scope (403) before any read or write',
   'sellerUsersService.list': 'seller logins (R2.1): reached only by the ESS Admin route (requireEssRole ESS_ADMIN); the seller id is the path id, never a seller login',
   'sellerUsersService.revoke': 'seller logins (R2.1): ESS Admin route only; the user must belong to the path seller (another seller is a 404, sellerUsers.test.ts)',
 };
@@ -616,6 +619,13 @@ describe('staff-only actions refuse a seller login before touching anything', ()
     await expect(listingsService.approve(actor, 'rev-X', 'R-X-1')).rejects.toBeInstanceOf(ForbiddenError);
     await expect(listingsService.reject(actor, 'rev-X', 'No', 'R-X-1')).rejects.toBeInstanceOf(ForbiddenError);
     expect(touched.written).toEqual([]);
+  });
+  it('sellerChangeRequestsService listForStaff / apply / reject with a SELLER scope → ForbiddenError, nothing read or written', async () => {
+    db.seller_change_requests = [{ id: 'req-X', seller_id: 'X', status: 'PENDING', payload: {}, base: {} }];
+    await expect(sellerChangeRequestsService.listForStaff(adminActor, SCOPE_S, 'PENDING', 1)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(sellerChangeRequestsService.apply(adminActor, SCOPE_S, 'req-X', { confirmDuplicateGstin: false })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(sellerChangeRequestsService.reject(adminActor, SCOPE_S, 'req-X', 'No')).rejects.toBeInstanceOf(ForbiddenError);
+    expect(touched).toEqual({ read: [], written: [] });
   });
   it('every STAFF_ONLY entry names a real method', () => {
     for (const op of Object.keys(STAFF_ONLY)) {

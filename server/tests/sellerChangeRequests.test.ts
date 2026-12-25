@@ -319,3 +319,331 @@ describe('the fake apply_seller_change_request answers as the database function'
     expect((await apply('req-1', 't1')).error.message).toMatch(/^NOT_PENDING/);
   });
 });
+
+/* ------------------------------------------------------------------ Task 5: ESS Admin decides */
+
+describe('ESS Admin: GET /change-requests, POST apply and reject', () => {
+  const ADMIN = '/api/v1/ess/admin';
+  const CHANGED = 'These details changed after the request was sent. Reject it and ask the seller to send a new one.';
+  const DECIDED = 'This request was already decided.';
+  const RELOAD = 'The seller was changed by someone else. Reload and try again.';
+  const READ_AT = '2026-12-01T00:00:00.123456+00:00';
+  const REQ = '0c000000-0000-4000-8000-000000000001';
+
+  /** u-ess is a PYS Admin (counts as ESS Admin); u-grant is ESS Staff. */
+  const send = (method: string, path: string, body?: unknown, token: string = TOKENS.essStaff) =>
+    signedSend(method, `${ADMIN}${path}`, app, request, { token, body });
+  const list = (query = '') => send('GET', `/change-requests${query}`);
+  const apply = (id = REQ, body: unknown = {}) => send('POST', `/change-requests/${id}/apply`, body);
+  const reject = (id = REQ, body: unknown = { reason: 'Send the GST certificate' }) => send('POST', `/change-requests/${id}/reject`, body);
+  const rpcCalls = () => fake.rpc.mock.calls.filter((c) => c[0] === 'apply_seller_change_request').map((c) => c[1] as Row);
+  const decisions = () => db.activity_logs.filter((l) => l.action === 'ESS_SELLER_UPDATED' || l.action === 'SELLER_CHANGE_REJECTED');
+
+  /** A PENDING request of sel-1 whose base is the seller as it is now, unless given. */
+  function pending(payload: Row, base?: Row, over: Row = {}): Row {
+    const columns: Record<string, string> = {
+      legalName: 'legal_name', tradeName: 'trade_name', gstin: 'gstin', address: 'address', phone: 'phone', email: 'email',
+      grievanceOfficerName: 'grievance_officer_name', grievanceOfficerEmail: 'grievance_officer_email',
+      grievanceOfficerPhone: 'grievance_officer_phone', returnPolicy: 'return_policy',
+    };
+    const row = {
+      id: REQ, seller_id: 'sel-1', requested_by: 'u-owner', status: 'PENDING', payload,
+      base: base ?? Object.fromEntries(Object.keys(payload).map((f) => [f, seller(over.seller_id ?? 'sel-1')[columns[f]] ?? null])),
+      reviewed_by: null, reviewed_at: null, reason: null, created_at: '2026-12-20T05:00:00+00:00', ...over,
+    };
+    stored().push(row);
+    return row;
+  }
+
+  beforeEach(() => {
+    db.integration_client_keys[0].integration_clients.scopes = ['seller:access', 'admin:access'];
+    seller('sel-1').updated_at = READ_AT;
+  });
+
+  describe('the list', () => {
+    it('PENDING by default: the request, the seller, the current values and whether applying clears the verification', async () => {
+      pending({ legalName: 'Acme Cooling Pvt Ltd', phone: '9111111111' });
+      seller('sel-1').phone = '9333333333'; // ESS changed it meanwhile
+      pending({ phone: '1' }, { phone: null }, { id: 'req-old', status: 'REJECTED', reviewed_by: 'u-ess', reviewed_at: '2026-12-05T00:00:00Z', reason: 'No' });
+      const res = await list();
+      expect(res.status, res.text).toBe(200);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body.data).toEqual({
+        requests: [{
+          id: REQ, status: 'PENDING',
+          changes: [
+            { field: 'legalName', from: 'Acme Traders Pvt Ltd', to: 'Acme Cooling Pvt Ltd', current: 'Acme Traders Pvt Ltd' },
+            { field: 'phone', from: '9820000001', to: '9111111111', current: '9333333333' },
+          ],
+          at: '2026-12-20T05:00:00+00:00', decidedAt: null, reason: null,
+          seller: { id: 'sel-1', code: 'SEL-0001', name: 'Acme', status: 'ACTIVE' },
+          clearsVerification: true,
+        }],
+        page: 1, hasMore: false,
+      });
+      expect(res.text).not.toMatch(/INTERNAL-|u-owner|u-ess|verified|statusReason/);
+    });
+
+    it('a change of phone alone clears nothing; a seller without a trade name shows the legal name', async () => {
+      pending({ phone: '9111111111' });
+      pending({ tradeName: 'Refused' }, { tradeName: null }, { id: 'req-4', seller_id: 'sel-4', created_at: '2026-12-21T05:00:00+00:00' });
+      const { requests } = (await list('?status=PENDING')).body.data;
+      expect(requests.map((r: Row) => [r.seller.name, r.seller.status, r.clearsVerification])).toEqual([
+        ['Refused Co', 'REJECTED', false],
+        ['Acme', 'ACTIVE', false],
+      ]);
+    });
+
+    it('DECIDED: applied and rejected, newest first, 20 a page, never clearsVerification', async () => {
+      for (let n = 1; n <= 21; n++) {
+        pending({ legalName: `Name ${n}` }, { legalName: 'Old' }, {
+          id: `req-${String(n).padStart(2, '0')}`, status: n % 2 ? 'APPLIED' : 'REJECTED', reviewed_by: 'u-ess',
+          reviewed_at: '2026-12-05T00:00:00Z', reason: n % 2 ? null : 'No', created_at: `2026-12-01T00:00:${String(n).padStart(2, '0')}Z`,
+        });
+      }
+      pending({ phone: '9111111111' });
+      const first = (await list('?status=DECIDED')).body.data;
+      expect(first).toMatchObject({ page: 1, hasMore: true });
+      expect(first.requests).toHaveLength(20);
+      expect(first.requests[0]).toMatchObject({ id: 'req-21', status: 'APPLIED', clearsVerification: false });
+      expect(first.requests[1]).toMatchObject({ id: 'req-20', status: 'REJECTED', reason: 'No', decidedAt: '2026-12-05T00:00:00Z' });
+      expect((await list('?status=DECIDED&page=2')).body.data.requests.map((r: Row) => r.id)).toEqual(['req-01']);
+    });
+
+    it('a bad status or page -> 422', async () => {
+      expect((await list('?status=APPLIED')).status).toBe(422);
+      expect((await list('?page=0')).status).toBe(422);
+    });
+
+    it('/overview counts the open requests', async () => {
+      pending({ phone: '9111111111' });
+      pending({ phone: '1' }, undefined, { id: 'req-5', seller_id: 'sel-5' });
+      pending({ phone: '1' }, undefined, { id: 'req-old', status: 'APPLIED' });
+      const res = await send('GET', '/overview');
+      expect(res.status, res.text).toBe(200);
+      expect(res.body.data.changeRequests).toBe(2);
+    });
+  });
+
+  describe('apply', () => {
+    it("sends prepareUpdate's columns to apply_seller_change_request with the seller's updated_at as read", async () => {
+      pending({ phone: '9111111111', returnPolicy: 'Ten days' });
+      const res = await apply();
+      expect(res.status, res.text).toBe(200);
+      expect(rpcCalls()).toEqual([
+        { p_request: REQ, p_actor: 'u-ess', p_seller_updated_at: READ_AT, p_updates: { phone: '9111111111', return_policy: 'Ten days' } },
+      ]);
+      expect(res.body.data.request).toMatchObject({
+        id: REQ, status: 'APPLIED', seller: { id: 'sel-1' }, clearsVerification: false,
+        changes: [
+          { field: 'phone', from: '9820000001', to: '9111111111', current: '9111111111' },
+          { field: 'returnPolicy', from: 'Seven days', to: 'Ten days', current: 'Ten days' },
+        ],
+      });
+      expect(seller('sel-1')).toMatchObject({ phone: '9111111111', verification: { note: 'INTERNAL-CHECK' } });
+    });
+
+    it.each([
+      ['legalName', 'Acme Cooling Pvt Ltd'],
+      ['gstin', '27BBBBB1111B1Z5'],
+      ['address', '2 MG Road, Thane'],
+    ])('%s clears the verification', async (field, value) => {
+      pending({ [field]: value });
+      const res = await apply();
+      expect(res.status, res.text).toBe(200);
+      expect(rpcCalls()[0].p_updates).toMatchObject({ verification: null, verified_at: null, verified_by: null });
+      expect(rpcCalls()[0].p_updates.reverify_due_on).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(seller('sel-1').verification).toBeNull();
+    });
+
+    it('a field that ESS changed after the request -> 409, nothing sent or logged', async () => {
+      pending({ phone: '9111111111', returnPolicy: 'Ten days' });
+      seller('sel-1').return_policy = 'Thirty days';
+      const res = await apply();
+      expect(res.status, res.text).toBe(409);
+      expect(res.body.error.message).toBe(CHANGED);
+      expect(rpcCalls()).toEqual([]);
+      expect(stored()[0].status).toBe('PENDING');
+      expect(decisions()).toEqual([]);
+    });
+
+    it('a field that already has the requested value is not a conflict', async () => {
+      pending({ phone: '9111111111', returnPolicy: 'Ten days' });
+      seller('sel-1').phone = '9111111111';
+      const res = await apply();
+      expect(res.status, res.text).toBe(200);
+      expect(rpcCalls()[0].p_updates).toEqual({ return_policy: 'Ten days' });
+      expect(decisions()[0].details).toEqual({ fields: ['returnPolicy'] });
+    });
+
+    it('when every field already has it, the request is still marked APPLIED; nothing on the seller changes or is logged', async () => {
+      pending({ phone: '9111111111' });
+      seller('sel-1').phone = '9111111111';
+      const res = await apply();
+      expect(res.status, res.text).toBe(200);
+      expect(rpcCalls()[0].p_updates).toEqual({});
+      expect(stored()[0]).toMatchObject({ status: 'APPLIED', reviewed_by: 'u-ess' });
+      expect(seller('sel-1').updated_at).toBe(READ_AT);
+      expect(decisions()).toEqual([]);
+    });
+
+    it('text that staff saved with CRLF is no conflict, and no change when it is the text asked for', async () => {
+      seller('sel-1').address = '1 MG Road\r\nThane';
+      seller('sel-1').return_policy = 'Ten\r\ndays';
+      pending({ address: '2 MG Road\nThane', returnPolicy: 'Ten\ndays' }, { address: '1 MG Road\nThane', returnPolicy: 'Seven days' });
+      const res = await apply();
+      expect(res.status, res.text).toBe(200);
+      expect(rpcCalls()[0].p_updates).toMatchObject({ address: '2 MG Road\nThane' });
+      expect(rpcCalls()[0].p_updates).not.toHaveProperty('return_policy');
+    });
+
+    it('duplicate GSTIN -> 409 DUPLICATE_GSTIN until confirmed', async () => {
+      seller('sel-5').gstin = '27CCCCC2222C1Z5';
+      pending({ gstin: '27CCCCC2222C1Z5' });
+      const res = await apply();
+      expect(res.status, res.text).toBe(409);
+      expect(res.body.error).toMatchObject({ code: 'DUPLICATE_GSTIN', details: { sellerCodes: ['SEL-0005'] } });
+      expect(rpcCalls()).toEqual([]);
+      expect((await apply(REQ, { confirmDuplicateGstin: true })).status).toBe(200);
+      expect(seller('sel-1').gstin).toBe('27CCCCC2222C1Z5');
+    });
+
+    it('an ACTIVE seller with an older missing detail is refused, naming it', async () => {
+      seller('sel-1').agreement_accepted_on = null;
+      pending({ phone: '9111111111' });
+      const res = await apply();
+      expect(res.status, res.text).toBe(422);
+      expect(res.body.error).toMatchObject({
+        message: 'An active seller must keep its required details',
+        details: [{ field: 'agreementAcceptedOn', message: 'Agreement date is required (and cannot be in the future)' }],
+      });
+      expect(rpcCalls()).toEqual([]);
+    });
+
+    it.each(['SUSPENDED', 'REJECTED'])('a request of a %s seller may still be applied', async (status) => {
+      Object.assign(seller('sel-1'), { status, agreement_accepted_on: null });
+      pending({ phone: '9111111111' });
+      const res = await apply();
+      expect(res.status, res.text).toBe(200);
+      expect(seller('sel-1').phone).toBe('9111111111');
+    });
+
+    it('unknown request -> 404; a bad id -> 422; a decided one -> 409', async () => {
+      expect((await apply()).status).toBe(404);
+      expect((await apply('nope')).status).toBe(422);
+      pending({ phone: '1' }, undefined, { status: 'REJECTED', reviewed_by: 'u-ess', reviewed_at: '2026-12-05T00:00:00Z', reason: 'No' });
+      const res = await apply();
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toBe(DECIDED);
+      expect(rpcCalls()).toEqual([]);
+    });
+
+    it('an unknown body key -> 422', async () => {
+      pending({ phone: '9111111111' });
+      expect((await apply(REQ, { phone: '1' })).status).toBe(422);
+      expect(rpcCalls()).toEqual([]);
+    });
+
+    it.each([
+      ['SELLER_CHANGED: the seller has changed since it was read', 409, RELOAD],
+      ['NOT_PENDING: change request x is APPLIED', 409, DECIDED],
+      ['REQUEST_NOT_FOUND: change request x does not exist', 404, 'Change request not found'],
+    ])('%s from the database', async (message, status, text) => {
+      pending({ phone: '9111111111' });
+      fake.rpc.mockImplementationOnce(async () => ({ data: null, error: { code: 'P0001', message } }));
+      const res = await apply();
+      expect(res.status, res.text).toBe(status);
+      expect(res.body.error.message).toBe(text);
+      expect(decisions()).toEqual([]);
+    });
+
+    it('any other database error never reaches the caller as text', async () => {
+      pending({ phone: '9111111111' });
+      fake.rpc.mockImplementationOnce(async () => ({ data: null, error: { code: 'P0001', message: 'INVALID_PAYLOAD: SECRET-DB-TEXT' } }));
+      const res = await apply();
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('SECRET-DB-TEXT');
+      expect(decisions()).toEqual([]);
+    });
+
+    it('logs ESS_SELLER_UPDATED: field names and the seller id, no values', async () => {
+      pending({ legalName: 'Acme Cooling Pvt Ltd', phone: '9111111111' });
+      expect((await apply()).status).toBe(200);
+      expect(decisions()).toHaveLength(1);
+      expect(decisions()[0]).toMatchObject({
+        action: 'ESS_SELLER_UPDATED', actor_profile_id: 'u-ess', actor_kind: 'PYS_STAFF', seller_id: 'sel-1', entity_type: 'ESS_SELLER', entity_id: 'sel-1',
+      });
+      expect(decisions()[0].details).toEqual({ fields: ['legalName', 'phone'], reason: 'IDENTITY_CHANGED' });
+      expect(JSON.stringify(decisions()[0])).not.toMatch(/Cooling|Traders|9111111111|9820000001/);
+    });
+  });
+
+  describe('reject', () => {
+    it('keeps the reason for the seller, changes nothing on the seller, logs field names only', async () => {
+      pending({ phone: '9111111111', tradeName: 'Acme Cool' });
+      const before = structuredClone(seller('sel-1'));
+      const res = await reject(REQ, { reason: '  Send the GST certificate  ' });
+      expect(res.status, res.text).toBe(200);
+      expect(res.body.data.request).toMatchObject({ id: REQ, status: 'REJECTED', reason: 'Send the GST certificate', clearsVerification: false });
+      expect(stored()[0]).toMatchObject({ status: 'REJECTED', reviewed_by: 'u-ess', reason: 'Send the GST certificate' });
+      expect(stored()[0].reviewed_at).toBeTruthy();
+      expect(seller('sel-1')).toEqual(before);
+      expect(decisions()).toHaveLength(1);
+      expect(decisions()[0]).toMatchObject({
+        action: 'SELLER_CHANGE_REJECTED', actor_kind: 'PYS_STAFF', seller_id: 'sel-1', entity_type: 'ESS_SELLER_CHANGE_REQUEST', entity_id: REQ,
+      });
+      expect(decisions()[0].details).toEqual({ fields: ['tradeName', 'phone'] });
+      expect((await get('/company')).body.data.canRequest).toBe(true);
+      expect((await get('/change-requests')).body.data.requests[0].reason).toBe('Send the GST certificate');
+    });
+
+    it.each([[{}], [{ reason: '   ' }], [{ reason: 'x'.repeat(501) }], [{ reason: 'No', status: 'APPLIED' }]])('body %j -> 422', async (body) => {
+      pending({ phone: '9111111111' });
+      expect((await reject(REQ, body)).status).toBe(422);
+      expect(stored()[0].status).toBe('PENDING');
+    });
+
+    it('unknown -> 404; already decided -> 409', async () => {
+      expect((await reject()).status).toBe(404);
+      pending({ phone: '1' });
+      expect((await apply()).status).toBe(200);
+      const res = await reject();
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toBe(DECIDED);
+    });
+
+    it('someone applied between the read and the update (no PENDING row matched) -> 409, nothing logged', async () => {
+      pending({ phone: '9111111111' });
+      const client: any = vi.mocked(getSupabaseClient)();
+      vi.mocked(getSupabaseClient).mockReturnValue({
+        ...client,
+        from: (t: string) => {
+          const q = client.from(t);
+          if (t === 'seller_change_requests') {
+            const { update } = q;
+            q.update = (p: unknown) => (Object.assign(stored()[0], { status: 'APPLIED', reviewed_by: 'u-other-admin' }), update(p));
+          }
+          return q;
+        },
+      });
+      const res = await reject();
+      expect(res.status, res.text).toBe(409);
+      expect(res.body.error.message).toBe(DECIDED);
+      expect(stored()[0]).toMatchObject({ status: 'APPLIED', reason: null });
+      expect(decisions()).toEqual([]);
+    });
+  });
+
+  it('ESS Staff -> 403 on all three routes', async () => {
+    pending({ phone: '9111111111' });
+    for (const res of [
+      await send('GET', '/change-requests', undefined, TOKENS.grantToo),
+      await send('POST', `/change-requests/${REQ}/apply`, {}, TOKENS.grantToo),
+      await send('POST', `/change-requests/${REQ}/reject`, { reason: 'No' }, TOKENS.grantToo),
+    ]) {
+      expect(res.status, res.text).toBe(403);
+    }
+    expect(stored()[0].status).toBe('PENDING');
+    expect(rpcCalls()).toEqual([]);
+  });
+});

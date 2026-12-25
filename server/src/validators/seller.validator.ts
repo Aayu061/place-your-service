@@ -108,6 +108,14 @@ export const sellerChangeRequestsQuerySchema = z.object({
   page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
 });
 
+/** ESS Admin and change requests (R2.4). */
+export const changeRequestIdParamSchema = z.object({ id: z.guid() });
+export const adminChangeRequestsQuerySchema = sellerChangeRequestsQuerySchema.extend({
+  status: z.enum(['PENDING', 'DECIDED']).default('PENDING'),
+});
+export const changeRequestApplySchema = z.object({ confirmDuplicateGstin: z.boolean().optional() }).strict();
+export const changeRequestRejectSchema = z.object({ reason: z.string().trim().min(1, 'Write a reason').max(500) }).strict();
+
 /**
  * What the ESS Admin checked (spec F2 "Verification procedure"): GST portal status and legal name seen, how the
  * phone number on record was confirmed, the date checked, a note. Who recorded it and when come from the session.
