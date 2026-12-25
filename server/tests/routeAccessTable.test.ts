@@ -6,6 +6,7 @@ import { getSupabaseClient } from '../src/lib/supabase.js';
 import { sealSecret } from '../src/utils/secretBox.js';
 import { signRequest } from '../src/utils/integrationSignature.js';
 import { integrationService } from '../src/services/integration.service.js';
+import { SIGNED_NO_SESSION } from './helpers/signInRoutes.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 
@@ -80,9 +81,6 @@ const ACCESS: Record<string, 'staff' | 'admin'> = {
   'POST /products/:id/put-back': 'staff',
   'PUT /products/:id/display-order': 'admin',
 };
-
-/** S14 R2.5: signed, no session. Counting sign-in tries: exactly these two routes answer without an ESS session. */
-const SIGNED_NO_SESSION = ['POST /sign-in/attempt', 'POST /sign-in/success'];
 
 /* ------------------------------------------------------------------ walk the Express 4 router */
 function mountPath(layer: any): string {

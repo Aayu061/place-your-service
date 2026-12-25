@@ -7,6 +7,7 @@ import { resetSellerLimits, sellerLimitStores } from '../src/middleware/sellerLi
 import { integrationService } from '../src/services/integration.service.js';
 import { signRequest } from '../src/utils/integrationSignature.js';
 import { KEY_ID, LISTING, SECRET, TOKENS, installSellerDb, type SellerFake } from './helpers/sellerFakeDb.js';
+import { SIGNED_NO_SESSION } from './helpers/signInRoutes.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 
@@ -45,8 +46,6 @@ const SELLER_ACCESS: string[] = [
   'GET /change-requests',
   'POST /change-requests',
 ];
-/** R2.5: signed, no session. Counting sign-in tries: exactly these two routes answer without a seller session. */
-const SIGNED_NO_SESSION = ['POST /sign-in/attempt', 'POST /sign-in/success'];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
 const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);
 /** The two R2.1 routes a person reaches before the first password and while the seller is not active. */
