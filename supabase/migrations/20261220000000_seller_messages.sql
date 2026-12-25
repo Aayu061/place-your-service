@@ -137,7 +137,8 @@ CREATE INDEX IF NOT EXISTS idx_activity_logs_seller
 -- ============================================================================
 -- 6. The triggers that write the messages
 -- ============================================================================
--- 6a. A listing was approved or rejected. Subject: the name in the revision, else the live product's name, else the product id.
+-- 6a. A listing was approved or rejected. Subject: the name in the revision, else the live product's name (only
+-- while the product is still this seller's), else the product id.
 CREATE OR REPLACE FUNCTION public.notify_seller_listing()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -148,7 +149,8 @@ BEGIN
   INSERT INTO public.seller_notifications (seller_id, kind, entity_id, subject, note, source_key)
   SELECT s.id, 'LISTING_' || NEW.status, NEW.id,
          left(coalesce(nullif(btrim(NEW.payload ->> 'name'), ''),
-                       (SELECT nullif(btrim(p.name), '') FROM public.ess_products p WHERE p.id = NEW.product_id),
+                       (SELECT nullif(btrim(p.name), '') FROM public.ess_products p
+                         WHERE p.id = NEW.product_id AND p.seller_id = NEW.seller_id),
                        NEW.product_id), 200),
          CASE WHEN NEW.status = 'REJECTED' THEN left(NEW.review_reason, 500) END,
          'listing:' || NEW.id

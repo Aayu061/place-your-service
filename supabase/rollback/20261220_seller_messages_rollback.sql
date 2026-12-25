@@ -2,7 +2,10 @@
 -- apply_seller_change_request, seller_notifications, seller_change_requests, web_intake_items.customer_removed_at / _by, the
 -- seller index on activity_logs, and the history row. Run it only after ESS-web and PYS are back on R2.3 code.
 --
--- Loses every seller message, read or not (each one repeats an event that is still recorded in its own table).
+-- Loses every seller message, read or not, and who read it. Listing decisions stay recorded in ess_product_revisions and
+-- hand-over times in web_intake_items. Not recorded in their own table: late-price messages (ENQUIRY_OVERDUE) and earlier
+-- suspend / reactivate changes (sellers holds only the current status; activity_logs has those made through the API, if the
+-- log write worked). Export seller_notifications first if they matter.
 -- Idempotent: a second run finds nothing to drop and changes nothing.
 -- Tests: server/tests/sellerMessagesMigration.test.ts (PGlite: the refusals, then the R2.2 shape is back; a second run is harmless).
 --

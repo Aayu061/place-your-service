@@ -204,6 +204,13 @@ describe('seller_messages migration (PGlite)', () => {
     expect((await messages()).map((m) => m.subject)).toEqual(['Live name', 'Live name 2', 'gone-1']);
   }, 60_000);
 
+  it('a product that has moved to another seller: the message holds the product id, not the other seller\'s product name', async () => {
+    await db.exec(`INSERT INTO public.ess_products (id, name, seller_id, price) VALUES ('moved-1', 'Name of B', '${B}', 40000)`);
+    await revision(1, 'moved-1', 'CHANGE', { price: 39000 });
+    await ok(reject(1, 'Not your product'));
+    expect((await messages()).map((m) => [m.seller_id, m.subject])).toEqual([[A, 'moved-1']]);
+  }, 60_000);
+
   it('a 2,000 character name and a 500 character reason: the action succeeds, the subject is cut to 200', async () => {
     const name = 'é'.repeat(2000);
     await revision(1, 'long-1', 'NEW', { name, price: 40000 });
