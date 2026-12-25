@@ -126,7 +126,8 @@ export function createApp(): Express {
   // per-visitor / per-account limits of each route still apply. A forged request is still bounded by this limit.
   // S14 R2.5: seller paths have their own limit of the same size, and the sign-in paths their own, so neither a busy
   // seller nor sign-in tries can use up the shop's. Those two bound only calls nobody has identified; a verified call
-  // is counted per seller user or per visitor instead (sellerLimits.ts).
+  // is counted per seller user or per visitor instead (sellerLimits.ts). On the sign-in paths the address limit refuses
+  // nothing here: only a call that then fails the signature check gets its 429 (integrationAuth.ts).
   const essLimiter = rateLimit({
     windowMs: env.RATE_LIMIT_WINDOW_MS,
     max: env.RATE_LIMIT_MAX * ESS_RATE_LIMIT_FACTOR,

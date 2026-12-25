@@ -270,7 +270,7 @@ describe('PYS /auth/login', () => {
     expect(no.body.error).toMatchObject({ code: 'SIGN_IN_LIMITED', details: { retryAfterMinutes: 15 } });
     expect(signInWithPassword).toHaveBeenCalledTimes(8); // counted before the password check
 
-    // the very same counters as the website's
+    // the email counter is the one the website uses too; the visitor counters differ (there the website's own fingerprint)
     expect((await countSignInAttempt('ess@ess.test', ipHash('203.0.113.7'))).allowed).toBe(false);
     expect((await countSignInAttempt('ess@ess.test', visitor(5))).allowed).toBe(true);
     expect(hitsList()).toContain(9); // the email counter: 8 from here and 1 from the website

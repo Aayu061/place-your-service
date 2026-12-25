@@ -11,6 +11,7 @@ import {
   signaturesMatch,
 } from '../utils/integrationSignature.js';
 import { integrationService, ResolvedIntegrationKey } from '../services/integration.service.js';
+import { isAddressFull, refuseFullAddress } from './sellerLimits.js';
 
 declare module 'express-serve-static-core' {
   interface Request {
@@ -27,6 +28,7 @@ const header = (req: Request, name: string): string => {
 /**
  * Verifies a signed server-to-server request (see utils/integrationSignature.ts) and,
  * when `scope` is given, that the client holds it. Never treats the caller as a user.
+ * On the sign-in paths a call that fails the check gets 429 instead of 401 once its address is over the limit.
  */
 export function requireIntegrationClient(scope?: string) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -40,8 +42,14 @@ export function requireIntegrationClient(scope?: string) {
     const nonce = header(req, SIGNATURE_HEADERS.nonce);
     const signature = header(req, SIGNATURE_HEADERS.signature);
 
+    const addressFull = isAddressFull(req);
+
     const reject = (reason: string) => {
-      logger.warn('Integration request rejected', { reason, keyId: keyId || undefined, path: redactUrl(req.originalUrl), ip: req.ip });
+      if (addressFull) {
+        refuseFullAddress(req, res); // the request log has the 429; a flood gets no second line per call
+        return;
+      }
+      logger.warn('Integration request rejected', { requestId: req.id, reason, keyId: keyId || undefined, path: redactUrl(req.originalUrl) });
       sendError(res, 401, 'INVALID_SIGNATURE', 'Request signature is missing or invalid');
     };
 
@@ -55,7 +63,7 @@ export function requireIntegrationClient(scope?: string) {
     }
 
     try {
-      const key = await integrationService.resolveKey(keyId);
+      const key = await (addressFull ? integrationService.resolveKeyUnderFlood(keyId) : integrationService.resolveKey(keyId));
       if (!key) {
         reject('unknown, revoked or expired key');
         return;

@@ -11,6 +11,9 @@ import { sendError } from '../utils/apiResponse.js';
  * all of them. It bounds only calls nobody has identified: each call is counted there first, and given back once the
  * signature (sign-in paths) or the seller session (seller paths) is verified. From then on it counts for that visitor
  * or that seller user alone, so nobody can use up the limit of the others.
+ *
+ * Strangers may arrive from that same address too (the hosting proxy decides what req.ip is). So on the sign-in paths a
+ * full address refuses nothing by itself: the signature is still checked, and only a call that fails it gets the 429.
  */
 
 /** A count per address from which a call can be given back. */
@@ -40,8 +43,23 @@ const LIMITED = ['SELLER_RATE_LIMITED', 'Too many requests. Please wait a few mi
 /** Where a call was counted by address. The key is kept: req.ip is gone when the caller has hung up. */
 const countedAt = new WeakMap<Request, { store: AddressStore; key: string; resetAt: number }>();
 
-/** A limit per calling address (req.ip) whose count can be given back with giveBackAddressCount. */
-export function countByAddress(store: AddressStore, max: number, code: string, message: string): RequestHandler {
+/** Calls that arrived with their address over its limit and may still prove themselves; the value is the Retry-After. */
+const addressFull = new WeakMap<Request, string>();
+
+/** True when only a valid signature can still get this call through (sign-in paths). */
+export const isAddressFull = (req: Request): boolean => addressFull.has(req);
+
+/** The 429 for such a call, once its signature check has failed. */
+export function refuseFullAddress(req: Request, res: Response): void {
+  res.setHeader('Retry-After', addressFull.get(req)!);
+  sendError(res, 429, ...LIMITED);
+}
+
+/**
+ * A limit per calling address (req.ip) whose count can be given back with giveBackAddressCount. `signedMayPass`: over
+ * the limit the call goes on, marked, and requireIntegrationClient refuses it unless its signature is valid.
+ */
+export function countByAddress(store: AddressStore, max: number, code: string, message: string, signedMayPass = false): RequestHandler {
   const remember = (req: Request) => {
     const { resetTime } = (req as Request & { rateLimit: RateLimitInfo }).rateLimit;
     countedAt.set(req, { store, key: req.ip!, resetAt: resetTime!.getTime() });
@@ -52,17 +70,23 @@ export function countByAddress(store: AddressStore, max: number, code: string, m
     store,
     standardHeaders: true,
     legacyHeaders: false,
-    handler: (req, res) => {
+    handler: (req, res, next) => {
       // A refused call is never verified, so its count would stay: after a burst the address would be blocked for the
       // rest of the window. Taken off at once, the count stays at the limit.
       remember(req);
       giveBackAddressCount(req);
+      if (signedMayPass) {
+        addressFull.set(req, String(res.getHeader('Retry-After')));
+        res.removeHeader('Retry-After'); // not for the answer to a call that passes
+        next();
+        return;
+      }
       sendError(res, 429, code, message);
     },
   });
   return (req, res, next) =>
     limit(req, res, (err?: unknown) => {
-      if (!err) remember(req);
+      if (!err && !addressFull.has(req)) remember(req);
       next(err);
     });
 }
@@ -90,8 +114,8 @@ function limiter(store: MemoryStore, windowMs: number, max: number, keyGenerator
   });
 }
 
-/** Signed sign-in routes, before the signature check: they need no session. */
-export const signInAddressLimiter = countByAddress(sellerLimitStores.signIn, env.SIGN_IN_RATE_LIMIT_MAX, ...LIMITED);
+/** Sign-in routes, before the signature check: counts there, refuses only calls that then fail the check. */
+export const signInAddressLimiter = countByAddress(sellerLimitStores.signIn, env.SIGN_IN_RATE_LIMIT_MAX, ...LIMITED, true);
 
 const byVisitor = limiter(
   sellerLimitStores.signInVisitor,

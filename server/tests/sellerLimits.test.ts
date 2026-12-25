@@ -5,8 +5,10 @@ import express from 'express';
 import request from 'supertest';
 import app from '../src/app.js';
 import { AddressStore, countByAddress, giveBackAddressCount, resetSellerLimits, sellerLimitStores } from '../src/middleware/sellerLimits.js';
+import { getSupabaseClient } from '../src/lib/supabase.js';
 import { integrationService } from '../src/services/integration.service.js';
-import { LISTING, TOKENS, installSellerDb, signedSend, type SellerFake } from './helpers/sellerFakeDb.js';
+import { signRequest } from '../src/utils/integrationSignature.js';
+import { KEY_ID, LISTING, SECRET, TOKENS, installSellerDb, signedSend, type SellerFake } from './helpers/sellerFakeDb.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn(), createAuthClient: vi.fn() }));
 
@@ -241,6 +243,91 @@ describe('one visitor cannot block sign-in for the others', { timeout: 60_000 },
   });
 });
 
+// S14 R2.5 final review: behind the hosting proxy strangers and the website may share one address.
+describe('strangers on the website\'s own address cannot use up the sign-in limit', { timeout: 60_000 }, () => {
+  const URL = `${SELLER}/sign-in/attempt`;
+  const BODY = { email: 'a@shop.in', clientIpHash: visitor(1) };
+  const goodTry = (root = SELLER) => from(call('POST', `${root}/sign-in/attempt`, undefined, BODY));
+  const badSignature = (keyId = KEY_ID) =>
+    from(call('POST', URL, undefined, BODY)).set('X-PYS-Key-Id', keyId).set('X-PYS-Signature', 'ab'.repeat(32));
+  let read: ReturnType<typeof vi.fn>;
+  /** Database calls so far, by table. */
+  const calls = (table?: string) => read.mock.calls.filter(([t]) => !table || t === table).length;
+  beforeEach(() => {
+    const client = vi.mocked(getSupabaseClient)() as any;
+    read = vi.spyOn(client, 'from') as any;
+  });
+
+  it('400 unsigned, then 400 badly signed calls: 401, then 429; a signed sign-in from the same address still gets 200', async () => {
+    const unsignedFlood = await times(400, () => from(signInTry()));
+    expect(unsignedFlood).toEqual([...Array(300).fill(401), ...Array(100).fill(429)]);
+    expect(calls()).toBe(0); // no signature headers: no database call
+    expect(fake.rpc).not.toHaveBeenCalled();
+    expect(await times(400, () => badSignature())).toEqual(Array(400).fill(429));
+    expect(calls()).toBe(1); // the keys, read once a minute at most
+    for (const root of [SELLER, ADMIN]) {
+      const ok = await goodTry(root);
+      expect(ok.status).toBe(200);
+      expect(ok.headers['retry-after']).toBeUndefined();
+    }
+    expect(await hits(sellerLimitStores.signInVisitor, visitor(1))).toBe(2);
+    expectRefused(await from(signInTry()));
+    expect(Number((await from(signInTry())).headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it('400 badly signed calls alone: 401, then 429; two key reads in all, no nonce stored', async () => {
+    expect(await times(400, () => badSignature())).toEqual([...Array(300).fill(401), ...Array(100).fill(429)]);
+    expect(calls()).toBe(2);
+    expect(calls('integration_request_nonces')).toBe(0);
+    expect((await goodTry()).status).toBe(200);
+  });
+
+  it('a new made-up key id in every call costs no key read each once the address is full', async () => {
+    await fill(sellerLimitStores.signIn, 300);
+    let i = 0;
+    expect(await times(50, () => badSignature(`essweb_${String(i++).padStart(12, '0')}`))).toEqual(Array(50).fill(429));
+    const together = await Promise.all(Array.from({ length: 20 }, () => badSignature()));
+    expect(together.map((r) => r.status)).toEqual(Array(20).fill(429));
+    expect(calls()).toBe(1);
+    expect((await goodTry()).status).toBe(200);
+  });
+
+  it('address full and the keys cannot be read: refused, one read for all of them, and it recovers', async () => {
+    await fill(sellerLimitStores.signIn, 300);
+    const real = read.getMockImplementation();
+    read.mockImplementation(() => { throw new Error('down'); });
+    expect(await times(10, () => badSignature())).toEqual(Array(10).fill(429));
+    expect(calls()).toBe(1);
+    if (real) read.mockImplementation(real); else read.mockRestore();
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 6_000);
+    expect((await goodTry()).status).toBe(200);
+  });
+
+  it('address full: a revoked or expired key and a key of a switched-off client stay refused', async () => {
+    const row = fake.db.integration_client_keys[0];
+    for (const change of [{ status: 'REVOKED' }, { expires_at: '2020-01-01T00:00:00Z' }, { integration_clients: { ...row.integration_clients, is_active: false } }]) {
+      fake.db.integration_client_keys[0] = { ...row, ...change };
+      integrationService.clearCache();
+      await fill(sellerLimitStores.signIn, 300);
+      expect((await goodTry()).status).toBe(429);
+    }
+  });
+
+  it('a replayed signature stays refused, before and after the address is full', async () => {
+    const headers = signRequest({ keyId: KEY_ID, secret: SECRET, method: 'POST', pathWithQuery: URL, body: JSON.stringify(BODY) });
+    // the nonce is unique in the real table; the fake keeps every row
+    const seen = new Set<string>();
+    vi.spyOn(integrationService, 'consumeNonce').mockImplementation(async (_client, nonce) => !seen.has(nonce) && !!seen.add(nonce));
+    const send = () => from(request(app).post(URL).set(headers).set('Content-Type', 'application/json').send(JSON.stringify(BODY)));
+    expect((await send()).status).toBe(200);
+    expect((await send()).status).toBe(401);
+    await fill(sellerLimitStores.signIn, 300);
+    expectRefused(await send());
+    expect((await goodTry()).status).toBe(200);
+  });
+});
+
 describe('giving a call back to the address count', () => {
   it('under the same key, an IPv6 address too; many at the same moment leave nothing behind', async () => {
     const v6 = '2001:db8:1:2::9';
@@ -255,7 +342,8 @@ describe('giving a call back to the address count', () => {
     await fill(sellerLimitStores.signIn, 300);
     for (let i = 0; i < 5; i++) {
       expect((await from(me())).status).toBe(429);
-      expect((await signedTry(visitor(1))).status).toBe(429);
+      expect((await from(signInTry())).status).toBe(429); // unsigned: only such calls are refused by address here
+      expect((await signedTry(visitor(1))).status).toBe(422); // signed: passes, and takes nothing off the count
     }
     expect(await hits(sellerLimitStores.sellerAddress)).toBe(1000);
     expect(await hits(sellerLimitStores.signIn)).toBe(300);
