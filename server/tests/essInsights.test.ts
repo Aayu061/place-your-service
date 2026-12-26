@@ -16,6 +16,8 @@ type Row = Record<string, any>;
 let db: Record<string, Row[]>;
 /** Every row count a table answered with, and the columns asked for. */
 let selects: Array<{ table: string; columns: string }>;
+/** Tables whose reads answer with an error. */
+let failing: Set<string>;
 
 /** The columns of the migrations: the fake refuses any other name, as the real database does. */
 const COLUMNS: Record<string, string[]> = {
@@ -33,7 +35,7 @@ const EMBEDS: Record<string, (r: Row) => Row | Row[] | undefined> = {
   'web_intake_items.sellers': (r) => db.sellers.find((s) => s.id === r.seller_id),
 };
 
-interface Node { column?: string; alias?: string; table?: string; children?: Node[] }
+interface Node { column?: string; alias?: string; table?: string; inner?: boolean; children?: Node[] }
 function parse(text: string): Node[] {
   const parts: string[] = [];
   let depth = 0;
@@ -45,8 +47,8 @@ function parse(text: string): Node[] {
   }
   parts.push(cur);
   return parts.map((p) => p.trim()).filter(Boolean).map((p) => {
-    const embed = /^(\w+):(\w+)(?:!inner)?\((.*)\)$/s.exec(p);
-    return embed ? { alias: embed[1], table: embed[2], children: parse(embed[3]) } : { column: p };
+    const embed = /^(\w+):(\w+)(!inner)?\((.*)\)$/s.exec(p);
+    return embed ? { alias: embed[1], table: embed[2], inner: !!embed[3], children: parse(embed[4]) } : { column: p };
   });
 }
 function check(table: string, column: string) {
@@ -86,8 +88,11 @@ function query(table: string) {
     const found = EMBEDS[`${table}.${node.table}`](row) as Row | undefined;
     return found?.[column] ?? null;
   };
-  const where = (path: string, ok: (v: any) => boolean) => (filters.push((r) => ok(read(r, path))), b);
+  // As PostgREST: a filter on an embed drops the outer row only with !inner; without it the row stays.
+  const keeps = (path: string) => path.includes('.') && nodes.find((n) => n.alias === path.split('.')[0])?.inner === false;
+  const where = (path: string, ok: (v: any) => boolean) => (filters.push((r) => ok(read(r, path)) || keeps(path)), b);
   const run = async () => {
+    if (failing.has(table)) return { data: null, error: { message: `${table} is down` } };
     const matched = (db[table] ?? []).filter((r) => filters.every((f) => f(r)));
     matched.sort((a, z) => {
       for (const [col, asc] of orders) {
@@ -147,6 +152,7 @@ beforeEach(() => {
   n = 0;
   serverLimit = MAX_ROWS;
   selects = [];
+  failing = new Set();
   db = {
     web_intakes: [], web_intake_items: [], ess_products: [], ess_product_revisions: [], activity_logs: [],
     sellers: [
@@ -362,6 +368,14 @@ describe('admin insights', () => {
       { id: price.id, at: price.created_at, action: 'ESS_PRICE_UPDATED', subject: null },
       { id: gone.id, at: gone.created_at, action: 'ESS_PRODUCT_TAKEN_DOWN', subject: null },
     ]);
+  });
+
+  it.each(['web_intakes', 'web_intake_items', 'activity_logs', 'ess_products', 'sellers'])('a failed read of %s makes the call fail, never a zero', async (table) => {
+    const enquiry = intake('PRODUCT_ENQUIRY', { status: 'APPROVED' }, [{ product_id: 'p1' }]);
+    activity('ESS_SELLER_VERIFIED', { entity_id: 'sel-1' });
+    activity('ESS_ENQUIRY_QUOTED', { entity_id: enquiry.id });
+    failing.add(table);
+    await expect(insights()).rejects.toThrow(`${table} is down`);
   });
 
   it('never asks for or returns customer data', async () => {
