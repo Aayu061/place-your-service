@@ -81,6 +81,26 @@ export class ApiClient {
     });
   }
 
+  private reachabilityListeners = new Set<(reachable: boolean) => void>();
+
+  /** Told false when a request gets no answer at all, and true when the server answers. */
+  public onReachabilityChange(listener: (reachable: boolean) => void): () => void {
+    this.reachabilityListeners.add(listener);
+    return () => {
+      this.reachabilityListeners.delete(listener);
+    };
+  }
+
+  private notifyReachability(reachable: boolean): void {
+    this.reachabilityListeners.forEach((listener) => {
+      try {
+        listener(reachable);
+      } catch {
+        // Ignore listener exceptions
+      }
+    });
+  }
+
   public setAuthToken(token: string | null): void {
     this.authToken = token;
   }
@@ -233,6 +253,7 @@ export class ApiClient {
           { ...fetchOptions, headers },
           options.timeoutMs
         );
+        this.notifyReachability(true);
 
         const isCustomAuthRoute = url.includes('/tech/') || url.includes('/portal/');
         if (
@@ -270,6 +291,7 @@ export class ApiClient {
         return response;
       } catch (error) {
         const externalAborted = Boolean(fetchOptions.signal?.aborted);
+        if (!externalAborted) this.notifyReachability(false);
         if (!externalAborted && attemptsRemaining > 0) {
           attemptsRemaining--;
           if (!notifiedWarming) {

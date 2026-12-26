@@ -4,9 +4,9 @@
  */
 
 const DB_NAME = 'pys_tech';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 /** A new kind of record (waiting to send, jobs offline) is added here, with DB_VERSION raised by one. */
-const STORE_NAMES = ['drafts'] as const;
+const STORE_NAMES = ['drafts', 'outbox'] as const;
 export type TechStoreName = (typeof STORE_NAMES)[number];
 
 const OPEN_TIMEOUT_MS = 4000;
@@ -253,16 +253,22 @@ export async function loadDraft(
 export const deleteDraft = (technicianId: string, scheduleId: string) =>
   techStore('drafts').delete(technicianId, scheduleId);
 
+/** Jobs with a report that is not sent: a draft, or one waiting to send. Waiting reports never expire. */
 export async function countUnsentDrafts(technicianId: string): Promise<number> {
-  const records = await techStore('drafts').list(technicianId);
-  return records.filter((r) => !isExpired(r)).length;
+  const drafts = await techStore('drafts').list(technicianId);
+  const waiting = await techStore('outbox').list(technicianId);
+  return new Set([...drafts.filter((r) => !isExpired(r)), ...waiting].map((r) => r.id)).size;
 }
 
 export function deleteExpiredDrafts(): Promise<void> {
   deleteExpiredLegacyDrafts();
   return inOrder(async () => {
     const all = await transact<TechRecord<unknown>[]>('drafts', 'readonly', (s) => s.getAll());
-    for (const record of all.filter(isExpired)) await removeRecord('drafts', record.technicianId, record.id);
+    for (const record of all.filter(isExpired)) {
+      // The draft of a report still waiting to send stays, so that it can be opened and corrected.
+      if (await readRecord('outbox', record.technicianId, record.id)) continue;
+      await removeRecord('drafts', record.technicianId, record.id);
+    }
   });
 }
 

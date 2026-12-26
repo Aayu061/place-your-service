@@ -1,0 +1,301 @@
+/*
+ * Reports the technician has submitted and the server has not confirmed. A report must never be sent twice and
+ * never be lost: before every send the server is asked whether it already has the report, and a record is removed
+ * only when the server has confirmed it. Records hold customer data: never log them.
+ */
+import { technicianApi, TechExistingReportRef, TechFieldReportPayload } from '@/services/technicianApi';
+import { ApiError } from '@/services/api/client';
+import { deleteDraft, removeLegacyDraft, techStore } from './reportDraftStore';
+
+export interface WaitingReport {
+  technicianId: string;
+  scheduleId: string;
+  payload: TechFieldReportPayload;
+  customerName: string;
+  /** Only 'waiting' is sent without the technician asking. */
+  state: 'waiting' | 'signedOut' | 'refused' | 'conflict';
+  /** Shown to the technician. */
+  reason: string;
+  /** It was posted and the answer is not known. */
+  unsure: boolean;
+  /** Changed after such a post, so the server may hold an earlier copy. */
+  edited: boolean;
+  /** The phone could not store it: it lives only as long as the open page. */
+  onlyInMemory?: boolean;
+}
+
+export type SendResult =
+  | { kind: 'sent' }
+  /** Another tab, or an earlier call, is sending it now. */
+  | { kind: 'busy' }
+  /** Nothing left to send. */
+  | { kind: 'none' }
+  | { kind: 'kept'; report: WaitingReport };
+
+export type OutboxEvent = { type: 'changed' } | { type: 'sent'; scheduleId: string; reportNumber: string };
+
+const listeners = new Set<(event: OutboxEvent) => void>();
+export function onOutboxChange(listener: (event: OutboxEvent) => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+const tell = (event: OutboxEvent) => listeners.forEach((listener) => listener(event));
+
+const store = () => techStore<WaitingReport>('outbox');
+/** Reports the phone could not store. */
+const memory = new Map<string, WaitingReport>();
+const keyOf = (technicianId: string, scheduleId: string) => `${technicianId}|${scheduleId}`;
+
+/** Rejects when the phone cannot be read: "nothing there" would be taken as "already sent". */
+async function read(technicianId: string, scheduleId: string): Promise<WaitingReport | null> {
+  const held = memory.get(keyOf(technicianId, scheduleId));
+  if (held) return held;
+  // Without any phone storage, what is in the page is all there is.
+  if (!globalThis.indexedDB) return null;
+  const record = await store().get(technicianId, scheduleId);
+  return record?.value ?? null;
+}
+
+async function write(report: WaitingReport): Promise<void> {
+  const key = keyOf(report.technicianId, report.scheduleId);
+  const value = { ...report };
+  delete value.onlyInMemory;
+  try {
+    await store().put(report.technicianId, report.scheduleId, value);
+    memory.delete(key);
+  } catch {
+    memory.set(key, { ...value, onlyInMemory: true });
+  }
+  tell({ type: 'changed' });
+}
+
+export async function listWaitingReports(technicianId: string): Promise<WaitingReport[]> {
+  const stored = await store().list(technicianId).catch(() => []);
+  const all = new Map(stored.map((r) => [keyOf(technicianId, r.id), r.value]));
+  for (const [key, report] of memory) if (report.technicianId === technicianId) all.set(key, report);
+  return [...all.values()];
+}
+
+/** For showing only: null when there is none, or it cannot be read. */
+export const getWaitingReport = (technicianId: string, scheduleId: string) =>
+  read(technicianId, scheduleId).catch(() => null);
+
+export async function removeWaitingReport(technicianId: string, scheduleId: string): Promise<void> {
+  memory.delete(keyOf(technicianId, scheduleId));
+  await store().delete(technicianId, scheduleId).catch(() => {});
+  tell({ type: 'changed' });
+}
+
+const samePayload = (a: TechFieldReportPayload, b: TechFieldReportPayload) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Keeps the report before anything is sent. It replaces one already waiting for the same job. */
+export async function queueReport(
+  technicianId: string,
+  payload: TechFieldReportPayload,
+  customerName: string,
+): Promise<void> {
+  const before = await getWaitingReport(technicianId, payload.scheduleId);
+  const unsure = before?.unsure ?? false;
+  await write({
+    technicianId,
+    scheduleId: payload.scheduleId,
+    payload,
+    customerName,
+    state: 'waiting',
+    reason: '',
+    unsure,
+    edited: unsure && (before!.edited || !samePayload(before!.payload, payload)),
+  });
+}
+
+/** After a new sign-in, what stopped for the lack of one is tried again. */
+export async function resumeAfterSignIn(technicianId: string): Promise<void> {
+  for (const report of await listWaitingReports(technicianId)) {
+    if (report.state === 'signedOut') await write({ ...report, state: 'waiting', reason: '' });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One sender at a time for each report, also across tabs.
+
+/** Longer than a check and a send can take together, so that a closed tab cannot block for ever. */
+const LEASE_MS = 5 * 60 * 1000;
+const leases = new Set<string>();
+
+function releaseLeases(): void {
+  try {
+    for (const key of leases) localStorage.removeItem(key);
+  } catch {
+    /* Storage is not reachable. */
+  }
+  leases.clear();
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', releaseLeases);
+
+/** For browsers without Web Locks. The server refuses a second report of a job should this ever be passed. */
+async function withLease<R>(name: string, work: () => Promise<R>, busy: R): Promise<R> {
+  const key = `pys_send_${name}`;
+  const owner = `${Date.now()}-${Math.random()}`;
+  const held = (): { owner: string; until: number } | null => JSON.parse(localStorage.getItem(key) || 'null');
+  try {
+    if ((held()?.until ?? 0) > Date.now()) return busy;
+    localStorage.setItem(key, JSON.stringify({ owner, until: Date.now() + LEASE_MS }));
+    // Another tab may have written at the same moment: the later write wins.
+    await new Promise((resolve) => setTimeout(resolve, 30 + Math.random() * 50));
+    if (held()?.owner !== owner) return busy;
+    leases.add(key);
+  } catch {
+    return work();
+  }
+  try {
+    return await work();
+  } finally {
+    try {
+      if (held()?.owner === owner) localStorage.removeItem(key);
+    } catch {
+      /* It runs out by itself. */
+    }
+    leases.delete(key);
+  }
+}
+
+function withSendLock<R>(name: string, work: () => Promise<R>, busy: R): Promise<R> {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (!locks?.request) return withLease(name, work, busy);
+  return locks.request(name, { ifAvailable: true }, (lock) => (lock ? work() : Promise.resolve(busy))) as Promise<R>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sending
+
+const signedIn = (technicianId: string) => technicianApi.getStoredTech()?.id === technicianId;
+
+/** The server has confirmed the report: nothing of it is kept. */
+async function confirmed(sent: WaitingReport): Promise<SendResult> {
+  const { technicianId, scheduleId } = sent;
+  const now = await read(technicianId, scheduleId);
+  // Submitted again while this one was on its way: that one is not on the server.
+  if (now && !samePayload(now.payload, sent.payload)) return keep(now, 'conflict', earlierCopy(sent));
+  // The draft goes first: if the page closes in between, the record left behind finishes the job next time.
+  const draftGone = await deleteDraft(technicianId, scheduleId).then(
+    () => true,
+    () => !globalThis.indexedDB,
+  );
+  removeLegacyDraft(scheduleId);
+  if (draftGone) await removeWaitingReport(technicianId, scheduleId);
+  tell({ type: 'sent', scheduleId, reportNumber: sent.payload.manualReportNumber });
+  return { kind: 'sent' };
+}
+
+async function keep(
+  report: WaitingReport,
+  state: WaitingReport['state'],
+  reason: string,
+  changes: Partial<WaitingReport> = {},
+): Promise<SendResult> {
+  const kept = { ...report, ...changes, state, reason };
+  await write(kept);
+  return { kind: 'kept', report: kept };
+}
+
+const earlierCopy = (report: WaitingReport) =>
+  `The office already has an earlier copy of report ${report.payload.manualReportNumber}. ` +
+  'Your later changes were not sent. Call the office. They are still on this phone.';
+
+export const serverNumber = (report: TechExistingReportRef) =>
+  (report.reportNumber || report.report_number || '').trim();
+
+export const otherNumberReason = (theirs: string, mine?: string) =>
+  `The office already has report ${theirs} for this job${mine ? `, not your report ${mine}` : ''}. ` +
+  'Call the office. What you wrote is still on this phone.';
+
+/** What to do when the server says it has a report for this job. */
+function settle(report: WaitingReport, existing: TechExistingReportRef): Promise<SendResult> {
+  const theirs = serverNumber(existing);
+  const mine = report.payload.manualReportNumber.trim();
+  if (theirs !== mine) return keep(report, 'conflict', otherNumberReason(theirs, mine));
+  // The server may still take such a report back, so it does not count yet.
+  if (existing.status === 'DRAFT') return keep(report, 'waiting', 'The server is still saving this report.');
+  if (report.edited) return keep(report, 'conflict', earlierCopy(report));
+  return confirmed(report);
+}
+
+/** The open job turned out to have a report on the server: what becomes of the one waiting here. */
+export async function settleWaitingReport(
+  technicianId: string,
+  scheduleId: string,
+  existing: TechExistingReportRef,
+): Promise<SendResult> {
+  const report = await read(technicianId, scheduleId);
+  return report ? settle(report, existing) : { kind: 'none' };
+}
+
+const statusOf = (error: unknown) => (error instanceof ApiError ? error.statusCode : 0);
+/** The server's own answer that this request will not work as it is. 408 and 429 only mean "not now". */
+const isRefusal = (status: number) => status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+
+async function failed(report: WaitingReport, error: unknown): Promise<SendResult> {
+  const status = statusOf(error);
+  if (status === 401) {
+    return keep(report, 'signedOut', 'You are signed out. Sign in again, then this report can be sent.');
+  }
+  if (isRefusal(status)) {
+    return keep(report, 'refused', (error as ApiError).message, { unsure: false, edited: false });
+  }
+  if (status === 429) return keep(report, 'waiting', 'The server is busy.');
+  if (status >= 500) return keep(report, 'waiting', 'The server had a problem.');
+  return keep(report, 'waiting', 'No answer from the server.');
+}
+
+async function attempt(technicianId: string, scheduleId: string, manual: boolean): Promise<SendResult> {
+  let report = await read(technicianId, scheduleId);
+  if (!report) return { kind: 'none' };
+  if (!manual && report.state !== 'waiting') return { kind: 'kept', report };
+  let posted = false;
+  try {
+    // Always ask first: an earlier try, another tab or the office may have filed it.
+    const { existingReport } = await technicianApi.getJobDetail(scheduleId);
+    report = await read(technicianId, scheduleId);
+    if (!report) return { kind: 'none' };
+    if (existingReport) return await settle(report, existingReport);
+    await write({ ...report, state: 'waiting', reason: '', unsure: true });
+    // Nothing may come between this check and the post: the post takes whoever is signed in now.
+    if (!signedIn(technicianId)) return { kind: 'kept', report };
+    report = { ...report, unsure: true };
+    posted = true;
+    await technicianApi.submitFieldReport(report.payload);
+    return await confirmed(report);
+  } catch (error) {
+    // Under another technician's sign-in the answer says nothing about this report.
+    if (!signedIn(technicianId)) return { kind: 'kept', report: report! };
+    if (posted && isRefusal(statusOf(error))) {
+      // "Already recorded" may be our own earlier try.
+      try {
+        const { existingReport } = await technicianApi.getJobDetail(scheduleId);
+        if (existingReport) return await settle(report!, existingReport);
+      } catch (checkError) {
+        return failed(report!, checkError);
+      }
+    }
+    return failed(report!, error);
+  }
+}
+
+/** `manual` is the technician's "Send now" or Submit: it also tries a report that was refused. */
+export async function sendReport(
+  technicianId: string,
+  scheduleId: string,
+  { manual = false } = {},
+): Promise<SendResult> {
+  if (!signedIn(technicianId)) {
+    const report = await read(technicianId, scheduleId);
+    return report ? { kind: 'kept', report } : { kind: 'none' };
+  }
+  return withSendLock<SendResult>(
+    keyOf(technicianId, scheduleId),
+    () => attempt(technicianId, scheduleId, manual),
+    { kind: 'busy' },
+  );
+}
