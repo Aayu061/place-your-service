@@ -3,13 +3,14 @@ import {
   ArrowLeft,
   CheckCircle2,
   AlertCircle,
-  Camera,
-  Trash2,
 } from 'lucide-react';
 import { technicianApi, TechJob, TechExistingReportRef } from '@/services/technicianApi';
 import { getApiErrorMessage } from '@/services/api/client';
 import { getIstTodayIso } from '@/utils/date';
-import { uploadFieldMediaFile } from '@/utils/mediaUpload';
+import { compressImageFileToJpeg } from '@/utils/mediaUpload';
+import { PhotoSlot } from '@/utils/photoUploads';
+import { PhotoTile } from './PhotoTile';
+import { usePhotoUploads } from './usePhotoUploads';
 import { UpiQrCode } from '@/components/common/UpiQrCode';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 import {
@@ -18,7 +19,7 @@ import {
   getBreakdownCategoryLabel,
 } from '@/domain/breakdownTypes';
 import { SignaturePad } from './SignaturePad';
-import { ReportDraft, loadDraft } from '@/utils/reportDraftStore';
+import { ReportDraft, addToDraft, loadDraft, toDataUrl } from '@/utils/reportDraftStore';
 import { useReportDraft } from './useReportDraft';
 import { DraftNotice } from './DraftNotice';
 import {
@@ -107,8 +108,6 @@ export function TechnicianServiceReportForm({
   // Photo Evidence
   const [beforePhoto, setBeforePhoto] = useState<string | null>(null);
   const [afterPhoto, setAfterPhoto] = useState<string | null>(null);
-  const beforeInputRef = useRef<HTMLInputElement | null>(null);
-  const afterInputRef = useRef<HTMLInputElement | null>(null);
 
   // Spot Billing & Payment Collection
   const [paymentCollected, setPaymentCollected] = useState(false);
@@ -116,65 +115,32 @@ export function TechnicianServiceReportForm({
   const [paymentAmount, setPaymentAmount] = useState<string>('');
   const [paymentReference, setPaymentReference] = useState<string>('');
 
-  /** A photo still on its way when the draft is discarded must not come back. */
+  /** A photo still being read when the draft is discarded must not come back. */
   const discards = useRef(0);
+  /** The latest choice for each photo wins; `reading` counts those not yet in the form. */
+  const chosen = useRef({ before: 0, after: 0 });
+  const reading = useRef(0);
 
-  const compressImage = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = (event) => {
-        const img = new Image();
-        img.src = event.target?.result as string;
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const maxDim = 1024;
-          let w = img.width;
-          let h = img.height;
-          if (w > h) {
-            if (w > maxDim) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            }
-          } else {
-            if (h > maxDim) {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.75));
-        };
-        img.onerror = (e) => reject(e);
-      };
-      reader.onerror = (e) => reject(e);
-    });
-  };
-
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: 'before' | 'after') => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const choosePhoto = async (slot: PhotoSlot, file: File) => {
     const asked = discards.current;
+    const mine = ++chosen.current[slot];
+    const stale = () => asked !== discards.current || mine !== chosen.current[slot];
+    reading.current += 1;
     try {
-      let resultUrl: string;
-      try {
-        resultUrl = await uploadFieldMediaFile({
-          file,
-          scope: type === 'before' ? 'before-photo' : 'after-photo',
-          entityRef: scheduleId,
-          portal: 'tech',
-        });
-      } catch {
-        resultUrl = await compressImage(file);
+      // Into the form, and so into the draft, at once; the upload follows from there.
+      const data = await toDataUrl(await compressImageFileToJpeg(file));
+      if (stale()) return;
+      // The form was left meanwhile: straight into the draft.
+      if (!aliveRef.current) {
+        if (ownerId) await addToDraft(ownerId, scheduleId, slot === 'before' ? { beforePhoto: data } : { afterPhoto: data });
+        return;
       }
-      if (asked !== discards.current) return;
-      if (type === 'before') setBeforePhoto(resultUrl);
-      else setAfterPhoto(resultUrl);
+      if (slot === 'before') setBeforePhoto(data!);
+      else setAfterPhoto(data!);
     } catch {
-      if (asked === discards.current) setError('Failed to process photo from device.');
+      if (!stale()) setError('Failed to process photo from device.');
+    } finally {
+      reading.current -= 1;
     }
   };
 
@@ -201,6 +167,8 @@ export function TechnicianServiceReportForm({
       setWorkPerformed('Inspected control circuits and tested operational amperage under load.');
     }
   };
+
+  const uploads = usePhotoUploads(ownerId, scheduleId, { before: beforePhoto, after: afterPhoto }, !isLoading && !isReadOnly);
 
   // Everything the technician can change, kept on the phone as a draft.
   const draftFields = useMemo<ReportDraft>(
@@ -496,6 +464,10 @@ export function TechnicianServiceReportForm({
       return;
     }
 
+    if (reading.current) {
+      setError('The photo is still being read. Press Submit again in a moment.');
+      return;
+    }
     const signedInId = technicianApi.getStoredTech()?.id;
     if (!ownerId || signedInId !== ownerId) {
       setError(
@@ -1389,99 +1361,21 @@ export function TechnicianServiceReportForm({
                 📸 On-Site Photo Proof (Before & After)
               </span>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                {/* Before Photo */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)' }}>Before Service</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    ref={beforeInputRef}
-                    style={{ display: 'none' }}
-                    onChange={(e) => handlePhotoUpload(e, 'before')}
+                {(['before', 'after'] as const).map((slot) => (
+                  <PhotoTile
+                    key={slot}
+                    slot={slot}
+                    photo={slot === 'before' ? beforePhoto : afterPhoto}
+                    state={uploads[slot].state}
+                    onPick={(file) => void choosePhoto(slot, file)}
+                    onRemove={() => {
+                      chosen.current[slot] += 1;
+                      if (slot === 'before') setBeforePhoto(null);
+                      else setAfterPhoto(null);
+                    }}
+                    onRetry={uploads[slot].retry}
                   />
-                  {beforePhoto ? (
-                    <div style={{ position: 'relative', height: '90px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border-default)' }}>
-                      <img src={beforePhoto} alt="Before Service" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      <button
-                        type="button"
-                        onClick={() => setBeforePhoto(null)}
-                        style={{ position: 'absolute', top: '4px', right: '4px', backgroundColor: 'rgba(0,0,0,0.6)', border: 'none', borderRadius: '50%', padding: '4px', color: '#fff', cursor: 'pointer' }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => beforeInputRef.current?.click()}
-                      style={{
-                        height: '90px',
-                        border: '1px dashed var(--border-default)',
-                        borderRadius: 'var(--radius-sm)',
-                        backgroundColor: 'var(--bg-surface)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '4px',
-                        cursor: 'pointer',
-                        color: 'var(--text-muted)',
-                        fontSize: '11px',
-                      }}
-                    >
-                      <Camera size={18} />
-                      <span>Snap Before</span>
-                    </button>
-                  )}
-                </div>
-
-                {/* After Photo */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <span style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)' }}>After Service</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    ref={afterInputRef}
-                    style={{ display: 'none' }}
-                    onChange={(e) => handlePhotoUpload(e, 'after')}
-                  />
-                  {afterPhoto ? (
-                    <div style={{ position: 'relative', height: '90px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', border: '1px solid var(--border-default)' }}>
-                      <img src={afterPhoto} alt="After Service" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      <button
-                        type="button"
-                        onClick={() => setAfterPhoto(null)}
-                        style={{ position: 'absolute', top: '4px', right: '4px', backgroundColor: 'rgba(0,0,0,0.6)', border: 'none', borderRadius: '50%', padding: '4px', color: '#fff', cursor: 'pointer' }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => afterInputRef.current?.click()}
-                      style={{
-                        height: '90px',
-                        border: '1px dashed var(--border-default)',
-                        borderRadius: 'var(--radius-sm)',
-                        backgroundColor: 'var(--bg-surface)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: '4px',
-                        cursor: 'pointer',
-                        color: 'var(--text-muted)',
-                        fontSize: '11px',
-                      }}
-                    >
-                      <Camera size={18} />
-                      <span>Snap After</span>
-                    </button>
-                  )}
-                </div>
+                ))}
               </div>
             </div>
 

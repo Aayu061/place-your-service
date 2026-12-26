@@ -198,6 +198,7 @@ describe('the report form', () => {
   });
 
   it('brings everything back after the form is opened again, over the job defaults', async () => {
+    vi.spyOn(media, 'compressImageFileToJpeg').mockResolvedValue(new Blob(['hi'], { type: 'image/jpeg' }));
     vi.spyOn(media, 'uploadFieldMediaFile').mockResolvedValue(LINK);
     await openForm();
     type(REP_NO, 'REP-7');
@@ -219,7 +220,7 @@ describe('the report form', () => {
     expect(container.textContent).toContain('Resumed from auto-saved draft');
     await click('2. Check');
     expect((container.querySelector('input[type="checkbox"]') as HTMLInputElement).checked).toBe(true);
-    expect(container.querySelector('img[alt="Before Service"]')!.getAttribute('src')).toBe(LINK);
+    expect(container.querySelector('img[alt="Before Service"]')!.getAttribute('src')).toBe('data:image/jpeg;base64,aGk=');
     await click('3. Outcome');
     expect((container.querySelector('select') as HTMLSelectElement).value).toBe(chosen);
     expect(container.textContent).toContain('Required Spare Parts');
@@ -577,6 +578,7 @@ describe('a stored draft that cannot be read', () => {
 describe('fix round 1', () => {
   it('ignores a photo whose upload ends after the draft was discarded', async () => {
     let finish!: (link: string) => void;
+    vi.spyOn(media, 'compressImageFileToJpeg').mockResolvedValue(new Blob(['hi'], { type: 'image/jpeg' }));
     vi.spyOn(media, 'uploadFieldMediaFile').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     await saveDraft('tech-A', 'sched-101', draft());
     await openForm();

@@ -6,6 +6,7 @@
 import { technicianApi, TechExistingReportRef, TechFieldReportPayload } from '@/services/technicianApi';
 import { ApiError } from '@/services/api/client';
 import { asChanged, deleteDraft, removeLegacyDraft, removeSent, techStore } from './reportDraftStore';
+import { Photo, PhotoError, isLocalPhoto, isUploaded, uploadPhoto, uploadedLink } from './photoUploads';
 
 export interface WaitingReport {
   technicianId: string;
@@ -209,9 +210,18 @@ async function withLease<R>(name: string, work: () => Promise<R>, busy: R): Prom
   } catch {
     return work();
   }
+  // Photos on a weak line can take longer than one lease.
+  const renew = setInterval(() => {
+    try {
+      if (held()?.owner === owner) localStorage.setItem(key, JSON.stringify({ owner, until: Date.now() + LEASE_MS }));
+    } catch {
+      /* It runs out by itself. */
+    }
+  }, LEASE_MS / 5);
   try {
     return await work();
   } finally {
+    clearInterval(renew);
     try {
       if (held()?.owner === owner) localStorage.removeItem(key);
     } catch {
@@ -372,6 +382,51 @@ export async function settleWaitingReport(
   return report ? settle(report, existing) : { kind: 'none' };
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Photos: a report carries the picture until it is uploaded, and never to the server.
+
+const PHOTO_FIELDS = [
+  ['before', 'beforePhotoUrl'],
+  ['after', 'afterPhotoUrl'],
+] as const;
+
+/** The photos of this report that are still pictures, not links. */
+export function localPhotos({ technicianId, scheduleId, payload }: WaitingReport): Photo[] {
+  return PHOTO_FIELDS.flatMap(([slot, field]) => {
+    const data = payload[field];
+    return isLocalPhoto(data) ? [{ technicianId, scheduleId, slot, data }] : [];
+  });
+}
+
+export async function photosToUpload(report: WaitingReport): Promise<Photo[]> {
+  const missing: Photo[] = [];
+  for (const photo of localPhotos(report)) if (!(await isUploaded(photo))) missing.push(photo);
+  return missing;
+}
+
+/** Picture -> link, for those that are uploaded. */
+async function linksFor(report: WaitingReport): Promise<Map<string, string>> {
+  const links = new Map<string, string>();
+  for (const photo of localPhotos(report)) {
+    const link = await uploadedLink(photo);
+    if (link) links.set(photo.data, link);
+  }
+  return links;
+}
+
+/** The report as it is posted, or null while one of its pictures has no link. */
+function withLinks(payload: TechFieldReportPayload, links: Map<string, string>): TechFieldReportPayload | null {
+  const body = { ...payload };
+  for (const [, field] of PHOTO_FIELDS) {
+    const value = body[field];
+    if (!isLocalPhoto(value)) continue;
+    const link = links.get(value);
+    if (!link) return null;
+    body[field] = link;
+  }
+  return body;
+}
+
 const statusOf = (error: unknown) => (error instanceof ApiError ? error.statusCode : 0);
 /** The server's own answer that this request will not work as it is. 408 and 429 only mean "not now". */
 const isRefusal = (status: number) => status >= 400 && status < 500 && ![401, 408, 429].includes(status);
@@ -382,16 +437,38 @@ function refusalReason(error: ApiError): string {
   return (Array.isArray(details) && details[0]?.message) || error.message;
 }
 
+const SIGNED_OUT = 'You are signed out. Sign in again, then this report can be sent.';
+
+function photoFailed(report: WaitingReport, { slot, error }: PhotoError): Promise<SendResult> {
+  const status = error.statusCode;
+  if (status === 401) return keep(report, 'signedOut', SIGNED_OUT);
+  if (isRefusal(status)) {
+    const why = error.message.replace(/\.?$/, '.');
+    const reason = `The ${slot} photo could not be uploaded: ${why} Open the job, then try again or remove the photo, and send again.`;
+    return keep(report, 'refused', reason);
+  }
+  const why =
+    navigator.onLine === false
+      ? 'there is no internet'
+      : status === 429
+        ? 'the server is busy'
+        : status >= 500
+          ? 'the server had a problem'
+          : 'no answer';
+  return keep(report, 'waiting', `The ${slot} photo could not be uploaded yet: ${why}.`);
+}
+
 /** `posted`: the error is the answer to the post itself. Only that says the server did not take the report. */
 async function failed(report: WaitingReport, error: unknown, posted: boolean): Promise<SendResult> {
+  if (error instanceof PhotoError) return photoFailed(report, error);
   const status = statusOf(error);
   const notTaken = posted ? { unsure: false, edited: false } : {};
   const tried = { postFailed: posted };
   if (status === 401) {
-    return keep(report, 'signedOut', 'You are signed out. Sign in again, then this report can be sent.', tried);
+    return keep(report, 'signedOut', SIGNED_OUT, tried);
   }
   if (status === 413) {
-    const reason = 'The report is too large to send. Open the job, add smaller photos or remove one, then send again.';
+    const reason = 'The report is too large to send. Shorten the notes, or remove a photo, then send again.';
     return keep(report, 'refused', reason, { ...tried, ...notTaken });
   }
   if (isRefusal(status)) {
@@ -408,24 +485,56 @@ async function attempt(technicianId: string, scheduleId: string, manual: boolean
   if (!manual && report.state !== 'waiting') return { kind: 'kept', report };
   let posted = false;
   try {
-    // Always ask first: an earlier try, another tab or the office may have filed it.
-    const { existingReport } = await technicianApi.getJobDetail(scheduleId);
-    if (existingReport) {
-      const latest = await read(technicianId, scheduleId);
-      return latest ? await settle(latest, existingReport) : { kind: 'none' };
+    let body: TechFieldReportPayload;
+    for (;;) {
+      // Always ask first: an earlier try, another tab or the office may have filed it.
+      const { existingReport } = await technicianApi.getJobDetail(scheduleId);
+      if (existingReport) {
+        const latest = await read(technicianId, scheduleId);
+        return latest ? await settle(latest, existingReport) : { kind: 'none' };
+      }
+      if (localPhotos(report).length) {
+        const latest: WaitingReport | null = await read(technicianId, scheduleId);
+        if (!latest) return { kind: 'none' };
+        report = latest;
+      }
+      // Missing photos first. After an upload, which can take long, everything is looked at again.
+      const missing: Photo[] = report.draftAhead ? [] : await photosToUpload(report);
+      if (missing.length) {
+        for (const photo of missing) {
+          if (!signedIn(technicianId)) return { kind: 'kept', report };
+          await uploadPhoto(photo);
+        }
+        if (!signedIn(technicianId)) return { kind: 'kept', report };
+        continue;
+      }
+      // Asking for a link is done under the sign-in of the moment too.
+      if (!signedIn(technicianId)) return { kind: 'kept', report };
+      const links = await linksFor(report);
+      // The wait was long: what is posted is the report as it is now, if it is still wanted.
+      let otherPhoto = false;
+      const marked = await change(technicianId, scheduleId, (now) => {
+        if (!now) return null;
+        if (now.draftAhead) return undefined;
+        otherPhoto = !withLinks(now.payload, links);
+        // Submitted again with another photo while we looked: that one has to be uploaded first.
+        if (otherPhoto) {
+          report = now;
+          return undefined;
+        }
+        return { ...now, state: 'waiting', reason: '', unsure: true, postFailed: false };
+      });
+      if (!marked) return { kind: 'none' };
+      if (otherPhoto) continue;
+      report = marked;
+      if (marked.draftAhead) return { kind: 'kept', report };
+      body = withLinks(marked.payload, links)!;
+      break;
     }
-    // The wait was long: what is posted is the report as it is now, if it is still wanted.
-    const marked = await change(technicianId, scheduleId, (now) => {
-      if (!now) return null;
-      return now.draftAhead ? undefined : { ...now, state: 'waiting', reason: '', unsure: true, postFailed: false };
-    });
-    if (!marked) return { kind: 'none' };
-    report = marked;
-    if (marked.draftAhead) return { kind: 'kept', report };
     // Nothing may come between this check and the post: the post takes whoever is signed in now.
     if (!signedIn(technicianId)) return { kind: 'kept', report };
     posted = true;
-    await technicianApi.submitFieldReport(report.payload);
+    await technicianApi.submitFieldReport(body);
     return await confirmed(report);
   } catch (error) {
     // Under another technician's sign-in the answer says nothing about this report.

@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/Button';
-import type { WaitingReport } from '@/utils/reportOutbox';
+import { WaitingReport, photosToUpload } from '@/utils/reportOutbox';
+import { onPhotoChange } from '@/utils/photoUploads';
 import { reportBox, touchTarget } from './reportStyles';
 
 const heading: Record<WaitingReport['state'], string> = {
@@ -9,6 +11,25 @@ const heading: Record<WaitingReport['state'], string> = {
   refused: 'Not accepted.',
   conflict: 'Not sent.',
 };
+
+/** How many of the report's photos still have to be uploaded. */
+function usePhotosWaiting(report: WaitingReport): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const look = () =>
+      void photosToUpload(report).then((photos) => {
+        if (live) setCount(photos.length);
+      });
+    look();
+    const unsubscribe = onPhotoChange(look);
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, [report]);
+  return count;
+}
 
 /** One report that is not sent: what happened to it, and what the technician can do. */
 export function WaitingReportCard({
@@ -29,6 +50,7 @@ export function WaitingReportCard({
   onRemove: () => void;
   onSignIn?: () => void;
 }) {
+  const photos = usePhotosWaiting(r);
   return (
     <div style={reportBox}>
       <div style={{ fontWeight: 800, overflowWrap: 'anywhere' }}>
@@ -40,7 +62,12 @@ export function WaitingReportCard({
         role={alert ? (r.state === 'waiting' ? 'status' : 'alert') : undefined}
         style={{ overflowWrap: 'anywhere' }}
       >
-        {sending ? (
+        {photos > 0 && r.state === 'waiting' ? (
+          <>
+            <strong>{photos === 1 ? 'Waiting for 1 photo.' : `Waiting for ${photos} photos.`}</strong>
+            {sending ? ' Keep the app open.' : ` ${r.reason} It is tried again while this app is open.`}
+          </>
+        ) : sending ? (
           <strong>Sending now. Keep the app open.</strong>
         ) : (
           <>

@@ -5,9 +5,9 @@
 import type { WaitingReport } from './reportOutbox';
 
 const DB_NAME = 'pys_tech';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 /** A new kind of record (waiting to send, jobs offline) is added here, with DB_VERSION raised by one. */
-const STORE_NAMES = ['drafts', 'outbox'] as const;
+const STORE_NAMES = ['drafts', 'outbox', 'uploads'] as const;
 export type TechStoreName = (typeof STORE_NAMES)[number];
 
 const OPEN_TIMEOUT_MS = 4000;
@@ -216,7 +216,7 @@ function toBlob(photo: string | null | undefined): string | Blob | null | undefi
   return new Blob([bytes], { type: match[1] });
 }
 
-async function toDataUrl(photo: string | Blob | null | undefined): Promise<string | null | undefined> {
+export async function toDataUrl(photo: string | Blob | null | undefined): Promise<string | null | undefined> {
   if (photo === null || photo === undefined || typeof photo === 'string') return photo;
   const bytes = new Uint8Array(await photo.arrayBuffer());
   let binary = '';
@@ -341,7 +341,7 @@ export function removeSent(
 ): Promise<WaitingReport | 'gone' | null> {
   return inOrder(async () => {
     let kept: WaitingReport | 'gone' | null = null;
-    await transactOver(['drafts', 'outbox'], 'readwrite', (tx, guard) => {
+    await transactOver(['drafts', 'outbox', 'uploads'], 'readwrite', (tx, guard) => {
       const outbox = tx.objectStore('outbox');
       const request = outbox.get([technicianId, scheduleId]);
       request.onsuccess = () =>
@@ -357,6 +357,7 @@ export function removeSent(
             return;
           }
           tx.objectStore('drafts').delete([technicianId, scheduleId]);
+          tx.objectStore('uploads').delete(uploadsOf(technicianId, scheduleId));
           outbox.delete([technicianId, scheduleId]);
         });
       return request;
@@ -364,6 +365,12 @@ export function removeSent(
     if (!kept || kept === 'gone') noteSaved(true, technicianId, scheduleId);
     return kept;
   });
+}
+
+/** For what arrives after its form has closed. It counts as a change that was not submitted. */
+export async function addToDraft(technicianId: string, scheduleId: string, fields: ReportDraft): Promise<void> {
+  const stored = await loadDraft(technicianId, scheduleId).catch(() => null);
+  await saveDraft(technicianId, scheduleId, { ...stored?.draft, ...fields }, { unsubmitted: true }).catch(() => {});
 }
 
 export async function loadDraft(
@@ -375,8 +382,15 @@ export async function loadDraft(
   return { draft: await fromStored(record.value), savedAt: record.savedAt };
 }
 
+/** What is known about the uploaded photos of one job: records `<job>|...`. */
+const uploadsOf = (technicianId: string, scheduleId: string) =>
+  IDBKeyRange.bound([technicianId, `${scheduleId}|`], [technicianId, `${scheduleId}|\uffff`]);
+
 export async function deleteDraft(technicianId: string, scheduleId: string): Promise<void> {
-  await techStore('drafts').delete(technicianId, scheduleId);
+  await inOrder(async () => {
+    await removeRecord('drafts', technicianId, scheduleId);
+    await transact('uploads', 'readwrite', (s) => s.delete(uploadsOf(technicianId, scheduleId)));
+  });
   noteSaved(true, technicianId, scheduleId);
 }
 
@@ -396,6 +410,10 @@ export function deleteExpiredDrafts(): Promise<void> {
       if (await readRecord('outbox', record.technicianId, record.id)) continue;
       await removeRecord('drafts', record.technicianId, record.id);
       noteSaved(true, record.technicianId, record.id);
+    }
+    const uploads = await transact<TechRecord<unknown>[]>('uploads', 'readonly', (s) => s.getAll());
+    for (const record of uploads.filter(isExpired)) {
+      await removeRecord('uploads', record.technicianId, record.id);
     }
   });
 }

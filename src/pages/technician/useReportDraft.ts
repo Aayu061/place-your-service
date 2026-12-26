@@ -228,10 +228,12 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
         if (technicianId) void markChanged(technicianId, scheduleId).catch(() => {});
       }
     }
+    // A photo is on the phone from the moment it is chosen: no delay for it.
+    const photo = fields.beforePhoto !== latest.current.beforePhoto || fields.afterPhoto !== latest.current.afterPhoto;
     latest.current = fields;
     clearTimeout(timer.current);
     if (!ready || !active.current || (handled.current && same(fields, handled.current))) return;
-    timer.current = setTimeout(() => void flush(), SAVE_DELAY_MS);
+    timer.current = setTimeout(() => void flush(), photo ? 0 : SAVE_DELAY_MS);
   }, [fields, ready, flush, technicianId, scheduleId]);
 
   // The phone may close the page or the technician may leave the form before the wait is over.
