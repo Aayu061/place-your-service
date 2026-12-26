@@ -533,7 +533,7 @@ export function TechnicianLogin({ onLoginSuccess, onSwitchToAdmin }: TechnicianL
                 justifyContent: 'center',
                 gap: '6px',
                 fontSize: '14px',
-                color: '#15703a',
+                color: 'var(--tech-green)',
                 fontWeight: 600,
                 textDecoration: 'none',
                 padding: '6px',

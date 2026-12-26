@@ -119,7 +119,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'COMPLETED':
-        return { label: 'Completed', bg: 'rgba(34, 197, 94, 0.12)', text: '#15703a', border: 'rgba(34, 197, 94, 0.25)' };
+        return { label: 'Completed', bg: 'rgba(34, 197, 94, 0.12)', text: 'var(--tech-green)', border: 'rgba(34, 197, 94, 0.25)' };
       case 'IN_PROGRESS':
         return { label: 'Working On-Site', bg: 'rgba(245, 158, 11, 0.15)', text: '#b45309', border: 'rgba(245, 158, 11, 0.3)' };
       case 'EN_ROUTE':
@@ -223,10 +223,10 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
               textAlign: 'center',
             }}
           >
-            <span style={{ fontSize: '14px', textTransform: 'uppercase', fontWeight: 700, color: 'var(--color-success-text, #15703a)' }}>
+            <span style={{ fontSize: '14px', textTransform: 'uppercase', fontWeight: 700, color: 'var(--color-success-text, var(--tech-green))' }}>
               Done
             </span>
-            <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--color-success-text, #15703a)', margin: '2px 0 0 0' }}>
+            <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--color-success-text, var(--tech-green))', margin: '2px 0 0 0' }}>
               {completedCount}
             </p>
           </div>
@@ -644,7 +644,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                             display: 'flex',
                             alignItems: 'center',
                             gap: '3px',
-                            color: isCurrent ? 'var(--color-brand)' : isPast ? '#15703a' : 'var(--text-muted)',
+                            color: isCurrent ? 'var(--color-brand)' : isPast ? 'var(--tech-green)' : 'var(--text-muted)',
                             fontWeight: isCurrent ? 700 : isPast ? 600 : 500,
                           }}
                         >
@@ -677,7 +677,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         borderRadius: 'var(--radius-md)',
                         backgroundColor: 'var(--bg-surface-subtle)',
                         border: '1px solid var(--border-default)',
-                        color: '#15703a',
+                        color: 'var(--tech-green)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -705,7 +705,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         borderRadius: 'var(--radius-md)',
                         backgroundColor: 'rgba(34, 197, 94, 0.08)',
                         border: '1px solid rgba(34, 197, 94, 0.25)',
-                        color: '#15703a',
+                        color: 'var(--tech-green)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -773,7 +773,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         borderRadius: 'var(--radius-md)',
                         backgroundColor: 'var(--color-success-bg, rgba(34, 197, 94, 0.1))',
                         border: '1px solid var(--color-success-border, rgba(34, 197, 94, 0.2))',
-                        color: 'var(--color-success-text, #15703a)',
+                        color: 'var(--color-success-text, var(--tech-green))',
                         fontWeight: 700,
                         fontSize: 'var(--text-xs)',
                         display: 'flex',

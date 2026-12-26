@@ -189,8 +189,8 @@ export function TechnicianAnalytics() {
               </div>
 
               <div style={{ textAlign: 'center', padding: '8px', backgroundColor: 'rgba(34, 197, 94, 0.08)', borderRadius: 'var(--radius-md)', border: '1px solid rgba(34, 197, 94, 0.2)' }}>
-                <span style={{ fontSize: '14px', color: '#15703a', textTransform: 'uppercase', fontWeight: 600 }}>Done</span>
-                <p style={{ fontSize: 'var(--text-base)', fontWeight: 800, margin: '2px 0 0 0', color: '#15703a' }}>
+                <span style={{ fontSize: '14px', color: 'var(--tech-green)', textTransform: 'uppercase', fontWeight: 600 }}>Done</span>
+                <p style={{ fontSize: 'var(--text-base)', fontWeight: 800, margin: '2px 0 0 0', color: 'var(--tech-green)' }}>
                   {analytics.today.completed}
                 </p>
               </div>
@@ -251,7 +251,7 @@ export function TechnicianAnalytics() {
                 <FileCheck size={14} />
                 <span style={{ fontSize: '14px', fontWeight: 600 }}>Customer Sign-Off</span>
               </div>
-              <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: '#15703a', margin: '4px 0 0 0' }}>
+              <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--tech-green)', margin: '4px 0 0 0' }}>
                 {analytics.weekly.customerSignOffRatePercent}%
               </p>
               <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Signed digital reports</span>

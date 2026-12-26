@@ -189,7 +189,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
             border: '1px solid var(--border-default)',
           }}
         >
-          <Phone size={16} style={{ color: '#15703a' }} />
+          <Phone size={16} style={{ color: 'var(--tech-green)' }} />
           <div>
             <span style={{ fontSize: '14px', color: 'var(--text-muted)', display: 'block' }}>Registered Mobile</span>
             <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{profile?.phone || 'Not available'}</span>

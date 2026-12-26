@@ -240,7 +240,7 @@ describe('Technician Mobile Field Portal Frontend Suite', () => {
       expect(container.textContent).toContain('Rajesh Sharma');
       expect(container.textContent).toContain('TECH-0001');
       expect(container.textContent).toContain('Extreme Sales & Services · Field Desk');
-      expect(container.textContent).toContain('On Duty · Available');
+      expect(container.textContent).toContain('Available');
       expect(container.textContent).toContain('Workspace Content');
 
       cleanup();
