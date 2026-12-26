@@ -18,7 +18,7 @@ import {
   getBreakdownCategoryLabel,
 } from '@/domain/breakdownTypes';
 import { SignaturePad } from './SignaturePad';
-import { ReportDraft } from '@/utils/reportDraftStore';
+import { ReportDraft, loadDraft } from '@/utils/reportDraftStore';
 import { useReportDraft } from './useReportDraft';
 import { DraftNotice } from './DraftNotice';
 import {
@@ -249,13 +249,24 @@ export function TechnicianServiceReportForm({
   } = useReportDraft(scheduleId, draftFields, applyDraft);
 
   const leftRef = useRef(false);
+  /** False once the form is closed: its late answer must not touch the draft of the one opened after it. */
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
   const onSuccessRef = useRef(onSuccess);
   onSuccessRef.current = onSuccess;
   /** The server has the report: drop the draft and go back, once. */
-  const leave = useCallback(async () => {
-    if (leftRef.current) return;
+  const leave = useCallback(async (givenUp = false) => {
+    if (leftRef.current || !aliveRef.current) return;
+    // The report was given up and still arrived: whatever draft there is now was written afterwards.
+    const newer = givenUp && ownerId ? await loadDraft(ownerId, scheduleId).catch(() => null) : null;
+    if (leftRef.current || !aliveRef.current) return;
     // Typed after what was sent (after a Discard, say): leaving would delete it.
-    if (hasUnsubmitted()) {
+    if (newer || hasUnsubmitted()) {
       setError(
         'The office already received the report you sent before. What you typed since was not sent. Call the office.',
       );
@@ -266,7 +277,7 @@ export function TechnicianServiceReportForm({
     discards.current += 1;
     await finish();
     onSuccessRef.current();
-  }, [finish, hasUnsubmitted]);
+  }, [finish, hasUnsubmitted, ownerId, scheduleId]);
 
   // This job's report waiting to send is shown here (the portal leaves it out of its list), and it may be sent,
   // or refused, while this form is open.
@@ -279,7 +290,7 @@ export function TechnicianServiceReportForm({
       if (event.type === 'changed') show();
       else if (event.scheduleId !== scheduleId) return;
       else if (event.type === 'sending') setIsSending(event.active);
-      else void leave();
+      else void leave(event.givenUp);
     });
   }, [scheduleId, leave, ownerId]);
 
@@ -566,7 +577,7 @@ export function TechnicianServiceReportForm({
       await queueReport(ownerId, payload, job.customers?.name || '');
       const result = await sendReport(ownerId, scheduleId, { manual: true });
       if (result.kind === 'sent') {
-        await leave();
+        await leave(result.givenUp);
       } else if (result.kind === 'none') {
         // Nothing left to send. Unless it was discarded here, only the server can say what became of it.
         if (discarded !== discards.current) return;

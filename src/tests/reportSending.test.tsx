@@ -1124,6 +1124,33 @@ describe('after the report was sent or could not be', () => {
     expect(await draftNumber()).toBe('REP-8');
   });
 
+  it.each([
+    ['typed again', true],
+    ['only discarded', false],
+  ])('discarded, then the job is opened again while the old one is posted: %s', async (_name, typedAgain) => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await openForm();
+    let answer!: () => void;
+    post.mockReturnValueOnce(new Promise((resolve) => { answer = () => resolve({ id: 'r1', reportNumber: 'REP-7' }); }));
+    await submitForm();
+    await click('Discard Draft');
+    await click('Yes, discard');
+    if (typedAgain) await edit('REP-8', 'REP-1');
+    await flush(600);
+    await unmount();
+    await openForm();
+    await act(async () => answer());
+    await flush(600);
+
+    if (!typedAgain) {
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('The office already received the report you sent before.');
+    expect(await draftNumber()).toBe('REP-8');
+  });
+
   it('Submit on a job that did not load says why nothing is sent', async () => {
     await saveDraft('tech-A', 'sched-101', complete);
     getJob.mockRejectedValueOnce(noNetwork());

@@ -29,7 +29,8 @@ export interface WaitingReport {
 }
 
 export type SendResult =
-  | { kind: 'sent' }
+  /** `givenUp`: the technician had removed it from the phone while it was on its way. */
+  | { kind: 'sent'; givenUp?: boolean }
   /** Another tab, or an earlier call, is sending it now. */
   | { kind: 'busy' }
   /** Nothing left to send. */
@@ -39,7 +40,7 @@ export type SendResult =
 export type OutboxEvent =
   | { type: 'changed' }
   | { type: 'sending'; scheduleId: string; active: boolean }
-  | { type: 'sent'; scheduleId: string; reportNumber: string };
+  | { type: 'sent'; scheduleId: string; reportNumber: string; givenUp?: boolean };
 
 const listeners = new Set<(event: OutboxEvent) => void>();
 export function onOutboxChange(listener: (event: OutboxEvent) => void): () => void {
@@ -235,9 +236,9 @@ const signedIn = (technicianId: string) => technicianApi.getStoredTech()?.id ===
 async function confirmed(sent: WaitingReport): Promise<SendResult> {
   const { technicianId, scheduleId } = sent;
   const isSent = (now: WaitingReport) => !now.draftAhead && samePayload(now.payload, sent.payload);
-  const done = (): SendResult => {
-    tell({ type: 'sent', scheduleId, reportNumber: sent.payload.manualReportNumber });
-    return { kind: 'sent' };
+  const done = (givenUp = false): SendResult => {
+    tell({ type: 'sent', scheduleId, reportNumber: sent.payload.manualReportNumber, givenUp });
+    return { kind: 'sent', givenUp };
   };
   // Edited or submitted again while this one was on its way: that is not on the server.
   const stays = (now: WaitingReport) => keep(now, 'conflict', earlierCopy(sent));
@@ -249,6 +250,10 @@ async function confirmed(sent: WaitingReport): Promise<SendResult> {
   } else {
     try {
       const left = await removeSent(technicianId, scheduleId, isSent);
+      if (left === 'gone') {
+        tell({ type: 'changed' });
+        return done(true);
+      }
       if (left) return stays(left);
     } catch {
       // Nothing was removed: the record left behind finishes the job next time.

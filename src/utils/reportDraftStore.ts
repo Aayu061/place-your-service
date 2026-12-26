@@ -331,15 +331,16 @@ const writeAhead = (record: TechRecord<StoredDraft>) =>
 
 /**
  * The server has the report: its draft and its waiting record go in one step. Resolves with the record when it
- * has to stay, because `isSent` says it is not (only) what the server has; then the draft stays too.
+ * has to stay, because `isSent` says it is not (only) what the server has; then the draft stays too. 'gone':
+ * there is no record any more, it had been given up.
  */
 export function removeSent(
   technicianId: string,
   scheduleId: string,
   isSent: (report: WaitingReport) => boolean,
-): Promise<WaitingReport | null> {
+): Promise<WaitingReport | 'gone' | null> {
   return inOrder(async () => {
-    let kept: WaitingReport | null = null;
+    let kept: WaitingReport | 'gone' | null = null;
     await transactOver(['drafts', 'outbox'], 'readwrite', (tx, guard) => {
       const outbox = tx.objectStore('outbox');
       const request = outbox.get([technicianId, scheduleId]);
@@ -347,7 +348,10 @@ export function removeSent(
         guard(() => {
           const waiting = (request.result as TechRecord<WaitingReport> | undefined)?.value;
           // Given up while it was on its way: whatever is on the phone now was written afterwards.
-          if (!waiting) return;
+          if (!waiting) {
+            kept = 'gone';
+            return;
+          }
           if (!isSent(waiting)) {
             kept = waiting;
             return;
@@ -357,7 +361,7 @@ export function removeSent(
         });
       return request;
     });
-    if (!kept) noteSaved(true, technicianId, scheduleId);
+    if (!kept || kept === 'gone') noteSaved(true, technicianId, scheduleId);
     return kept;
   });
 }
