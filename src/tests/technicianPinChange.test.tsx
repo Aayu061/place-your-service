@@ -106,7 +106,8 @@ describe('Technician forced PIN change', () => {
 
     expect(updatePin).toHaveBeenCalledWith('1234', '582941');
     expect(setSession).toHaveBeenCalledWith('pys_tech_full', tech, true);
-    expect(onLoginSuccess).toHaveBeenCalledTimes(1);
+    // "Saved" is shown for a moment first.
+    await vi.waitFor(() => expect(onLoginSuccess).toHaveBeenCalledTimes(1), { timeout: 2000 });
     cleanup();
   });
 

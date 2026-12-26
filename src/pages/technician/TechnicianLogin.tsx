@@ -4,6 +4,7 @@ import { technicianApi, type TechUser } from '@/services/technicianApi';
 import { getApiErrorMessage } from '@/services/api/client';
 import { checkNewTechPin, storeTokenAfterPinChange } from './pinRules';
 import { mainButton } from './reportStyles';
+import { SaveButton } from './SaveButton';
 import './tech.css';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 
@@ -32,6 +33,8 @@ const pinInputStyle: React.CSSProperties = {
   boxSizing: 'border-box',
 };
 
+const SAVED_MS = 700;
+
 /**
  * Shown after a login with a default or admin-set PIN: the technician must choose their own
  * 6-digit PIN before the portal opens. Uses the short-lived token from that login.
@@ -49,6 +52,9 @@ export function SetNewPinStep({
   const [confirmPin, setConfirmPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const next = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(next.current), []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,7 +72,9 @@ export function SetNewPinStep({
       setSaving(true);
       const result = (await technicianApi.updatePin(pending.oldPin, newPin)) as { updated: boolean; token?: string };
       storeTokenAfterPinChange(result?.token, pending.technician, pending.rememberMe);
-      onDone();
+      setSaved(true);
+      // Long enough to be seen before the portal opens.
+      next.current = setTimeout(onDone, SAVED_MS);
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'Could not save your new PIN. Please try again.'));
     } finally {
@@ -130,9 +138,9 @@ export function SetNewPinStep({
         />
       </label>
 
-      <button
-        type="submit"
-        disabled={saving}
+      <SaveButton
+        state={saved ? 'saved' : saving ? 'saving' : 'idle'}
+        label="Save new PIN and continue"
         style={{
           width: '100%',
           padding: '12px 16px',
@@ -141,13 +149,10 @@ export function SetNewPinStep({
           color: '#ffffff',
           fontWeight: 700,
           border: 'none',
-          cursor: saving ? 'not-allowed' : 'pointer',
           opacity: saving ? 0.6 : 1,
           ...mainButton,
         }}
-      >
-        {saving ? 'Saving...' : 'Save new PIN and continue'}
-      </button>
+      />
       <button
         type="button"
         onClick={onCancel}

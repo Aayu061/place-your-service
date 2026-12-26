@@ -4,6 +4,7 @@ import { technicianApi } from '@/services/technicianApi';
 import { getApiErrorMessage } from '@/services/api/client';
 import { checkNewTechPin, storeTokenAfterPinChange } from './pinRules';
 import { mainButton } from './reportStyles';
+import { SaveButton } from './SaveButton';
 
 export interface TechnicianProfileProps {
   onLogout: () => void;
@@ -18,6 +19,12 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
   const [pinUpdating, setPinUpdating] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinSuccess, setPinSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pinSuccess) return;
+    const timer = setTimeout(() => setPinSuccess(null), 4000);
+    return () => clearTimeout(timer);
+  }, [pinSuccess]);
 
   const handleUpdatePin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -303,9 +310,9 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
             }}
           />
         </div>
-        <button
-          type="submit"
-          disabled={pinUpdating}
+        <SaveButton
+          state={pinUpdating ? 'saving' : pinSuccess ? 'saved' : 'idle'}
+          label="Update Field PIN"
           style={{
             padding: '9px 14px',
             borderRadius: 'var(--radius-md)',
@@ -313,12 +320,9 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
             backgroundColor: 'var(--color-brand)',
             color: '#ffffff',
             fontWeight: 700,
-            cursor: pinUpdating ? 'wait' : 'pointer',
             ...mainButton,
           }}
-        >
-          {pinUpdating ? 'Updating PIN...' : 'Update Field PIN'}
-        </button>
+        />
       </form>
 
       {/* Logout Action */}
