@@ -12,15 +12,23 @@ import { listingsService, sellerListingActor } from '../../services/marketplace/
 import { SELLER_USER_ENTITY } from '../../services/marketplace/sellerUsers.service.js';
 import { logger } from '../../utils/logger.js';
 import { sellerPasswordSchema } from '../../validators/sellerPortal.validator.js';
+import { sellerChangeRequestSchema, sellerChangeRequestsQuerySchema } from '../../validators/seller.validator.js';
 import {
   enquiryLineParamSchema,
+  notificationIdParamSchema,
   productIdParamSchema,
   productPhotoUploadSchema,
+  sellerActivityQuerySchema,
   sellerEnquiriesQuerySchema,
   sellerEnquiryCloseSchema,
   sellerEnquiryQuoteSchema,
+  sellerNotificationsQuerySchema,
+  sellerNotificationsReadSchema,
 } from '../../validators/ess.validator.js';
 import { enquiriesService, type SellerEnquiryTab } from '../../services/marketplace/enquiries.service.js';
+import { sellerActivityService } from '../../services/marketplace/sellerActivity.service.js';
+import { sellerChangeRequestsService } from '../../services/marketplace/sellerChangeRequests.service.js';
+import { sellerNotificationsService } from '../../services/marketplace/sellerNotifications.service.js';
 import {
   revisionIdParamSchema,
   sellerChangeDraftSchema,
@@ -299,8 +307,84 @@ essSellerRouter.post(
   wrap(async (req, res) => sendSuccess(res, await enquiriesService.closeEnquiry(actorOf(req), scopeOf(req), String(req.params.lineId), req.body))),
 );
 
+/* ------------------------------------------------------------------ R2.4: activity */
+
+/* What was done on the seller's account. Read only, so a seller that is not ACTIVE may read it too. */
+essSellerRouter.get(
+  '/activity',
+  seller,
+  validate({ query: sellerActivityQuerySchema }),
+  wrap(async (req, res) => {
+    const { page } = req.query as unknown as { page: number };
+    return sendSuccess(res, await sellerActivityService.listSellerActivity(req.sellerActor!, page));
+  }),
+);
+
+/* ------------------------------------------------------------------ R2.4: messages and Home counts */
+
+/* Read state is shared by the seller's users. Marking is a write, so a seller that is not ACTIVE may only read. */
+essSellerRouter.get(
+  '/notifications',
+  seller,
+  validate({ query: sellerNotificationsQuerySchema }),
+  wrap(async (req, res) => {
+    const { page } = req.query as unknown as { page: number };
+    return sendSuccess(res, await sellerNotificationsService.listMessages(scopeOf(req), page));
+  }),
+);
+
+essSellerRouter.post(
+  '/notifications/read',
+  seller,
+  validate({ body: sellerNotificationsReadSchema }),
+  wrap(async (req, res) => sendSuccess(res, await sellerNotificationsService.markManyRead(req.sellerActor!, req.body.ids))),
+);
+
+essSellerRouter.post(
+  '/notifications/:id/read',
+  seller,
+  validate({ params: notificationIdParamSchema }),
+  wrap(async (req, res) => sendSuccess(res, await sellerNotificationsService.markRead(req.sellerActor!, id(req)))),
+);
+
 essSellerRouter.get(
   '/overview',
   seller,
-  wrap(async (req, res) => sendSuccess(res, { enquiries: await enquiriesService.sellerEnquiryCounts(scopeOf(req)) })),
+  wrap(async (req, res) => {
+    const scope = scopeOf(req);
+    const [enquiries, listings, unread] = await Promise.all([
+      enquiriesService.sellerEnquiryCounts(scope),
+      listingsService.sellerListingCounts(scope),
+      sellerNotificationsService.unreadCount(scope),
+    ]);
+    return sendSuccess(res, { enquiries, listings, unread });
+  }),
+);
+
+/* ------------------------------------------------------------------ R2.4: company details and change requests */
+
+/* Readable by every seller user, also while not active. Only the OWNER of an ACTIVE seller may send a request. */
+essSellerRouter.get(
+  '/company',
+  seller,
+  wrap(async (req, res) => sendSuccess(res, await sellerChangeRequestsService.getCompany(req.sellerActor!))),
+);
+
+essSellerRouter.get(
+  '/change-requests',
+  seller,
+  validate({ query: sellerChangeRequestsQuerySchema }),
+  wrap(async (req, res) => {
+    const { page } = req.query as unknown as { page: number };
+    return sendSuccess(res, await sellerChangeRequestsService.listChangeRequests(scopeOf(req), page));
+  }),
+);
+
+essSellerRouter.post(
+  '/change-requests',
+  requireSellerUser({ ownerOnly: true }),
+  validate({ body: sellerChangeRequestSchema }),
+  wrap(async (req, res) =>
+    sendSuccess(res, { request: await sellerChangeRequestsService.createChangeRequest(req.sellerActor!, req.body.changes) }, 201),
+  ),
 );

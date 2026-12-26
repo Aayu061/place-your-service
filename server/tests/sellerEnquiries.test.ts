@@ -17,7 +17,7 @@ vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 const ROOT = '/api/v1/ess/seller';
 const SUSPENDED_TEXT = 'Your seller account is suspended. Customer details are not available.';
 const LINE_KEYS = [
-  'closeReason', 'customer', 'intakeNumber', 'late', 'lineId', 'listedPrice', 'notes', 'priceDueAt', 'productId', 'productName',
+  'closeReason', 'customer', 'customerRemoved', 'intakeNumber', 'late', 'lineId', 'listedPrice', 'notes', 'priceDueAt', 'productId', 'productName',
   'quantity', 'quote', 'receivedAt', 'sentAt', 'status',
 ];
 const CUSTOMER_KEYS = ['area', 'city', 'message', 'name', 'phone', 'pincode'];
@@ -50,7 +50,7 @@ function addLine(id: string, over: Row = {}, intakeOver: Row = {}): Row {
     id, intake_id: i.id, line_no: 1, item_type: 'PRODUCT', product_id: 'acme-split-15', seller_id: 'sel-1', item_name: `AC ${id}`,
     quantity: 1, notes: null, line_status: 'QUOTE_PENDING', price_snapshot: { total: 39000 }, quote_total: null, quote_note: null,
     quoted_at: null, quoted_by: null, quoted_via: null, seller_notified_at: '2026-12-04T07:00:00+00:00', seller_notified_by: null,
-    close_reason: null, close_note: null, created_at: '2026-12-04T05:00:00Z', intake: i, ...over,
+    close_reason: null, close_note: null, customer_removed_at: null, customer_removed_by: null, created_at: '2026-12-04T05:00:00Z', intake: i, ...over,
   };
   fake.db.web_intake_items.push(row);
   return row;
@@ -134,7 +134,7 @@ describe('GET /enquiries: which fields', () => {
       lineId: 'l1', intakeNumber: 'WEB-l1', receivedAt: '2026-12-04T05:00:00Z', sentAt: '2026-12-04T07:00:00+00:00',
       productId: 'acme-split-15', productName: 'AC l1', quantity: 2, notes: 'Installation needed', status: 'QUOTED', listedPrice: 39000,
       quote: { total: 40000, note: 'Fitting extra', at: '2026-12-05T05:00:00+00:00', via: 'STAFF' },
-      priceDueAt: null, late: false, closeReason: null,
+      priceDueAt: null, late: false, closeReason: null, customerRemoved: false,
       customer: { name: 'Priya Shah', phone: '9820011122', area: 'Chembur', city: 'Mumbai', pincode: '400071', message: 'Call after 6 pm' },
     });
   });
@@ -168,6 +168,8 @@ describe('GET /enquiries: which fields', () => {
     await get('/enquiries');
     await get('/overview');
     expect(selects).toHaveLength(2);
+    // without this column a removed customer would silently show again
+    expect(selects[0]).toContain('customer_removed_at');
     for (const s of selects) {
       expect(s).not.toMatch(/tracking_code|landmark|close_note|_by\b|\*/);
       // without !inner PostgREST keeps a line whose enquiry is not approved (the fake database would not)
@@ -234,7 +236,7 @@ describe('GET /overview', () => {
     const res = await get('/overview?sellerId=sel-5');
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.body.data).toEqual({ enquiries: { waiting: 3, overdue: 1, escalated: 1 } });
+    expect(res.body.data).toEqual({ enquiries: { waiting: 3, overdue: 1, escalated: 1 }, listings: { live: 1, waiting: 0, drafts: 0 }, unread: 0 });
   });
 });
 
@@ -253,7 +255,12 @@ describe('a seller that is not ACTIVE', () => {
     }
     const overview = await get('/overview', token);
     expect(overview.status).toBe(200);
-    expect(overview.body.data).toEqual({ enquiries: { waiting: 1, overdue: expect.any(Number), escalated: expect.any(Number) } });
+    expect(overview.body.data).toEqual({
+      enquiries: { waiting: 1, overdue: expect.any(Number), escalated: expect.any(Number) },
+      // only the suspended seller has a live product in the fixtures; pending and rejected have none
+      listings: { live: sellerId === 'sel-2' ? 1 : 0, waiting: 0, drafts: 0 },
+      unread: 0,
+    });
     expect(overview.text).not.toContain('Priya');
   });
 
@@ -535,5 +542,176 @@ describe('POST price and close: what is out of reach', () => {
     const both = [['SELLER', { kind: 'SELLER', sellerId: 'sel-1' }], ['STAFF', { kind: 'ALL' }]];
     expect(who(quoted)).toEqual(both);
     expect(who(closed)).toEqual(both);
+  });
+});
+
+/* ------------------------------------------------------------------ R2.4 Task 6: remove the customer details */
+
+const OPEN_TEXT = "Close this seller's other lines of this enquiry first.";
+const NOT_PASSED = 'This enquiry was not passed to a seller.';
+/** Every piece of the customer in the fixtures, and the free text of the removed lines. */
+const SECRETS = [
+  'Priya', 'Shah', '9820011122', 'priya@example.com', '12 Palm Road', 'Chembur', '400071', 'Near the temple', 'Call after 6 pm',
+  'LINE-NOTE', 'QUOTE-NOTE',
+];
+const remove = (id: string) => staffPost(`/enquiries/${id}/remove-customer`, {});
+const sameEnquiry = (id: string, lineId: string, over: Row = {}) => addLine(lineId, { intake_id: `intake-${id}`, intake: intake(id), ...over });
+const sold: Row = { line_status: 'FULFILLED', notes: 'LINE-NOTE', quote_total: 40000, quote_note: 'QUOTE-NOTE', quoted_at: '2026-12-05T05:00:00+00:00', quoted_via: 'SELLER' };
+const removalRows = () => (fake.db.activity_logs as Row[]).filter((a) => a.action === 'ESS_ENQUIRY_CUSTOMER_REMOVED');
+
+describe('POST admin /enquiries/:lineId/remove-customer', () => {
+  it('SOLD: every line of the same seller in the same enquiry is stamped; the seller gets customer, notes and quote.note null and customerRemoved true', async () => {
+    addLine('a', sold);
+    sameEnquiry('a', 'b', { ...sold, line_no: 2 });
+    sameEnquiry('a', 'lost', { ...sold, line_no: 3, line_status: 'CANCELLED', close_reason: 'OTHER' });
+    sameEnquiry('a', 'never-sent', { ...sold, line_no: 4, line_status: 'CANCELLED', close_reason: 'OTHER', seller_notified_at: null });
+    addLine('elsewhere', sold);
+    const res = await remove('b');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(Object.keys(res.body.data).sort()).toEqual(['lineId', 'lineIds', 'removedAt']);
+    expect(res.body.data).toMatchObject({ lineId: 'b', removedAt: new Date().toISOString() });
+    expect([...res.body.data.lineIds].sort()).toEqual(['a', 'b', 'lost', 'never-sent']);
+    for (const id of ['a', 'b', 'lost', 'never-sent']) {
+      expect(row(id), id).toMatchObject({ customer_removed_at: res.body.data.removedAt, customer_removed_by: 'u-ess' });
+    }
+    expect(row('elsewhere').customer_removed_at ?? null).toBeNull();
+    // the stored data stays: ESS keeps its copy
+    expect(row('a')).toMatchObject({ notes: 'LINE-NOTE', quote_note: 'QUOTE-NOTE', line_status: 'FULFILLED' });
+    expect(row('a').intake.contact_phone).toBe('9820011122');
+
+    row('elsewhere').line_status = 'CANCELLED'; // keeps the other enquiry out of the text checks below
+    row('elsewhere').intake = intake('elsewhere', { contact_name: 'X', contact_phone: '1', message: null, area: null, pincode: null });
+    row('elsewhere').notes = row('elsewhere').quote_note = null;
+    const closed = await get('/enquiries?tab=closed');
+    for (const s of SECRETS) expect(closed.text, s).not.toContain(s);
+    const by = Object.fromEntries(closed.body.data.enquiries.map((e: Row) => [e.lineId, e]));
+    for (const id of ['a', 'b', 'lost']) {
+      expect(Object.keys(by[id]).sort()).toEqual(LINE_KEYS);
+      expect(by[id], id).toMatchObject({ customer: null, notes: null, quote: { total: 40000, note: null }, customerRemoved: true });
+    }
+    expect(by.elsewhere.customerRemoved).toBe(false);
+    expect(by['never-sent']).toBeUndefined();
+  });
+
+  it('no seller answer holds the customer afterwards: every tab, quote, close, overview, activity, messages', async () => {
+    addLine('a', sold);
+    expect((await remove('a')).status).toBe(200);
+    const answers = [
+      ...(await Promise.all(['waiting', 'sent', 'closed'].map((tab) => get(`/enquiries?tab=${tab}`)))),
+      await quote('a', { total: 41000, expectedQuotedAt: row('a').quoted_at }),
+      await close('a', { result: 'SOLD' }),
+      await close('a', { result: 'NOT_TAKEN', reason: 'OTHER', note: 'x' }),
+      await get('/overview'),
+      await get('/activity'),
+      await get('/notifications'),
+    ];
+    expect(answers.map((a) => a.status)).toEqual([200, 200, 200, 409, 409, 409, 200, 200, 200]);
+    for (const a of answers) for (const s of SECRETS) expect(a.text, s).not.toContain(s);
+  });
+
+  it("another seller's line in the same enquiry is not touched", async () => {
+    addLine('a', sold);
+    sameEnquiry('a', 'rival', { seller_id: 'sel-5', line_status: 'QUOTE_PENDING' });
+    const res = await remove('a');
+    expect(res.status).toBe(200);
+    expect(res.body.data.lineIds).toEqual(['a']);
+    expect(row('rival').customer_removed_at ?? null).toBeNull();
+    const [line] = (await get('/enquiries', TOKENS.otherSeller)).body.data.enquiries;
+    expect(line).toMatchObject({ lineId: 'rival', customerRemoved: false, customer: { phone: '9820011122' } });
+  });
+
+  it.each(['QUOTE_PENDING', 'QUOTED'])('an open line (%s) of this seller in this enquiry -> 409, nothing written', async (status) => {
+    addLine('a', sold);
+    sameEnquiry('a', 'open', { line_status: status, seller_notified_at: null });
+    const before = written();
+    for (const id of ['a', 'open']) {
+      const res = await remove(id);
+      expect(res.status, id).toBe(409);
+      expect(res.body.error.message, id).toBe(OPEN_TEXT);
+    }
+    expect(written()).toEqual(before);
+  });
+
+  it('a second call returns the first time and writes no second activity row', async () => {
+    addLine('a', sold);
+    sameEnquiry('a', 'b', sold);
+    const first = await remove('a');
+    later(90);
+    const again = await remove('b');
+    expect(again.status).toBe(200);
+    expect(again.body.data).toMatchObject({ lineId: 'b', removedAt: first.body.data.removedAt });
+    expect([...again.body.data.lineIds].sort()).toEqual(['a', 'b']);
+    expect(row('b').customer_removed_at).toBe(first.body.data.removedAt);
+    expect(removalRows()).toHaveLength(1);
+  });
+
+  it("ESS's own line, or no line of this seller was ever handed over -> 409", async () => {
+    addLine('ess', { ...sold, seller_id: 'sel-ess' });
+    addLine('direct', { ...sold, seller_notified_at: null });
+    const before = written();
+    for (const id of ['ess', 'direct']) {
+      const res = await remove(id);
+      expect(res.status, id).toBe(409);
+      expect(res.body.error.message, id).toBe(NOT_PASSED);
+    }
+    expect(written()).toEqual(before);
+  });
+
+  it('unknown and service lines are 404, an unapproved enquiry 409', async () => {
+    addLine('service', { ...sold, item_type: 'SERVICE' });
+    addLine('unapproved', sold, { status: 'PENDING_REVIEW' });
+    expect((await remove('nope')).status).toBe(404);
+    expect((await remove('service')).status).toBe(404);
+    expect((await remove('unapproved')).status).toBe(409);
+  });
+
+  it('activity ESS_ENQUIRY_CUSTOMER_REMOVED: line id, line count and seller id, no customer data', async () => {
+    addLine('a', sold);
+    // the line staff clicked was never handed over itself: the row still carries the seller
+    sameEnquiry('a', 'b', { ...sold, seller_notified_at: null });
+    await remove('b');
+    expect(removalRows()).toEqual([
+      expect.objectContaining({
+        entity_type: 'WEB_INTAKE', entity_id: 'intake-a', seller_id: 'sel-1', actor_profile_id: 'u-ess', actor_kind: 'PYS_STAFF',
+        details: { lineId: 'b', lineCount: 2 },
+      }),
+    ]);
+    for (const s of SECRETS) expect(JSON.stringify(removalRows()), s).not.toContain(s);
+    const activity = await get('/activity');
+    expect(activity.body.data.items).toEqual([expect.objectContaining({ action: 'ESS_ENQUIRY_CUSTOMER_REMOVED', who: 'ESS', subject: 'WEB-a', detail: null })]);
+  });
+
+  it('staff keep seeing the customer; the staff list gains only customerRemovedAt', async () => {
+    addLine('a', sold);
+    addLine('other', sold);
+    const { removedAt } = (await remove('a')).body.data;
+    const res = await signedSend('GET', '/api/v1/ess/admin/enquiries', app, request, { token: TOKENS.essStaff });
+    const by = Object.fromEntries(res.body.data.enquiries.map((e: Row) => [e.lineId, e]));
+    expect(by.a).toMatchObject({ customerRemovedAt: removedAt, notes: 'LINE-NOTE', quote: { note: 'QUOTE-NOTE' }, customer: { name: 'Priya Shah', phone: '9820011122' } });
+    expect(by.other.customerRemovedAt).toBeNull();
+    expect(Object.keys(by.a).sort()).toEqual([
+      'closeNote', 'closeReason', 'customer', 'customerRemovedAt', 'due', 'intakeNumber', 'lineId', 'listedPrice', 'notes',
+      'productId', 'productName', 'quantity', 'quote', 'quotedVia', 'receivedAt', 'seller', 'sellerNotifiedAt',
+      'sellerNotifiedVia', 'status', 'trackingCode', 'waitingSince',
+    ]);
+  });
+
+  it('no seller route can set or clear it', async () => {
+    addLine('a', sold);
+    fake.db.integration_client_keys[0].integration_clients.scopes = ['seller:access', 'admin:access'];
+    integrationService.clearCache();
+    expect((await post('/enquiries/a/remove-customer', {})).status).toBe(404);
+    expect((await signedSend('POST', '/api/v1/ess/admin/enquiries/a/remove-customer', app, request, { token: TOKENS.owner, body: {} })).status).toBe(403);
+    expect(row('a').customer_removed_at ?? null).toBeNull();
+    await remove('a');
+    const before = written();
+    for (const res of [await quote('a', { total: 1, customerRemovedAt: null }), await close('a', { result: 'SOLD', customer_removed_at: null })]) {
+      expect(res.status).toBe(422);
+    }
+    expect(written()).toEqual(before);
+    await expect(
+      enquiriesService.removeCustomer({ kind: 'SELLER' } as any, { kind: 'SELLER', sellerId: 'sel-1' }, 'a'),
+    ).rejects.toThrow(/Only ESS staff/);
   });
 });

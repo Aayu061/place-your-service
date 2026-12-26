@@ -49,6 +49,14 @@ export const LISTING = {
   otherRevision: '0a000000-0000-4000-8000-000000000005',
 } as const;
 
+const NOTIFICATIONS = 'seller_notifications';
+const CHANGE_REQUESTS = 'seller_change_requests';
+/** The keys apply_seller_change_request accepts (sellers columns). */
+const APPLY_KEYS = [
+  'legal_name', 'trade_name', 'gstin', 'address', 'phone', 'email', 'grievance_officer_name', 'grievance_officer_email',
+  'grievance_officer_phone', 'return_policy', 'verification', 'verified_at', 'verified_by', 'reverify_due_on',
+];
+const MAX_ROWS = 1000;
 const LISTING_TABLES = ['ess_products', 'ess_product_revisions'];
 const OPEN_STATUSES = ['DRAFT', 'SUBMITTED'];
 let stampN = 0;
@@ -75,16 +83,31 @@ function approvedRevision(id: string, productId: string, sellerId: string, autho
 const QUERY = (db: Record<string, Row[]>, table: string) => {
   const filters: Array<(r: Row) => boolean> = [];
   const orders: Array<[string, boolean]> = [];
-  let op: 'select' | 'insert' | 'update' = 'select';
+  let op: 'select' | 'insert' | 'update' | 'upsert' = 'select';
   let payload: any = null;
+  let counting = false;
+  let headOnly = false;
   let max = Infinity;
   let offset = 0;
   const rows = () => (db[table] ??= []);
   // R2.2: the two listing tables behave a little more like PostgREST (copies out, revision defaults, the one-open-draft
   // index, updated_at moved on every write). Every other table keeps the R2.1 behaviour (live rows out).
   const listing = LISTING_TABLES.includes(table);
-  const out = (rs: Row[]) => (listing ? structuredClone(rs) : rs);
+  const out = (rs: Row[]) => (listing || table === NOTIFICATIONS || table === CHANGE_REQUESTS ? structuredClone(rs) : rs);
   const run = async () => {
+    // R2.4 seller_notifications, as the database: source_key is unique; id and created_at by default.
+    const known = (key: unknown) => rows().some((r) => r.source_key === key);
+    const notification = (it: Row) => ({ id: randomUUID(), created_at: new Date().toISOString(), read_at: null, read_by: null, ...it });
+    if (op === 'upsert') {
+      // service_role may UPDATE only read_at and read_by, so only ON CONFLICT (source_key) DO NOTHING is allowed.
+      const made: Row[] = [];
+      for (const it of Array.isArray(payload) ? payload : [payload]) {
+        if (known(it.source_key)) continue;
+        made.push(notification(it));
+        rows().push(made[made.length - 1]);
+      }
+      return { data: out(made), error: null };
+    }
     if (op === 'insert') {
       const items = Array.isArray(payload) ? payload : [payload];
       if (table === 'ess_product_revisions') {
@@ -110,11 +133,57 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
         rows().push(...items.map((it) => ({ created_at: new Date().toISOString(), ...it })));
         return { data: items, error: null };
       }
+      if (table === 'activity_logs') {
+        // as the database: id and created_at by default
+        rows().push(...items.map((it) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...it })));
+        return { data: items, error: null };
+      }
+      if (table === CHANGE_REQUESTS) {
+        // as the database: defaults, NOT NULL, and one PENDING request per seller
+        const made: Row[] = [];
+        for (const it of items) {
+          if (!it.seller_id || !it.requested_by || !it.payload || !it.base) {
+            return { data: null, error: { code: '23502', message: 'null value violates not-null constraint' } };
+          }
+          const row = { id: randomUUID(), status: 'PENDING', reviewed_by: null, reviewed_at: null, reason: null, created_at: new Date().toISOString(), ...it };
+          if (row.status === 'PENDING' && [...rows(), ...made].some((r) => r.seller_id === row.seller_id && r.status === 'PENDING')) {
+            return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "uq_seller_change_requests_one_pending"' } };
+          }
+          made.push(row);
+        }
+        rows().push(...made);
+        return { data: out(made), error: null };
+      }
+      if (table === NOTIFICATIONS) {
+        if (items.some((it) => known(it.source_key))) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+        const made = items.map(notification);
+        rows().push(...made);
+        return { data: out(made), error: null };
+      }
       rows().push(...items);
       return { data: items, error: null };
     }
     let matched = rows().filter((r) => filters.every((f) => f(r)));
     if (op === 'update') {
+      if (table === NOTIFICATIONS && Object.keys(payload).some((k) => k !== 'read_at' && k !== 'read_by')) {
+        return { data: null, error: { code: '42501', message: 'permission denied for table seller_notifications' } };
+      }
+      if (table === CHANGE_REQUESTS) {
+        // column grants, then the trigger that keeps a decided request as it is
+        if (Object.keys(payload).some((k) => !['status', 'reviewed_by', 'reviewed_at', 'reason'].includes(k))) {
+          return { data: null, error: { code: '42501', message: 'permission denied for table seller_change_requests' } };
+        }
+        if (matched.some((r) => r.status !== 'PENDING')) {
+          return { data: null, error: { code: '23514', message: 'seller_change_requests: a decided request cannot be changed' } };
+        }
+        // the two CHECKs: decided means a reviewer and a time (and only then); a rejection needs a reason
+        const bad = matched.some((r) => {
+          const n = { ...r, ...payload };
+          const decided = n.status !== 'PENDING';
+          return decided !== (n.reviewed_by != null) || decided !== (n.reviewed_at != null) || (n.status === 'REJECTED' && !String(n.reason ?? '').trim());
+        });
+        if (bad) return { data: null, error: { code: '23514', message: 'violates check constraint on seller_change_requests' } };
+      }
       matched.forEach((r) => {
         Object.assign(r, payload);
         if (listing) r.updated_at = stamp();
@@ -124,10 +193,22 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
     for (const [col, asc] of [...orders].reverse()) {
       matched = [...matched].sort((a, b) => (a[col] === b[col] ? 0 : (a[col] < b[col] ? -1 : 1) * (asc ? 1 : -1)));
     }
-    return { data: out(matched.slice(offset, offset + max)), error: null };
+    // `count: 'exact'` counts every match; PostgREST never returns more than 1000 rows.
+    const count = counting ? matched.length : null;
+    return { data: headOnly ? null : out(matched.slice(offset, offset + Math.min(max, MAX_ROWS))), count, error: null };
   };
   const b: any = {
-    select: () => b,
+    select: (_columns?: string, opts?: { count?: 'exact'; head?: boolean }) => {
+      if (opts?.count) counting = true;
+      if (opts?.head) headOnly = true;
+      return b;
+    },
+    upsert: (p: any, opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {
+      if (table !== NOTIFICATIONS || opts?.onConflict !== 'source_key' || opts.ignoreDuplicates !== true) {
+        throw new Error(`fake database: upsert on ${table} is only supported as ignore duplicates on source_key`);
+      }
+      return (op = 'upsert'), (payload = p), b;
+    },
     insert: (p: any) => ((op = 'insert'), (payload = p), b),
     update: (p: any) => ((op = 'update'), (payload = p), b),
     // `embedded.column` reads a row's embedded record (web_intake_items rows carry their `intake`)
@@ -137,7 +218,9 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
       filters.push((r) => (r[c] ?? null) !== v);
       return b;
     },
-    gte: (c: string, v: any) => (filters.push((r) => r[c] >= v), b),
+    // a null column never matches a comparison
+    gte: (c: string, v: any) => (filters.push((r) => r[c] != null && r[c] >= v), b),
+    lte: (c: string, v: any) => (filters.push((r) => r[c] != null && r[c] <= v), b),
     neq: (c: string, v: any) => (filters.push((r) => r[c] !== v), b),
     is: (c: string, v: any) => (filters.push((r) => (r[c] ?? null) === v), b),
     in: (c: string, vs: any[]) => (filters.push((r) => vs.includes(r[c])), b),
@@ -217,6 +300,24 @@ export interface SellerFake {
   storage: FakeStorage;
 }
 
+/** R2.4: the answers of apply_seller_change_request (migration 20261220000000), with its effect on the two tables. */
+function applyChangeRequest(db: Record<string, Row[]>, args: any) {
+  const refuse = (message: string, code = 'P0001') => ({ data: null, error: { code, message } });
+  const updates = args.p_updates;
+  if (!args.p_actor) return refuse('INVALID_PAYLOAD: actor required');
+  if (!updates || typeof updates !== 'object' || Array.isArray(updates)) return refuse('INVALID_PAYLOAD: the updates must be a JSON object');
+  if (Object.keys(updates).some((k) => !APPLY_KEYS.includes(k))) return refuse('INVALID_PAYLOAD: not a field a change request can set');
+  const request = db.seller_change_requests.find((r) => r.id === args.p_request);
+  if (!request) return refuse(`REQUEST_NOT_FOUND: change request ${args.p_request} does not exist`);
+  if (request.status !== 'PENDING') return refuse(`NOT_PENDING: change request ${args.p_request} is ${request.status}`);
+  const seller = db.sellers.find((s) => s.id === request.seller_id)!;
+  if ((seller.updated_at ?? null) !== (args.p_seller_updated_at ?? null)) return refuse('SELLER_CHANGED: the seller has changed since it was read');
+  if ('legal_name' in updates && updates.legal_name === null) return refuse('null value in column "legal_name" violates not-null constraint', '23502');
+  if (Object.keys(updates).length > 0) Object.assign(seller, updates, { updated_at: stamp() });
+  Object.assign(request, { status: 'APPLIED', reviewed_by: args.p_actor, reviewed_at: new Date().toISOString() });
+  return { data: null, error: null };
+}
+
 /** Installs the fake database + Supabase client. The caller must `vi.mock('../src/lib/supabase.js', ...)`. */
 export function installSellerDb(): SellerFake {
   const db: Record<string, Row[]> = {
@@ -274,6 +375,8 @@ export function installSellerDb(): SellerFake {
     ],
     app_role_grants: [{ id: 'g1', profile_id: 'u-grant', role: 'ESS_STAFF', revoked_at: null }],
     activity_logs: [],
+    seller_notifications: [],
+    seller_change_requests: [],
     ess_products: [
       liveRow(LISTING.acmeProduct, 'sel-1', 'Acme Split 1.5T'),
       liveRow(LISTING.suspProduct, 'sel-2', 'Other Split 1T'),
@@ -298,6 +401,7 @@ export function installSellerDb(): SellerFake {
       return { data: verdicts[args.p_session] ?? 'OK', error: null };
     }
     if (fn === 'mark_seller_password_changed') return { data: null, error: null };
+    if (fn === 'apply_seller_change_request') return applyChangeRequest(db, args);
     return { data: null, error: { message: 'unknown rpc' } };
   });
   const updateUserById = vi.fn(async () => ({ data: {}, error: null }));

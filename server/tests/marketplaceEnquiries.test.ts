@@ -91,7 +91,7 @@ const intakeE = {
 const mkLine = (id: string, sellerId: string, over: Row = {}) => ({
   id, intake_id: 'intake-e', line_no: 1, item_type: 'PRODUCT', product_id: `p-${sellerId}`, seller_id: sellerId, item_name: `AC ${id}`,
   quantity: 1, notes: null, line_status: 'QUOTE_PENDING', price_snapshot: { total: 42000, label: 'x' }, quote_total: null, quote_note: null,
-  quoted_at: null, seller_notified_at: null, seller_notified_by: null, quoted_via: null, close_reason: null, close_note: null,
+  quoted_at: null, seller_notified_at: null, seller_notified_by: null, quoted_via: null, close_reason: null, close_note: null, customer_removed_at: null, customer_removed_by: null,
   created_at: '2026-12-07T04:00:00Z', intake: intakeE, ...over,
 });
 
@@ -373,6 +373,55 @@ describe('hand-over (R10-3, R10-4, R10-7)', () => {
   });
 });
 
+describe('R2.4 remove customer: a second staff member or a line changing in between', () => {
+  const removeCustomer = (id: string) => signed('post', `${BASE}/enquiries/${id}/remove-customer`, {});
+  beforeEach(() => {
+    for (const id of ['line-out', 'line-out2']) Object.assign(line(id), { line_status: 'FULFILLED', seller_notified_at: '2026-12-08T05:00:00Z' });
+  });
+  /** Runs `change` once, just before the service's first write to the enquiry lines (new row objects, as a re-read would give). */
+  const beforeWrite = (ids: string[], over: Row) => {
+    const real: any = getSupabaseClient();
+    let tripped = false;
+    vi.mocked(getSupabaseClient).mockReturnValue({
+      auth: real.auth,
+      from: (t: string) => {
+        const q = real.from(t);
+        if (t !== 'web_intake_items') return q;
+        const origUpdate = q.update;
+        q.update = (p: any) => {
+          if (!tripped) {
+            tripped = true;
+            db.web_intake_items = db.web_intake_items.map((r) => (ids.includes(r.id) ? { ...r, ...over } : r));
+          }
+          return origUpdate(p);
+        };
+        return q;
+      },
+    } as any);
+  };
+
+  it('someone else removed it in between: their time is the answer, no second activity row', async () => {
+    beforeWrite(['line-out', 'line-out2'], { customer_removed_at: '2026-12-09T05:00:00Z', customer_removed_by: 'other-staff' });
+    const res = await removeCustomer('line-out');
+    expect(res.status).toBe(200);
+    expect(res.body.data.removedAt).toBe('2026-12-09T05:00:00Z');
+    expect([...res.body.data.lineIds].sort()).toEqual(['line-out', 'line-out2']);
+    expect(line('line-out').customer_removed_by).toBe('other-staff');
+    expect(activityCalls('ESS_ENQUIRY_CUSTOMER_REMOVED')).toHaveLength(0);
+  });
+
+  it('a line no longer closed at the write -> 409, never a success for part of the lines', async () => {
+    beforeWrite(['line-out2'], { line_status: 'QUOTED' });
+    const res = await removeCustomer('line-out');
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe('This enquiry changed, reload it.');
+    expect(line('line-out2').customer_removed_at ?? null).toBeNull();
+    // what was hidden stays hidden and is logged with the count really written
+    expect(line('line-out').customer_removed_by).toBe('ess-staff-user');
+    expect(activityCalls('ESS_ENQUIRY_CUSTOMER_REMOVED').map((a) => a.details)).toEqual([{ lineId: 'line-out', lineCount: 1 }]);
+  });
+});
+
 describe('GET /handover-text (M-6, M-7)', () => {
   it('equals sellerHandoverText for that seller\'s open lines in that enquiry only', async () => {
     const res = await handoverText('line-out');
@@ -610,7 +659,7 @@ describe('R2.3 seller actor and safe re-pricing', () => {
   const priced = (quotedAt: string, over: Row = {}) => ({ line_status: 'QUOTED', quote_total: 40000, quoted_at: quotedAt, quoted_via: 'STAFF', ...over });
   const hoursAgo = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
 
-  it('a seller actor: quoted_via SELLER, activity has actorKind SELLER and sellerId; staff rows are unchanged', async () => {
+  it('a seller actor: quoted_via SELLER, activity has actorKind SELLER and sellerId; staff rows carry the staff kind, and no seller for a line never handed over', async () => {
     line('line-out').seller_notified_at = SENT_AT;
     await enquiriesService.quoteEnquiry(sellerListingActor(sellerActor), { kind: 'SELLER', sellerId: 'seller-out1' }, 'line-out', { total: 39000 });
     expect(line('line-out')).toMatchObject({ quoted_via: 'SELLER', quoted_by: 'seller-person' });
@@ -620,7 +669,7 @@ describe('R2.3 seller actor and safe re-pricing', () => {
     expect((await quote('line-ess', { total: 100 })).status).toBe(200);
     expect(line('line-ess')).toMatchObject({ quoted_via: 'STAFF', quoted_by: 'ess-staff-user' });
     const staffRow = activityCalls('ESS_ENQUIRY_QUOTED')[1];
-    expect(staffRow).not.toHaveProperty('actorKind');
+    expect(staffRow).toMatchObject({ actorKind: 'ESS_STAFF' }); // R2.4
     expect(staffRow).not.toHaveProperty('sellerId');
   });
 

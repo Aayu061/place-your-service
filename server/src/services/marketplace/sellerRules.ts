@@ -25,6 +25,18 @@ export function canTransition(from: SellerStatus, to: SellerStatus): boolean {
 /** Changing any of these on a seller clears the verification (it described the old values). */
 export const IDENTITY_FIELDS = ['legalName', 'gstin', 'address'] as const;
 
+/**
+ * Whether saving these changed fields (named as in IDENTITY_FIELDS) clears the verification. The first-party seller (ESS) is
+ * not verified like an outside seller, so identity edits leave it alone.
+ */
+export function clearsVerification(cur: SellerRecord, changed: readonly string[]): boolean {
+  return (
+    cur.is_first_party !== true &&
+    IDENTITY_FIELDS.some((f) => changed.includes(f)) &&
+    (cur.status === 'ACTIVE' || cur.status === 'SUSPENDED' || cur.verification != null)
+  );
+}
+
 /** The `sellers` row, as the database returns it (snake_case). Every field is optional so partial rows work in tests. */
 export interface SellerRecord {
   id?: string;
