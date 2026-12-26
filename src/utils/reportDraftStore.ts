@@ -1,13 +1,13 @@
 /*
  * What a technician has not sent yet, kept on the phone in IndexedDB. Records hold customer data: never log them.
- * Every record belongs to one technician; nothing here reads across technicians except the expiry sweep.
+ * Every record belongs to one technician; nothing here reads across technicians except the sweeps.
  */
 import type { WaitingReport } from './reportOutbox';
 
 const DB_NAME = 'pys_tech';
-const DB_VERSION = 3;
-/** A new kind of record (waiting to send, jobs offline) is added here, with DB_VERSION raised by one. */
-const STORE_NAMES = ['drafts', 'outbox', 'uploads'] as const;
+const DB_VERSION = 4;
+/** A new kind of record is added here, with DB_VERSION raised by one. */
+const STORE_NAMES = ['drafts', 'outbox', 'uploads', 'jobs'] as const;
 export type TechStoreName = (typeof STORE_NAMES)[number];
 
 const OPEN_TIMEOUT_MS = 4000;
@@ -165,6 +165,14 @@ export function techStore<T>(store: TechStoreName) {
         ),
       ),
   };
+}
+
+/** Deletes across technicians: the sweeps only. */
+export function deleteRecords<T>(store: TechStoreName, goes: (record: TechRecord<T>) => boolean): Promise<void> {
+  return inOrder(async () => {
+    const all = await transact<TechRecord<T>[]>(store, 'readonly', (s) => s.getAll());
+    for (const record of all.filter(goes)) await removeRecord(store, record.technicianId, record.id);
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

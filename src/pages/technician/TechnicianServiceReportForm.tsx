@@ -5,8 +5,9 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { technicianApi, TechJob, TechExistingReportRef } from '@/services/technicianApi';
-import { getApiErrorMessage } from '@/services/api/client';
-import { getIstTodayIso } from '@/utils/date';
+import { ApiError, getApiErrorMessage } from '@/services/api/client';
+import { formatSavedTime, getIstTodayIso } from '@/utils/date';
+import { SavedJob, forgetJob, readJobDetail, saveJobDetail } from '@/utils/savedJobs';
 import { compressImageFileToJpeg } from '@/utils/mediaUpload';
 import { PhotoSlot, dropPhoto, holdPhoto, ownsPhoto, takeOverPhoto } from '@/utils/photoUploads';
 import { PhotoTile } from './PhotoTile';
@@ -50,6 +51,45 @@ import {
 import { RemoveReportModal } from './RemoveReportModal';
 import { WaitingReportCard } from './WaitingReportCard';
 
+/** With a copy of the job on the phone, the server is waited for only this long. */
+const SLOW_MS = 4000;
+
+type JobDetail = Awaited<ReturnType<typeof technicianApi.getJobDetail>>;
+
+/** The job from the server, or the copy on the phone when the server gives no answer. */
+async function fetchJob(technicianId: string | null, scheduleId: string): Promise<{ detail?: JobDetail; copy?: SavedJob }> {
+  const request = technicianApi.getJobDetail(scheduleId).then(
+    (detail) => {
+      if (technicianId) void saveJobDetail(technicianId, detail);
+      return detail;
+    },
+    (error: unknown) => {
+      const status = error instanceof ApiError ? error.statusCode : 0;
+      if (technicianId && (status === 403 || status === 404)) void forgetJob(technicianId, scheduleId);
+      throw error;
+    },
+  );
+  const copy = technicianId ? readJobDetail(technicianId, scheduleId) : Promise.resolve(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const slow = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), SLOW_MS);
+    });
+    const first = await Promise.race([request, slow]);
+    if (first) return { detail: first };
+    const saved = await copy;
+    return saved ? { copy: saved } : { detail: await request };
+  } catch (error) {
+    const status = error instanceof ApiError ? error.statusCode : 0;
+    const noAnswer = status === 0 || status === 408 || status === 429 || status >= 500;
+    const saved = noAnswer ? await copy : null;
+    if (saved) return { copy: saved };
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface TechnicianServiceReportFormProps {
   scheduleId: string;
   onBack: () => void;
@@ -70,6 +110,8 @@ export function TechnicianServiceReportForm({
   const [existingReport, setExistingReport] = useState<TechExistingReportRef | null>(null);
   const [isReadOnly, setIsReadOnly] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState(true);
+  /** The job is the copy kept on the phone. */
+  const [copy, setCopy] = useState<SavedJob | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Whose report this is: the technician signed in when the form opened, whatever another tab does later. */
@@ -408,10 +450,43 @@ export function TechnicianServiceReportForm({
     if (!scheduleId) return;
     let cancelled = false;
 
-    technicianApi
-      .getJobDetail(scheduleId)
-      .then(async ({ schedule, existingReport: loadedReport, suggestedReportNumber, siteAssets: loadedSiteAssets }) => {
+    /** The job's own values, with this technician's draft on top. */
+    const openForm = async (schedule: TechJob, suggested: string, loadedSiteAssets: NonNullable<TechJob['ac_assets']>[]) => {
+    const resolvedAssets =
+      loadedSiteAssets && loadedSiteAssets.length > 0
+        ? loadedSiteAssets
+        : schedule.ac_assets
+          ? [schedule.ac_assets]
+          : [];
+
+    const startValues: ReportDraft = {
+      ...blankRef.current,
+      customerRep: schedule.customers?.name || '',
+      reportNumber: suggested,
+      reportedDate: schedule.scheduled_date || getIstTodayIso(),
+      startTime: schedule.start_time?.slice(0, 5) || '',
+      endTime: schedule.end_time?.slice(0, 5) || '',
+      selectedAssetId: schedule.ac_assets?.id || resolvedAssets[0]?.id || '',
+      performedServiceType:
+        schedule.planned_service_type || (schedule.amc_id ? 'DRY_SERVICE' : 'DIAGNOSTIC_INSPECTION'),
+    };
+    const stored = await load(true);
+    if (cancelled) return;
+    setSiteAssets(resolvedAssets);
+    applyDraft(begin(startValues, stored));
+    };
+
+    fetchJob(ownerId, scheduleId)
+      .then(async ({ detail, copy: saved }) => {
         if (cancelled) return;
+        if (saved) {
+          setCopy(saved);
+          setJob(saved.schedule);
+          // A filed report is not filled in again, and its details are not kept on the phone.
+          if (!saved.filedNumber) await openForm(saved.schedule, saved.suggestedReportNumber, saved.siteAssets);
+          return;
+        }
+        const { schedule, existingReport: loadedReport, suggestedReportNumber, siteAssets: loadedSiteAssets } = detail!;
         setJob(schedule);
 
         if (loadedReport) {
@@ -466,28 +541,7 @@ export function TechnicianServiceReportForm({
           return;
         }
 
-        const resolvedAssets =
-          loadedSiteAssets && loadedSiteAssets.length > 0
-            ? loadedSiteAssets
-            : schedule.ac_assets
-              ? [schedule.ac_assets]
-              : [];
-
-        const startValues: ReportDraft = {
-          ...blankRef.current,
-          customerRep: schedule.customers?.name || '',
-          reportNumber: suggestedReportNumber || '',
-          reportedDate: schedule.scheduled_date || getIstTodayIso(),
-          startTime: schedule.start_time?.slice(0, 5) || '',
-          endTime: schedule.end_time?.slice(0, 5) || '',
-          selectedAssetId: schedule.ac_assets?.id || resolvedAssets[0]?.id || '',
-          performedServiceType:
-            schedule.planned_service_type || (schedule.amc_id ? 'DRY_SERVICE' : 'DIAGNOSTIC_INSPECTION'),
-        };
-        const stored = await load(true);
-        if (cancelled) return;
-        setSiteAssets(resolvedAssets);
-        applyDraft(begin(startValues, stored));
+        await openForm(schedule, suggestedReportNumber || '', loadedSiteAssets ?? []);
       })
       .catch(async (err: unknown) => {
         if (cancelled) return;
@@ -502,7 +556,7 @@ export function TechnicianServiceReportForm({
     return () => {
       cancelled = true;
     };
-  }, [scheduleId, load, begin, meetServerReport, applyDraft]);
+  }, [scheduleId, load, begin, meetServerReport, applyDraft, ownerId]);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -682,6 +736,22 @@ export function TechnicianServiceReportForm({
         <span>Your report was sent. A photo you take now is not in it.</span>
         <Button type="button" style={touchTarget} onClick={() => onSuccessRef.current()}>
           Close report
+        </Button>
+      </div>
+    );
+  }
+
+  if (copy?.filedNumber !== undefined) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '14px' }}>
+        <strong>{copy.schedule.customers?.name}</strong>
+        <span>{[copy.schedule.sites?.site_name, copy.schedule.sites?.address].filter(Boolean).join(', ')}</span>
+        <span>{copy.schedule.customers?.phone}</span>
+        <div role="status">
+          This job already has report {copy.filedNumber}. Open it when there is internet to see it.
+        </div>
+        <Button type="button" style={touchTarget} onClick={onBack}>
+          Back to Jobs
         </Button>
       </div>
     );
@@ -994,6 +1064,12 @@ export function TechnicianServiceReportForm({
         </div>
       </div>
 
+      {copy && (
+        <div role="status" style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+          Job details saved on this phone. Last updated {formatSavedTime(copy.savedAt)}.
+        </div>
+      )}
+
       {/* Error Alert Banner */}
       {error && (
         <div
@@ -1158,7 +1234,9 @@ export function TechnicianServiceReportForm({
                 }}
               />
               <p style={{ fontSize: '10px', color: 'var(--text-muted)', margin: 0 }}>
-                Auto-generated serial report number (editable if overriding with a paper slip)
+                {copy && !reportNumber
+                  ? 'Type the number from your paper slip, or open this job again when there is internet.'
+                  : 'Auto-generated serial report number (editable if overriding with a paper slip)'}
               </p>
             </div>
 

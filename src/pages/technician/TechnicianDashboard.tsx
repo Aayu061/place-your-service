@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Calendar,
   Clock,
@@ -15,9 +15,10 @@ import {
   Eye,
 } from 'lucide-react';
 import { technicianApi, TechJob } from '@/services/technicianApi';
-import { getApiErrorMessage } from '@/services/api/client';
+import { ApiError, getApiErrorMessage } from '@/services/api/client';
 import { getBreakdownCategoryLabel, getPlannedServiceTypeLabel } from '@/domain/breakdownTypes';
-import { getIstTodayIso } from '@/utils/date';
+import { formatSavedTime, getIstTodayIso } from '@/utils/date';
+import { noteJobStatus, readJobList, saveJobList } from '@/utils/savedJobs';
 
 export interface TechnicianDashboardProps {
   onStartReport: (scheduleId: string) => void;
@@ -35,16 +36,51 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
     getIstTodayIso()
   );
 
+  /** When the jobs on screen are the copy kept on the phone: the time it was saved. */
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const asked = useRef(0);
+
   const loadJobs = useCallback(async (dateStr: string, withOverdue: boolean) => {
-    try {
-      setIsLoading(true);
-      setError(null);
-      const data = await technicianApi.getJobs(withOverdue ? undefined : dateStr, withOverdue);
-      setJobs(data);
-    } catch (err: unknown) {
-      setError(getApiErrorMessage(err, 'Failed to load dispatch queue.'));
-    } finally {
+    const mine = ++asked.current;
+    const techId = technicianApi.getStoredTech()?.id;
+    // With overdue jobs the list is today's and older ones. Only today's are kept.
+    const day = withOverdue ? getIstTodayIso() : dateStr;
+    const copy = techId ? readJobList(techId, day) : Promise.resolve(null);
+    let answered = false;
+    const show = (saved: { jobs: TechJob[]; savedAt: number }) => {
+      setJobs(saved.jobs);
+      setSavedAt(saved.savedAt);
+    };
+    setIsLoading(true);
+    setError(null);
+    setSavedAt(null);
+    // On a weak line the copy is there to work with while the server is asked.
+    void copy.then((saved) => {
+      if (mine !== asked.current || answered || !saved) return;
+      show(saved);
       setIsLoading(false);
+    });
+    try {
+      const data = await technicianApi.getJobs(withOverdue ? undefined : dateStr, withOverdue);
+      answered = true;
+      if (mine !== asked.current) return;
+      setJobs(data);
+      setSavedAt(null);
+      if (techId) void saveJobList(techId, day, data);
+    } catch (err: unknown) {
+      answered = true;
+      // A refusal is an answer: the copy is only for when the server gives none.
+      const refused = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500
+        && ![408, 429].includes(err.statusCode);
+      const saved = refused ? null : await copy;
+      if (mine !== asked.current) return;
+      if (saved) show(saved);
+      else {
+        setJobs([]);
+        setError(getApiErrorMessage(err, 'Failed to load dispatch queue.'));
+      }
+    } finally {
+      if (mine === asked.current) setIsLoading(false);
     }
   }, []);
 
@@ -57,6 +93,8 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
       setActionError(null);
       setUpdatingJobId(scheduleId);
       await technicianApi.updateJobStatus(scheduleId, newStatus);
+      const techId = technicianApi.getStoredTech()?.id;
+      if (techId) void noteJobStatus(techId, scheduleId, newStatus);
       setJobs((prev) =>
         prev.map((j) => (j.id === scheduleId ? { ...j, status: newStatus } : j))
       );
@@ -253,6 +291,13 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
           )}
         </div>
       </div>
+
+      {savedAt !== null && (
+        <div role="status" style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+          Saved on this phone. Last updated {formatSavedTime(savedAt)}.
+          {includeOverdue && ' Older jobs show only with internet.'}
+        </div>
+      )}
 
       {actionError && (
         <div

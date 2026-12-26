@@ -7,6 +7,7 @@ import { technicianApi, TechExistingReportRef, TechFieldReportPayload } from '@/
 import { ApiError } from '@/services/api/client';
 import { asChanged, deleteDraft, removeLegacyDraft, removeSent, techStore } from './reportDraftStore';
 import { Photo, PhotoError, isLocalPhoto, isUploaded, uploadPhoto, uploadedLink } from './photoUploads';
+import { markJobFiled } from './savedJobs';
 
 export interface WaitingReport {
   technicianId: string;
@@ -247,6 +248,7 @@ async function confirmed(sent: WaitingReport): Promise<SendResult> {
   const { technicianId, scheduleId } = sent;
   const isSent = (now: WaitingReport) => !now.draftAhead && samePayload(now.payload, sent.payload);
   const done = (givenUp = false): SendResult => {
+    void markJobFiled(technicianId, scheduleId, sent.payload.manualReportNumber);
     tell({ type: 'sent', scheduleId, reportNumber: sent.payload.manualReportNumber, givenUp });
     return { kind: 'sent', givenUp };
   };

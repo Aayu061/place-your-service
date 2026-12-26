@@ -15,6 +15,7 @@ import {
   saveOpenDrafts,
 } from '@/utils/reportDraftStore';
 import { listWaitingReports } from '@/utils/reportOutbox';
+import { clearSavedJobs, deleteOldSavedJobs } from '@/utils/savedJobs';
 import { ApiError } from '@/services/api/client';
 import { useConnection } from './useConnection';
 import { useReportSender } from './useReportSender';
@@ -58,6 +59,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
   useEffect(() => {
     // Drafts older than 14 days go. A phone without storage has none.
     deleteExpiredDrafts().catch(() => {});
+    void deleteOldSavedJobs();
   }, []);
 
   useEffect(() => {
@@ -84,6 +86,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
         // Only the server refusing the sign-in ends it. No answer, half an answer or a broken server say nothing.
         if (!(error instanceof ApiError) || (error.statusCode !== 401 && error.statusCode !== 403)) return;
         technicianApi.clearSession();
+        void clearSavedJobs();
         setToken(null);
         setTech(null);
       });
@@ -91,7 +94,10 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
 
   const handleLoginSuccess = () => {
     setToken(technicianApi.getToken());
-    setTech(technicianApi.getStoredTech());
+    const signedIn = technicianApi.getStoredTech();
+    setTech(signedIn);
+    // Someone whose session ended without a sign-out left their saved jobs behind.
+    void clearSavedJobs(signedIn?.id);
     setCurrentTab('jobs');
   };
 
@@ -108,6 +114,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
   const signOut = () => {
     setUnsent(null);
     technicianApi.clearSession();
+    void clearSavedJobs();
     setToken(null);
     setTech(null);
     setCurrentTab('jobs');
