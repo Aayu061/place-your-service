@@ -651,6 +651,8 @@ describe('the technician area', () => {
     await queue();
     getJob.mockRejectedValue(noNetwork());
     await openPortal();
+    // The card comes after the first try, which takes a lock with a random wait: longer on a busy PC.
+    for (let i = 0; i < 100 && !container.textContent?.includes('Waiting to send'); i++) await flush();
     expect(container.textContent).toContain('Report REP-7');
     expect(container.textContent).toContain('Waiting to send');
     expect(buttonNamed('Send now')!.style.minHeight).toBe('44px');
