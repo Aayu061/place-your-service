@@ -8,8 +8,10 @@ import { technicianApi, TechJob, TechExistingReportRef } from '@/services/techni
 import { getApiErrorMessage } from '@/services/api/client';
 import { getIstTodayIso } from '@/utils/date';
 import { compressImageFileToJpeg } from '@/utils/mediaUpload';
-import { PhotoSlot, holdPhoto, ownsPhoto, takeOverPhoto } from '@/utils/photoUploads';
+import { PhotoSlot, dropPhoto, holdPhoto, ownsPhoto, takeOverPhoto } from '@/utils/photoUploads';
 import { PhotoTile } from './PhotoTile';
+import { Button } from '@/components/ui/Button';
+import { touchTarget } from './reportStyles';
 import { usePhotoUploads } from './usePhotoUploads';
 import { UpiQrCode } from '@/components/common/UpiQrCode';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
@@ -145,13 +147,20 @@ export function TechnicianServiceReportForm({
 
   // The app can be killed while the camera is open, so the mark is set before it opens.
   const markedEarlier = useRef({ before: false, after: false });
+  /** A photo may be on its way from the camera. A browser without "cancel" never says it is not. */
+  const cameraOpen = useRef(false);
+  /** The report was confirmed meanwhile: the form says so instead of closing. */
+  const sentRef = useRef(false);
+  const [sentInCamera, setSentInCamera] = useState(false);
   const cameraOpened = (slot: PhotoSlot) => {
+    cameraOpen.current = true;
     if (!ownerId) return;
     markedEarlier.current[slot] = isPhotoMarked(ownerId, scheduleId, slot);
     markPhoto(ownerId, scheduleId, slot);
   };
   /** No photo came of it. A mark that was there before is about another one, and stays. */
   const cameraCancelled = (slot: PhotoSlot) => {
+    cameraOpen.current = false;
     if (ownerId && !markedEarlier.current[slot]) unmarkPhoto(ownerId, scheduleId, slot);
   };
 
@@ -280,6 +289,8 @@ export function TechnicianServiceReportForm({
   };
 
   const choosePhoto = (slot: PhotoSlot, file: File) => {
+    cameraOpen.current = false;
+    if (sentRef.current) return;
     // Into the form, and so into the draft, at once; the upload follows from there.
     const shrunk = compressImageFileToJpeg(file).then(toDataUrl) as Promise<string>;
     holdPhoto(slotKey(slot), shrunk, form);
@@ -312,8 +323,12 @@ export function TechnicianServiceReportForm({
     }
     leftRef.current = true;
     discards.current += 1;
+    // Closing now would lose the photo being taken without a word.
+    const inCamera = cameraOpen.current;
+    sentRef.current = inCamera;
     await finish();
-    onSuccessRef.current();
+    if (inCamera) setSentInCamera(true);
+    else onSuccessRef.current();
   }, [finish, hasUnsubmitted, ownerId, scheduleId]);
 
   // This job's report waiting to send is shown here (the portal leaves it out of its list), and it may be sent,
@@ -379,6 +394,8 @@ export function TechnicianServiceReportForm({
     discards.current += 1;
     uploads.before.stop();
     uploads.after.stop();
+    dropPhoto(slotKey('before'));
+    dropPhoto(slotKey('after'));
     // A report given up must not be sent later.
     if (ownerId) void removeWaitingReport(ownerId, scheduleId);
     setUnsent(null);
@@ -489,6 +506,7 @@ export function TechnicianServiceReportForm({
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    cameraOpen.current = false;
     if (!job) {
       setError(
         'The job is not loaded, so this report cannot be sent yet. Go back and open the job again when there is internet.',
@@ -654,6 +672,17 @@ export function TechnicianServiceReportForm({
     return (
       <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-xs)' }}>
         Loading appointment details...
+      </div>
+    );
+  }
+
+  if (sentInCamera) {
+    return (
+      <div role="alert" style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px', fontSize: '14px' }}>
+        <span>Your report was sent. A photo you take now is not in it.</span>
+        <Button type="button" style={touchTarget} onClick={() => onSuccessRef.current()}>
+          Close report
+        </Button>
       </div>
     );
   }
@@ -1015,7 +1044,7 @@ export function TechnicianServiceReportForm({
           lost[slot] &&
           !(slot === 'before' ? beforePhoto : afterPhoto) && (
             <div key={slot} role="alert" style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-error-text)' }}>
-              The {slot} photo was not saved. Take it again.
+              No {slot} photo was saved. If you took one, take it again.
             </div>
           ),
       )}

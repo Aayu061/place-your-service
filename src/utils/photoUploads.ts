@@ -101,6 +101,12 @@ export function takeOverPhoto(slotKey: string, form: object): Promise<string> | 
 
 export const ownsPhoto = (slotKey: string, form: object) => owners.get(slotKey) === form;
 
+/** Discarded: no form takes this photo, and none writes it. */
+export function dropPhoto(slotKey: string): void {
+  beingRead.delete(slotKey);
+  owners.delete(slotKey);
+}
+
 /** Forgets what this page knows, as closing the app does. The phone's storage stays. */
 export function forgetPhotoUploads(): void {
   states.clear();

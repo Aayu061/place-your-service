@@ -568,7 +568,7 @@ const breakReads = (store: string) => {
   });
 };
 const markers = () => Object.keys(localStorage).filter((k) => k.startsWith('pys_photo_'));
-const lost = (slot: 'before' | 'after' = 'before') => `The ${slot} photo was not saved. Take it again.`;
+const lost = (slot: 'before' | 'after' = 'before') => `No ${slot} photo was saved. If you took one, take it again.`;
 const closeApp = async () => {
   await unmount();
   forgetPhotoUploads();
@@ -748,7 +748,7 @@ describe('a photo lost before it was saved is named (I3)', () => {
     await closeApp();
     signIn(techB);
     await openForm();
-    expect(container.textContent).not.toContain('was not saved');
+    expect(container.textContent).not.toContain('photo was saved');
     await deleteDraft('tech-B', 'sched-101');
     expect(markers()).toEqual(['pys_photo_tech-A|sched-101|before']);
   });
@@ -996,5 +996,78 @@ describe('one upload and one send across tabs (Minor 8)', () => {
     } finally {
       Reflect.deleteProperty(navigator, 'locks');
     }
+  });
+});
+
+describe('confirmed while the camera is open (R1)', () => {
+  const sentNote = 'Your report was sent. A photo you take now is not in it.';
+  /** Submitted, the answer held back, the camera then opened for the after photo. */
+  const openCamera = async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    let answer!: () => void;
+    post.mockReturnValueOnce(new Promise((r) => { answer = () => r({ id: 'r1', reportNumber: 'REP-7' }); }));
+    await openForm();
+    await click('4. Sign');
+    await submitForm();
+    await click('2. Check');
+    await click('Snap After');
+    return () => settle(answer, 400);
+  };
+  const afterInput = () => container.querySelector('input[data-photo="after"]') as HTMLInputElement;
+
+  it('stays open and says so; it can be closed without any "cancel" from the browser', async () => {
+    const answer = await openCamera();
+    await answer();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(sentNote);
+    expect(await storedDraft()).toBeUndefined();
+    await click('Close report');
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('a photo that arrives afterwards is not kept, uploaded or called lost', async () => {
+    const answer = await openCamera();
+    const input = afterInput();
+    await answer();
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['x'], 'a.jpg', { type: 'image/jpeg' })] });
+    await settle(() => input.dispatchEvent(new Event('change', { bubbles: true })), 400);
+    expect(await storedDraft()).toBeUndefined();
+    expect(markers()).toEqual([]);
+    expect(FakeXhr.all).toHaveLength(0);
+    expect(container.textContent).toContain(sentNote);
+  });
+
+  it('the camera cancelled before the answer: the form closes as usual', async () => {
+    const answer = await openCamera();
+    await settle(() => afterInput().dispatchEvent(new Event('cancel', { bubbles: true })));
+    await answer();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('a browser without "cancel": Submit after the camera closes as usual', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await openForm();
+    await click('2. Check');
+    await click('Snap After');
+    await click('4. Sign');
+    await submitForm();
+    await flush(200);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a photo discarded while it is shrunk stays discarded (R2)', () => {
+  it('does not come back when the job is opened again', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    const shrink = slowShrink();
+    await openForm();
+    await choose();
+    await discardDraft();
+    await unmount();
+    await openForm();
+    await settle(() => shrink[0].done('discarded'), 700);
+    await click('2. Check');
+    expect(picture()).toBeNull();
+    expect((await storedDraft())?.beforePhoto).toBeUndefined();
   });
 });
