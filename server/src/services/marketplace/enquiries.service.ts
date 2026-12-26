@@ -17,7 +17,7 @@ import { buildHandoverText, handoverCustomer, handoverIncludesEmail, type Handov
  */
 
 /** AC enquiry lines a seller works on: waiting for a price, priced, then sold / not taken. */
-const ENQUIRY_LINE_STATUSES = ['QUOTE_PENDING', 'QUOTED', 'FULFILLED', 'CANCELLED'];
+export const ENQUIRY_LINE_STATUSES = ['QUOTE_PENDING', 'QUOTED', 'FULFILLED', 'CANCELLED'];
 
 const ENQUIRY_CHANGED = 'This enquiry changed, reload it.';
 
@@ -312,7 +312,7 @@ class EnquiriesService {
   }
 
   /** AC lines in the scope that were handed over, of approved enquiries: everything a seller may ever read. */
-  private handedOverLines(scope: SellerScope, columns: string, statuses: string[]) {
+  handedOverLines(scope: SellerScope, columns: string, statuses: string[]) {
     const q: any = getSupabaseClient()
       .from('web_intake_items')
       .select(columns)

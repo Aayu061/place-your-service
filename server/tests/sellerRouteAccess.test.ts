@@ -45,6 +45,8 @@ const SELLER_ACCESS: string[] = [
   'GET /company',
   'GET /change-requests',
   'POST /change-requests',
+  // The numbers of the seller Home: as /overview, readable while not active (no customer data)
+  'GET /insights',
 ];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
 const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);

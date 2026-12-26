@@ -12,6 +12,7 @@ import { sellerUsersService } from '../src/services/marketplace/sellerUsers.serv
 import { sellerActivityService } from '../src/services/marketplace/sellerActivity.service.js';
 import { sellerNotificationsService } from '../src/services/marketplace/sellerNotifications.service.js';
 import { sellerChangeRequestsService } from '../src/services/marketplace/sellerChangeRequests.service.js';
+import { sellerInsightsService } from '../src/services/marketplace/sellerInsights.service.js';
 import { outboxService } from '../src/services/outbox.service.js';
 import { ForbiddenError, NotFoundError } from '../src/utils/errors.js';
 import type { SellerScope } from '../src/services/marketplace/scope.js';
@@ -41,6 +42,7 @@ const valueAt = (r: Row, path: string) => path.split('.').reduce<any>((v, k) => 
 function query(table: string) {
   const filters: Array<(r: Row) => boolean> = [];
   let op: 'select' | 'insert' | 'update' = 'select';
+  let window: [number, number] | null = null;
   let payload: any = null;
   const rows = () => (db[table] ??= []);
   const run = async () => {
@@ -59,7 +61,8 @@ function query(table: string) {
     // A sellers row is seller-owned by its own id.
     if (table === 'sellers') (op === 'update' ? touched.written : touched.read).push(...matched.map((r) => r.id));
     if (op === 'update') matched.forEach((r) => Object.assign(r, payload));
-    return { data: matched, error: null };
+    // A paged read ends on an empty page, so the range is real.
+    return { data: window ? matched.slice(window[0], window[1] + 1) : matched, error: null };
   };
   const b: any = {
     select: () => b,
@@ -71,7 +74,8 @@ function query(table: string) {
     not: (c: string, _op: 'is', v: any) => (filters.push((r) => (valueAt(r, c) ?? null) !== v), b),
     order: () => b,
     limit: () => b,
-    range: () => b,
+    range: (from: number, to: number) => ((window = [from, to]), b),
+    gte: (c: string, v: any) => (filters.push((r) => valueAt(r, c) >= v), b),
     maybeSingle: async () => {
       const r = await run();
       return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
@@ -253,6 +257,22 @@ const MATRIX: MatrixRow[] = [
       db.seller_change_requests = ['S', 'X'].map((s) => ({ id: `req-${s}`, seller_id: s, status: 'PENDING', payload: {}, base: {} }));
       const { requests } = await sellerChangeRequestsService.listChangeRequests(scope, 1);
       return requests.map((r) => db.seller_change_requests.find((x) => x.id === r.id)!.seller_id as string);
+    },
+  },
+  {
+    op: 'sellerInsightsService.getSellerInsights',
+    kind: 'list',
+    scoping: 'SCOPE_ONLY',
+    async run({ scope }) {
+      const now = new Date().toISOString();
+      db.web_intake_items.forEach((r) => (r.seller_notified_at = now));
+      // X's log row names a line of S: it must never be read for S
+      db.activity_logs = ['S', 'X'].map((s) => ({ id: `act-${s}`, seller_id: s, action: 'ESS_ENQUIRY_QUOTED', details: { lineId: 'line-S1' }, created_at: now }));
+      const out = await sellerInsightsService.getSellerInsights(scope);
+      const own = db.web_intake_items.filter((r) => scope.kind === 'SELLER' && r.seller_id === scope.sellerId);
+      expect(out.enquiries.reduce((a, b) => a + b, 0)).toBe(own.length);
+      expect(out.topProducts.map((p) => [p.name, p.count])).toEqual(own.length ? [['AC of S', own.length]] : []);
+      return own.map((r) => r.seller_id);
     },
   },
   {
@@ -526,7 +546,7 @@ const NOT_SELLER_DATA: Record<string, string> = {
 };
 
 /** Every service instance the guard inspects. Marketplace services (Task 5a onward) must be added here. */
-const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService, sellerActivityService, sellerNotificationsService, sellerChangeRequestsService };
+const SERVICES: Record<string, object> = { enquiriesService, essAdminService, essSiteService, sellersService, listingsService, sellerUsersService, sellerActivityService, sellerNotificationsService, sellerChangeRequestsService, sellerInsightsService };
 
 const OPERATION_NAME = /^(list|get|history|edit|submit|withdraw|set|quote|close|handover|create|update|record|change|approve|reject|delete|upsert|grant|revoke|save|publish)/;
 

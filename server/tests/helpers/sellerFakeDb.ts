@@ -384,6 +384,7 @@ export function installSellerDb(): SellerFake {
     ],
     app_role_grants: [{ id: 'g1', profile_id: 'u-grant', role: 'ESS_STAFF', revoked_at: null }],
     activity_logs: [],
+    web_intake_items: [],
     seller_notifications: [],
     seller_change_requests: [],
     ess_products: [

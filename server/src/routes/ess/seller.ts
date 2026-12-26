@@ -30,6 +30,7 @@ import {
 import { enquiriesService, type SellerEnquiryTab } from '../../services/marketplace/enquiries.service.js';
 import { sellerActivityService } from '../../services/marketplace/sellerActivity.service.js';
 import { sellerChangeRequestsService } from '../../services/marketplace/sellerChangeRequests.service.js';
+import { sellerInsightsService } from '../../services/marketplace/sellerInsights.service.js';
 import { sellerNotificationsService } from '../../services/marketplace/sellerNotifications.service.js';
 import {
   revisionIdParamSchema,
@@ -365,6 +366,13 @@ essSellerRouter.get(
     ]);
     return sendSuccess(res, { enquiries, listings, unread });
   }),
+);
+
+/* The numbers of the seller Home. Read only and no customer data, so as /overview. */
+essSellerRouter.get(
+  '/insights',
+  seller,
+  wrap(async (req, res) => sendSuccess(res, await sellerInsightsService.getSellerInsights(scopeOf(req)))),
 );
 
 /* ------------------------------------------------------------------ R2.4: company details and change requests */
