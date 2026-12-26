@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Camera } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { PhotoSlot, PhotoState, freshLink, isLocalPhoto } from '@/utils/photoUploads';
@@ -11,6 +11,8 @@ export function PhotoTile({
   slot,
   photo,
   state,
+  onOpen,
+  onCancel,
   onPick,
   onRemove,
   onRetry,
@@ -19,6 +21,9 @@ export function PhotoTile({
   /** A picture still on the phone (data URL) or the link of an uploaded one. */
   photo: string | null;
   state: PhotoState | undefined;
+  /** The camera or the file chooser is being opened; `onCancel`: it was closed without a photo. */
+  onOpen: () => void;
+  onCancel: () => void;
   onPick: (file: File) => void;
   onRemove: () => void;
   onRetry: () => void;
@@ -27,6 +32,15 @@ export function PhotoTile({
   // A link from an earlier day no longer opens: a new one is asked for, once, to show the picture.
   const [renewed, setRenewed] = useState<{ old: string; link: string } | null>(null);
   const shown = photo && renewed?.old === photo ? renewed.link : photo;
+  // React passes "cancel" on only for dialogs.
+  const cancelled = useRef(onCancel);
+  cancelled.current = onCancel;
+  useEffect(() => {
+    const field = input.current;
+    const closed = () => cancelled.current();
+    field?.addEventListener('cancel', closed);
+    return () => field?.removeEventListener('cancel', closed);
+  }, []);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 }}>
@@ -42,6 +56,7 @@ export function PhotoTile({
           const file = e.target.files?.[0];
           e.target.value = ''; // the same file can be chosen again
           if (file) onPick(file);
+          else onCancel();
         }}
       />
       {shown ? (
@@ -68,7 +83,10 @@ export function PhotoTile({
       ) : (
         <button
           type="button"
-          onClick={() => input.current?.click()}
+          onClick={() => {
+            onOpen();
+            input.current?.click();
+          }}
           style={{
             height: '90px',
             border: '1px dashed var(--border-default)',

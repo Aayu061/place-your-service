@@ -143,6 +143,18 @@ export function TechnicianServiceReportForm({
   });
   const slotKey = (slot: PhotoSlot) => `${ownerId}|${scheduleId}|${slot}`;
 
+  // The app can be killed while the camera is open, so the mark is set before it opens.
+  const markedEarlier = useRef({ before: false, after: false });
+  const cameraOpened = (slot: PhotoSlot) => {
+    if (!ownerId) return;
+    markedEarlier.current[slot] = isPhotoMarked(ownerId, scheduleId, slot);
+    markPhoto(ownerId, scheduleId, slot);
+  };
+  /** No photo came of it. A mark that was there before is about another one, and stays. */
+  const cameraCancelled = (slot: PhotoSlot) => {
+    if (ownerId && !markedEarlier.current[slot]) unmarkPhoto(ownerId, scheduleId, slot);
+  };
+
   const applyPreset = (preset: 'PM_STANDARD' | 'GAS_LEAK' | 'BREAKDOWN_CHECK') => {
     if (preset === 'PM_STANDARD') {
       setFilterCleaned(true);
@@ -1436,6 +1448,8 @@ export function TechnicianServiceReportForm({
                     slot={slot}
                     photo={slot === 'before' ? beforePhoto : afterPhoto}
                     state={uploads[slot].state}
+                    onOpen={() => cameraOpened(slot)}
+                    onCancel={() => cameraCancelled(slot)}
                     onPick={(file) => void choosePhoto(slot, file)}
                     onRemove={() => {
                       chosen.current[slot] += 1;

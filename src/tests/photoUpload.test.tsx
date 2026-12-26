@@ -654,6 +654,49 @@ describe('a photo lost before it was saved is named (I3)', () => {
     expect(markers()).toEqual([]);
   });
 
+  const snap = async (slot: 'before' | 'after' = 'before') => {
+    await click('2. Check');
+    await click(slot === 'before' ? 'Snap Before' : 'Snap After');
+  };
+  const cameraClosed = async () => {
+    const input = container.querySelector('input[data-photo="before"]')!;
+    await settle(() => input.dispatchEvent(new Event('cancel', { bubbles: true })));
+  };
+
+  it('the app killed while the camera is open: said when it is opened again', async () => {
+    await openForm();
+    await snap();
+    expect(container.textContent).not.toContain(lost());
+    await closeApp();
+    await openForm();
+    expect(container.textContent).toContain(lost());
+  });
+
+  it('the camera closed without a photo: nothing to say', async () => {
+    await openForm();
+    await snap();
+    expect(markers()).toHaveLength(1);
+    await cameraClosed();
+    expect(markers()).toEqual([]);
+  });
+
+  it('closing the camera keeps an earlier reminder', async () => {
+    localStorage.setItem('pys_photo_tech-A|sched-101|before', String(Date.now()));
+    await openForm();
+    await snap();
+    await cameraClosed();
+    expect(markers()).toHaveLength(1);
+  });
+
+  it('closing the camera keeps the mark of a photo still being shrunk', async () => {
+    slowShrink();
+    await openForm();
+    await choose();
+    await snap();
+    await cameraClosed();
+    expect(markers()).toHaveLength(1);
+  });
+
   it('holds ids only, and is gone once the photo is in the draft', async () => {
     const shrink = slowShrink();
     await openForm();
@@ -918,7 +961,9 @@ describe('one upload and one send across tabs (Minor 8)', () => {
       const first = send();
       await vi.waitFor(() => expect(FakeXhr.all).toHaveLength(1));
       for (let minute = 0; minute < 12; minute++) await vi.advanceTimersByTimeAsync(60_000);
-      expect((await send(true)).kind).toBe('busy');
+      // A second sender that took the lease over would hang on the same upload.
+      const took = new Promise<string>((resolve) => setTimeout(() => resolve('took over'), 1000));
+      expect(await Promise.race([send(true).then((r) => r.kind), took])).toBe('busy');
       FakeXhr.all[0].respond(200);
       expect((await first).kind).toBe('sent');
     } finally {
