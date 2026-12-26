@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, StrictMode, ReactNode } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { IDBObjectStore } from 'fake-indexeddb';
+import { Blob as NodeBlob } from 'node:buffer';
 import { TechnicianServiceReportForm } from '@/pages/technician/TechnicianServiceReportForm';
 import { TechnicianPortal } from '@/pages/technician/TechnicianPortal';
 import { technicianApi, TechJob, TechUser } from '@/services/technicianApi';
@@ -650,6 +651,53 @@ describe('fix round 1', () => {
 
     expect(close).toHaveBeenCalled();
     expect(opens).toBe(2);
+  });
+});
+
+describe('carried from the A2 review', () => {
+  const OLD_SIGN = 'data:image/png;base64,c2ln';
+  const NEW_SIGN = 'data:image/png;base64,bmV3';
+
+  it('a replaced photo or signature does not come back from the old draft when saving fails twice', async () => {
+    localStorage.setItem(LEGACY_KEY, JSON.stringify(draft({ beforePhoto: PHOTO, signature: OLD_SIGN })));
+    const realPut = IDBObjectStore.prototype.put;
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, record: unknown) {
+      const value = (record as { value: ReportDraft }).value;
+      if (value.signature || value.beforePhoto) throw new DOMException('full', 'QuotaExceededError');
+      return realPut.call(this, record);
+    });
+    // The carry-over fails, then the save with the replaced pictures fails too.
+    await expect(saveDraft('tech-A', 'sched-101', draft({ beforePhoto: PHOTO, signature: OLD_SIGN }))).rejects.toThrow();
+    await expect(saveDraft('tech-A', 'sched-101', draft({ beforePhoto: LINK, signature: NEW_SIGN }))).rejects.toThrow();
+    full.mockRestore();
+
+    expect(await stored()).toMatchObject({ beforePhoto: null, signature: null });
+  });
+
+  it('"Start over" cancels a read that is still running', async () => {
+    await saveDraft('tech-A', 'sched-101', { ...complete, beforePhoto: PHOTO });
+    const read = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(() => {
+      throw new DOMException('broken', 'UnknownError');
+    });
+    await openForm();
+    read.mockRestore();
+    // The photo of the stored draft takes long to read.
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    const real = NodeBlob.prototype.arrayBuffer;
+    vi.spyOn(NodeBlob.prototype, 'arrayBuffer').mockImplementationOnce(async function (this: InstanceType<typeof NodeBlob>) {
+      await slow;
+      return real.call(this);
+    });
+    await click('Try again');
+    await click('Start over');
+    await click('Yes, start over');
+    await act(async () => release());
+    await settle();
+
+    expect(valueOf(REP_NO)).toBe('REP-1');
+    expect(container.textContent).not.toContain('Resumed from auto-saved draft');
+    expect(await stored()).toBeNull();
   });
 });
 

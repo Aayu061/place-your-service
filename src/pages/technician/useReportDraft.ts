@@ -180,6 +180,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
 
   /** The technician gives up the stored draft that cannot be read: what is on screen takes its place. */
   const startOver = useCallback(async () => {
+    removals.current += 1; // a read still running must not bring the old draft back
     try {
       await deleteDraft(technicianId!, scheduleId);
     } catch (error) {

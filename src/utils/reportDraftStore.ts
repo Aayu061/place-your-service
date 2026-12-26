@@ -225,8 +225,12 @@ export function saveDraft(technicianId: string, scheduleId: string, draft: Repor
         const old = await readRecord<StoredDraft>('drafts', technicianId, scheduleId);
         const before = old && (await fromStored(old.value));
         const value = { ...record.value };
+        const legacy = readLegacyDraft(scheduleId);
         for (const key of PICTURES) {
-          if (draft[key] && before?.[key] !== draft[key]) delete value[key];
+          if (!draft[key] || before?.[key] === draft[key]) continue;
+          // Left out, the replaced picture of an old draft would come back. Stored as removed, it does not.
+          if (legacy?.[key] && legacy[key] !== draft[key]) value[key] = null;
+          else delete value[key];
         }
         await writeRecord('drafts', { ...record, value });
       } catch {
