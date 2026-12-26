@@ -13,6 +13,16 @@ const savedTime = (savedAt: number) => {
 
 const touchTarget = { minHeight: '44px', fontSize: '14px' };
 
+/** Shown in the fixed bar, so that it cannot be scrolled out of sight. */
+export function SaveWarning({ status }: { status: DraftStatus }) {
+  if (!status || !('failed' in status)) return null;
+  return (
+    <div role="alert" style={{ color: 'var(--color-error-text)', fontSize: '14px', fontWeight: 700 }}>
+      Not saved on this phone: {status.failed}.
+    </div>
+  );
+}
+
 export function DraftNotice({
   status,
   recovered,
@@ -31,11 +41,6 @@ export function DraftNotice({
 
   return (
     <>
-      {status && 'failed' in status && (
-        <div role="alert" style={{ color: 'var(--color-error-text)', fontSize: '14px', fontWeight: 700 }}>
-          Not saved on this phone: {status.failed}.
-        </div>
-      )}
       {status && 'failed' in status && status.unreadable && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
           <Button type="button" variant="outline" style={touchTarget} onClick={onRetry}>

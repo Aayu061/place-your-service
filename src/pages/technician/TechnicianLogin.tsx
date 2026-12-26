@@ -3,6 +3,8 @@ import { KeyRound, Smartphone, LogIn, AlertCircle, ShieldCheck, MessageCircle, C
 import { technicianApi, type TechUser } from '@/services/technicianApi';
 import { getApiErrorMessage } from '@/services/api/client';
 import { checkNewTechPin, storeTokenAfterPinChange } from './pinRules';
+import { mainButton } from './reportStyles';
+import './tech.css';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 
 export interface TechnicianLoginProps {
@@ -137,11 +139,11 @@ export function SetNewPinStep({
           borderRadius: 'var(--radius-md)',
           backgroundColor: 'var(--color-brand)',
           color: '#ffffff',
-          fontSize: 'var(--text-xs)',
           fontWeight: 700,
           border: 'none',
           cursor: saving ? 'not-allowed' : 'pointer',
           opacity: saving ? 0.6 : 1,
+          ...mainButton,
         }}
       >
         {saving ? 'Saving...' : 'Save new PIN and continue'}
@@ -219,6 +221,7 @@ export function TechnicianLogin({ onLoginSuccess, onSwitchToAdmin }: TechnicianL
 
   return (
     <div
+      className="tech-area"
       style={{
         minHeight: '100vh',
         display: 'flex',
@@ -479,7 +482,6 @@ export function TechnicianLogin({ onLoginSuccess, onSwitchToAdmin }: TechnicianL
                 borderRadius: 'var(--radius-md)',
                 backgroundColor: 'var(--color-brand)',
                 color: '#ffffff',
-                fontSize: 'var(--text-xs)',
                 fontWeight: 700,
                 border: 'none',
                 cursor: isSubmitting ? 'not-allowed' : 'pointer',
@@ -490,6 +492,7 @@ export function TechnicianLogin({ onLoginSuccess, onSwitchToAdmin }: TechnicianL
                 boxShadow: 'var(--shadow-sm)',
                 opacity: isSubmitting ? 0.6 : 1,
                 marginTop: 'var(--space-1)',
+                ...mainButton,
               }}
             >
               {isSubmitting ? (
@@ -524,8 +527,8 @@ export function TechnicianLogin({ onLoginSuccess, onSwitchToAdmin }: TechnicianL
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: '6px',
-                fontSize: '11px',
-                color: '#25D366',
+                fontSize: '14px',
+                color: '#15703a',
                 fontWeight: 600,
                 textDecoration: 'none',
                 padding: '6px',
@@ -554,7 +557,7 @@ export function TechnicianLogin({ onLoginSuccess, onSwitchToAdmin }: TechnicianL
                   alignItems: 'center',
                   justifyContent: 'center',
                   gap: '6px',
-                  fontSize: '11px',
+                  fontSize: '14px',
                   color: 'var(--color-success-solid, #2F7654)',
                   fontWeight: 600,
                 }}
@@ -562,7 +565,7 @@ export function TechnicianLogin({ onLoginSuccess, onSwitchToAdmin }: TechnicianL
                 <ShieldCheck size={14} />
                 <span>Isolated Field Technician Session</span>
               </div>
-              <p style={{ fontSize: '10px', color: 'var(--text-muted)', margin: 0 }}>
+              <p style={{ fontSize: '14px', color: 'var(--text-muted)', margin: 0 }}>
                 Authorized for Extreme Sales &amp; Services field staff only.
               </p>
             </div>

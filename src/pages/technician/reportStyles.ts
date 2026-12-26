@@ -1,4 +1,6 @@
 export const touchTarget = { minHeight: '44px', fontSize: '14px' };
+/** The step a screen is there for: "Next", "Send report", "Start". */
+export const mainButton = { minHeight: '48px', fontSize: '15px' };
 export const reportBox = {
   padding: '10px 12px',
   borderRadius: 'var(--radius-md)',

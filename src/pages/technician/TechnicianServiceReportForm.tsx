@@ -12,7 +12,8 @@ import { compressImageFileToJpeg } from '@/utils/mediaUpload';
 import { PhotoSlot, dropPhoto, holdPhoto, ownsPhoto, takeOverPhoto } from '@/utils/photoUploads';
 import { PhotoTile } from './PhotoTile';
 import { Button } from '@/components/ui/Button';
-import { touchTarget } from './reportStyles';
+import { mainButton, touchTarget } from './reportStyles';
+import './tech.css';
 import { usePhotoUploads } from './usePhotoUploads';
 import { UpiQrCode } from '@/components/common/UpiQrCode';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
@@ -32,7 +33,7 @@ import {
   unmarkPhoto,
 } from '@/utils/reportDraftStore';
 import { useReportDraft } from './useReportDraft';
-import { DraftNotice } from './DraftNotice';
+import { DraftNotice, SaveWarning } from './DraftNotice';
 import {
   WaitingReport,
   getWaitingReport,
@@ -90,6 +91,30 @@ async function fetchJob(technicianId: string | null, scheduleId: string): Promis
   }
 }
 
+const barButton = {
+  ...mainButton,
+  padding: '0 12px',
+  borderRadius: 'var(--radius-md)',
+  border: 'none',
+  color: '#ffffff',
+  fontWeight: 800,
+  cursor: 'pointer',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '8px',
+} as const;
+
+type Field =
+  | 'reportNumber' | 'reportedDate' | 'startTime' | 'endTime' | 'diagnosisFindings' | 'workPerformed'
+  | 'technicianRemarks' | 'pendingItemDesc' | 'customerRep';
+interface Problem {
+  step: 1 | 3 | 4;
+  field: Field;
+  message: string;
+  beside: string;
+}
+
 export interface TechnicianServiceReportFormProps {
   scheduleId: string;
   onBack: () => void;
@@ -117,6 +142,8 @@ export function TechnicianServiceReportForm({
   /** Whose report this is: the technician signed in when the form opened, whatever another tab does later. */
   const [ownerId] = useState(() => technicianApi.getStoredTech()?.id ?? null);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  /** The steps on which the technician has asked to go on: their wrong fields are marked. */
+  const [checked, setChecked] = useState<ReadonlySet<number>>(new Set());
   /** The submitted report, while it is not sent. */
   const [unsent, setUnsent] = useState<WaitingReport | null>(null);
   const [isSending, setIsSending] = useState(false);
@@ -558,6 +585,58 @@ export function TechnicianServiceReportForm({
     };
   }, [scheduleId, load, begin, meetServerReport, applyDraft, ownerId]);
 
+  /** What is missing or wrong, in the order of the form. `message` heads the form, `beside` stands by the field. */
+  const problems = (): Problem[] => {
+    const found: Problem[] = [];
+    const need = (wrong: boolean, step: Problem['step'], field: Field, message: string, beside = message) => {
+      if (wrong) found.push({ step, field, message, beside });
+    };
+    const times = 'Service date, start time, and end time are required.';
+    need(!reportNumber.trim(), 1, 'reportNumber', 'Report number is required.');
+    need(!reportedDate, 1, 'reportedDate', times, 'Choose the service date.');
+    need(!startTime, 1, 'startTime', times, 'Choose the start time.');
+    need(!endTime, 1, 'endTime', times, 'Choose the end time.');
+    const asset = siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets;
+    need(Boolean(asset) && diagnosisFindings.trim().length < 2, 3, 'diagnosisFindings',
+      'Inspection findings & diagnosis are required (min 2 characters).');
+    need(workPerformed.trim().length < 2, 3, 'workPerformed', 'Work performed description is required (min 2 characters).');
+    need(technicianRemarks.trim().length < 3, 3, 'technicianRemarks',
+      'Technician observations are required (min 3 characters).');
+    need(primaryOutcome !== 'COMPLETED' && pendingItemDesc.trim().length < 2, 3, 'pendingItemDesc',
+      'Please describe the pending spare parts or repair scope.');
+    need(!customerRep.trim(), 4, 'customerRep', 'Customer representative acknowledgement name is required.');
+    return found;
+  };
+  const wrongNow = problems();
+  const besideOf = (field: Field) => wrongNow.find((p) => p.field === field && checked.has(p.step))?.beside;
+  /** For the field itself: what ties it to its message. */
+  const fieldProps = (field: Field) => ({
+    id: `rf-${field}`,
+    'aria-invalid': Boolean(besideOf(field)),
+    'aria-describedby': besideOf(field) ? `rf-${field}-error` : undefined,
+  });
+  const fieldError = (field: Field) =>
+    besideOf(field) && (
+      <span id={`rf-${field}-error`} style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-error-text)' }}>
+        {besideOf(field)}
+      </span>
+    );
+  /** "Next": stays on a step with something wrong on it. */
+  const next = (from: 1 | 3, to: 2 | 4) => {
+    const wrong = wrongNow.find((p) => p.step === from);
+    setChecked((now) => new Set(now).add(from));
+    setError(wrong?.message ?? null);
+    if (!wrong) setStep(to);
+  };
+
+  // An error is brought into sight: the first marked field, or else the top of the form.
+  useEffect(() => {
+    if (!error) return;
+    const field = document.querySelector('[aria-invalid="true"]');
+    if (field) field.scrollIntoView?.({ block: 'center' });
+    else window.scrollTo?.({ top: 0, behavior: 'smooth' });
+  }, [error, step]);
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     cameraOpen.current = false;
@@ -569,46 +648,18 @@ export function TechnicianServiceReportForm({
       return;
     }
 
-    if (!reportNumber.trim()) {
-      setError('Report number is required.');
-      setStep(1);
+    // "Pending" details are asked for on their step only, as before.
+    const wrong = problems().find((p) => p.field !== 'pendingItemDesc');
+    if (wrong) {
+      setChecked(new Set([1, 3, 4]));
+      setError(wrong.message);
+      setStep(wrong.step);
       return;
     }
-
-    if (!reportedDate || !startTime || !endTime) {
-      setError('Service date, start time, and end time are required.');
-      setStep(1);
-      return;
-    }
-
     const activeAsset = siteAssets.find((a) => a.id === selectedAssetId) || job.ac_assets || null;
 
-    if (activeAsset && (!diagnosisFindings.trim() || diagnosisFindings.trim().length < 2)) {
-      setError('Inspection findings & diagnosis are required (min 2 characters).');
-      setStep(3);
-      return;
-    }
-
-    if (!workPerformed.trim() || workPerformed.trim().length < 2) {
-      setError('Work performed description is required (min 2 characters).');
-      setStep(3);
-      return;
-    }
-
-    if (technicianRemarks.trim().length < 3) {
-      setError('Technician observations are required (min 3 characters).');
-      setStep(3);
-      return;
-    }
-
-    if (!customerRep.trim()) {
-      setError('Customer representative acknowledgement name is required.');
-      setStep(4);
-      return;
-    }
-
     if (reading.current) {
-      setError('The photo is still being read. Press Submit again in a moment.');
+      setError('The photo is still being read. Press Send report again in a moment.');
       return;
     }
     const signedInId = technicianApi.getStoredTech()?.id;
@@ -838,7 +889,7 @@ export function TechnicianServiceReportForm({
           }}
         >
           <div>
-            <div style={{ fontSize: 'var(--text-sm)', fontWeight: 800, color: '#16a34a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div style={{ fontSize: 'var(--text-sm)', fontWeight: 800, color: '#15703a', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <CheckCircle2 size={18} />
               <span>Service Report #{reportNumber} Filed &amp; Archived</span>
             </div>
@@ -896,7 +947,7 @@ export function TechnicianServiceReportForm({
             </div>
             <div>
               <span style={{ color: 'var(--text-muted)' }}>Primary Outcome:</span>
-              <div style={{ fontWeight: 800, color: primaryOutcome === 'COMPLETED' ? '#16a34a' : '#d97706' }}>
+              <div style={{ fontWeight: 800, color: primaryOutcome === 'COMPLETED' ? '#15703a' : '#d97706' }}>
                 {primaryOutcome}
               </div>
             </div>
@@ -973,13 +1024,13 @@ export function TechnicianServiceReportForm({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
               {beforePhoto && (
                 <div>
-                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>Before Service</div>
+                  <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>Before Service</div>
                   <img src={beforePhoto} alt="Before Service" style={{ width: '100%', maxHeight: '180px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--border-default)' }} />
                 </div>
               )}
               {afterPhoto && (
                 <div>
-                  <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>After Service</div>
+                  <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>After Service</div>
                   <img src={afterPhoto} alt="After Service" style={{ width: '100%', maxHeight: '180px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--border-default)' }} />
                 </div>
               )}
@@ -1003,7 +1054,7 @@ export function TechnicianServiceReportForm({
           <div>
             <span style={{ color: 'var(--text-muted)' }}>Customer Sign-off:</span>
             <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{customerRep || 'Customer Representative'}</div>
-            <div style={{ color: '#16a34a', fontWeight: 600, marginTop: '2px' }}>
+            <div style={{ color: '#15703a', fontWeight: 600, marginTop: '2px' }}>
               {isDigitallySigned ? '✓ Digitally Signed on Field Device' : '✓ Verified On-Site'}
             </div>
           </div>
@@ -1012,7 +1063,7 @@ export function TechnicianServiceReportForm({
             <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
               {paymentCollected ? `₹${paymentAmount} via ${paymentMethod}` : 'No Payment Collected (AMC / Balance Due)'}
             </div>
-            {paymentReference && <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>Ref: {paymentReference}</div>}
+            {paymentReference && <div style={{ color: 'var(--text-muted)', fontSize: '14px' }}>Ref: {paymentReference}</div>}
           </div>
         </div>
 
@@ -1037,7 +1088,8 @@ export function TechnicianServiceReportForm({
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+    // The room at the end is for the fixed bar.
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)', paddingBottom: draftStatus && 'failed' in draftStatus ? '140px' : '72px' }}>
       {/* Top Bar with Back Button */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <button
@@ -1157,9 +1209,9 @@ export function TechnicianServiceReportForm({
             type="button"
             onClick={() => setStep(s.num as 1 | 2 | 3 | 4)}
             style={{
-              padding: '6px 4px',
+              padding: '6px 0',
               borderRadius: 'var(--radius-sm)',
-              fontSize: '11px',
+              fontSize: '14px',
               fontWeight: 700,
               border: 'none',
               cursor: 'pointer',
@@ -1198,23 +1250,24 @@ export function TechnicianServiceReportForm({
                 border: '1px solid var(--border-default)',
               }}
             >
-              <span style={{ fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+              <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
                 Customer &amp; Site
               </span>
               <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
                 {job?.customers?.name}
               </p>
-              <p style={{ fontSize: '11px', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
+              <p style={{ fontSize: '14px', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
                 {job?.sites?.site_name} · {job?.sites?.address}
               </p>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
+              <label htmlFor="rf-reportNumber" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
                 Report Number *
               </label>
               <input
                 type="text"
+                {...fieldProps('reportNumber')}
                 value={reportNumber}
                 onChange={(e) => setReportNumber(e.target.value)}
                 placeholder="Auto-generated or enter paper slip no."
@@ -1233,7 +1286,8 @@ export function TechnicianServiceReportForm({
                   textTransform: 'uppercase',
                 }}
               />
-              <p style={{ fontSize: '10px', color: 'var(--text-muted)', margin: 0 }}>
+              {fieldError('reportNumber')}
+              <p style={{ fontSize: '14px', color: 'var(--text-muted)', margin: 0 }}>
                 {copy && !reportNumber
                   ? 'Type the number from your paper slip, or open this job again when there is internet.'
                   : 'Auto-generated serial report number (editable if overriding with a paper slip)'}
@@ -1262,11 +1316,12 @@ export function TechnicianServiceReportForm({
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>Service Date</label>
+                <label htmlFor="rf-reportedDate" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>Service Date</label>
                 <input
                   type="date"
+                  {...fieldProps('reportedDate')}
                   value={reportedDate}
                   onChange={(e) => setReportedDate(e.target.value)}
                   style={{
@@ -1279,11 +1334,13 @@ export function TechnicianServiceReportForm({
                     boxSizing: 'border-box',
                   }}
                 />
+                {fieldError('reportedDate')}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>Start Time</label>
+                <label htmlFor="rf-startTime" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>Start Time</label>
                 <input
                   type="time"
+                  {...fieldProps('startTime')}
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
                   style={{
@@ -1296,11 +1353,13 @@ export function TechnicianServiceReportForm({
                     boxSizing: 'border-box',
                   }}
                 />
+                {fieldError('startTime')}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)' }}>End Time</label>
+                <label htmlFor="rf-endTime" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>End Time</label>
                 <input
                   type="time"
+                  {...fieldProps('endTime')}
                   value={endTime}
                   onChange={(e) => setEndTime(e.target.value)}
                   style={{
@@ -1313,38 +1372,9 @@ export function TechnicianServiceReportForm({
                     boxSizing: 'border-box',
                   }}
                 />
+                {fieldError('endTime')}
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (!reportNumber.trim()) {
-                  setError('Report number is required.');
-                  return;
-                }
-                if (!reportedDate || !startTime || !endTime) {
-                  setError('Service date, start time, and end time are required.');
-                  return;
-                }
-                setError(null);
-                setStep(2);
-              }}
-              style={{
-                width: '100%',
-                padding: '11px 16px',
-                borderRadius: 'var(--radius-md)',
-                backgroundColor: 'var(--color-brand)',
-                color: '#ffffff',
-                fontWeight: 700,
-                fontSize: 'var(--text-xs)',
-                border: 'none',
-                cursor: 'pointer',
-                marginTop: 'var(--space-2)',
-              }}
-            >
-              Continue to Inspection &rarr;
-            </button>
           </div>
         )}
 
@@ -1365,7 +1395,7 @@ export function TechnicianServiceReportForm({
                     gap: '6px',
                   }}
                 >
-                  <span style={{ fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                  <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
                     Inspected AC Equipment
                   </span>
                   {siteAssets.length > 1 && (
@@ -1397,7 +1427,7 @@ export function TechnicianServiceReportForm({
                         {[activeAsset.brand, activeAsset.model_number].filter(Boolean).join(' ') || 'AC Unit'}{' '}
                         {activeAsset.room_location ? `(${activeAsset.room_location})` : ''}
                       </p>
-                      <p style={{ fontSize: '11px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', margin: '2px 0 0 0' }}>
+                      <p style={{ fontSize: '14px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', margin: '2px 0 0 0' }}>
                         Tag: {activeAsset.asset_tag || 'Unassigned'}
                         {activeAsset.tonnage ? ` · ${activeAsset.tonnage} Ton` : ''}
                       </p>
@@ -1422,16 +1452,16 @@ export function TechnicianServiceReportForm({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                  <span style={{ fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', color: '#b45309' }}>
+                  <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: '#b45309' }}>
                     Reported Breakdown Symptom
                   </span>
                   {job.service_requests.issue_category && (
-                    <span style={{ fontSize: '10px', fontWeight: 700, color: '#b45309', backgroundColor: 'rgba(245, 158, 11, 0.2)', padding: '2px 6px', borderRadius: '4px' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 700, color: '#b45309', backgroundColor: 'rgba(245, 158, 11, 0.2)', padding: '2px 6px', borderRadius: '4px' }}>
                       {getBreakdownCategoryLabel(job.service_requests.issue_category)}
                     </span>
                   )}
                 </div>
-                <p style={{ fontSize: '11px', color: 'var(--text-primary)', margin: '4px 0 0 0', lineHeight: 1.4 }}>
+                <p style={{ fontSize: '14px', color: 'var(--text-primary)', margin: '4px 0 0 0', lineHeight: 1.4 }}>
                   <strong>Client Complaint:</strong> {job.service_requests.description}
                 </p>
               </div>
@@ -1439,7 +1469,7 @@ export function TechnicianServiceReportForm({
 
             {/* Quick Presets */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>
                 ⚡ Quick Presets
               </span>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -1449,11 +1479,11 @@ export function TechnicianServiceReportForm({
                   style={{
                     padding: '6px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     backgroundColor: 'rgba(34, 197, 94, 0.1)',
                     border: '1px solid rgba(34, 197, 94, 0.3)',
-                    color: '#16a34a',
+                    color: '#15703a',
                     cursor: 'pointer',
                   }}
                 >
@@ -1465,7 +1495,7 @@ export function TechnicianServiceReportForm({
                   style={{
                     padding: '6px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     backgroundColor: 'rgba(59, 130, 246, 0.1)',
                     border: '1px solid rgba(59, 130, 246, 0.3)',
@@ -1481,7 +1511,7 @@ export function TechnicianServiceReportForm({
                   style={{
                     padding: '6px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     backgroundColor: 'rgba(245, 158, 11, 0.1)',
                     border: '1px solid rgba(245, 158, 11, 0.3)',
@@ -1545,7 +1575,7 @@ export function TechnicianServiceReportForm({
                 gap: '8px',
               }}
             >
-              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-primary)' }}>
+              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
                 📸 On-Site Photo Proof (Before & After)
               </span>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
@@ -1598,7 +1628,7 @@ export function TechnicianServiceReportForm({
               {gasAdded && (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', paddingTop: '4px' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 600 }}>Gas Type</span>
+                    <span style={{ fontSize: '14px', color: 'var(--text-muted)', fontWeight: 600 }}>Gas Type</span>
                     <select
                       value={gasType}
                       onChange={(e) => setGasType(e.target.value)}
@@ -1617,7 +1647,7 @@ export function TechnicianServiceReportForm({
                     </select>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 600 }}>Qty Added (kg)</span>
+                    <span style={{ fontSize: '14px', color: 'var(--text-muted)', fontWeight: 600 }}>Qty Added (kg)</span>
                     <input
                       type="number"
                       step="0.05"
@@ -1636,43 +1666,6 @@ export function TechnicianServiceReportForm({
                   </div>
                 </div>
               )}
-            </div>
-
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                style={{
-                  width: '33%',
-                  padding: '10px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--border-default)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  color: 'var(--text-primary)',
-                  fontSize: 'var(--text-xs)',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                &larr; Back
-              </button>
-              <button
-                type="button"
-                onClick={() => setStep(3)}
-                style={{
-                  width: '67%',
-                  padding: '10px',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: 'var(--color-brand)',
-                  color: '#ffffff',
-                  fontSize: 'var(--text-xs)',
-                  fontWeight: 700,
-                  border: 'none',
-                  cursor: 'pointer',
-                }}
-              >
-                Next: Outcome &rarr;
-              </button>
             </div>
           </div>
         )}
@@ -1726,11 +1719,11 @@ export function TechnicianServiceReportForm({
                   style={{
                     padding: '10px 6px',
                     borderRadius: 'var(--radius-md)',
-                    border: primaryOutcome === 'COMPLETED' ? '1px solid #16a34a' : '1px solid var(--border-default)',
+                    border: primaryOutcome === 'COMPLETED' ? '1px solid #15703a' : '1px solid var(--border-default)',
                     backgroundColor: primaryOutcome === 'COMPLETED' ? 'rgba(34, 197, 94, 0.12)' : 'var(--bg-surface-subtle)',
-                    color: primaryOutcome === 'COMPLETED' ? '#16a34a' : 'var(--text-secondary)',
+                    color: primaryOutcome === 'COMPLETED' ? '#15703a' : 'var(--text-secondary)',
                     fontWeight: 700,
-                    fontSize: '11px',
+                    fontSize: '14px',
                     cursor: 'pointer',
                   }}
                 >
@@ -1746,7 +1739,7 @@ export function TechnicianServiceReportForm({
                     backgroundColor: primaryOutcome === 'PENDING_PARTS' ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-surface-subtle)',
                     color: primaryOutcome === 'PENDING_PARTS' ? '#d97706' : 'var(--text-secondary)',
                     fontWeight: 700,
-                    fontSize: '11px',
+                    fontSize: '14px',
                     cursor: 'pointer',
                   }}
                 >
@@ -1762,7 +1755,7 @@ export function TechnicianServiceReportForm({
                     backgroundColor: primaryOutcome === 'PENDING_REPAIRS' ? 'rgba(239, 68, 68, 0.12)' : 'var(--bg-surface-subtle)',
                     color: primaryOutcome === 'PENDING_REPAIRS' ? '#dc2626' : 'var(--text-secondary)',
                     fontWeight: 700,
-                    fontSize: '11px',
+                    fontSize: '14px',
                     cursor: 'pointer',
                   }}
                 >
@@ -1778,6 +1771,7 @@ export function TechnicianServiceReportForm({
                 </label>
                 <input
                   type="text"
+                  {...fieldProps('pendingItemDesc')}
                   value={pendingItemDesc}
                   onChange={(e) => setPendingItemDesc(e.target.value)}
                   placeholder={
@@ -1796,12 +1790,14 @@ export function TechnicianServiceReportForm({
                     boxSizing: 'border-box',
                   }}
                 />
+                {fieldError('pendingItemDesc')}
               </div>
             )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Inspection Findings &amp; Diagnosis</label>
+              <label htmlFor="rf-diagnosisFindings" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Inspection Findings &amp; Diagnosis</label>
               <textarea
+                {...fieldProps('diagnosisFindings')}
                 value={diagnosisFindings}
                 onChange={(e) => setDiagnosisFindings(e.target.value)}
                 rows={2}
@@ -1818,11 +1814,13 @@ export function TechnicianServiceReportForm({
                   fontFamily: 'inherit',
                 }}
               />
+              {fieldError('diagnosisFindings')}
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Work Performed Description *</label>
+              <label htmlFor="rf-workPerformed" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Work Performed Description *</label>
               <textarea
+                {...fieldProps('workPerformed')}
                 value={workPerformed}
                 onChange={(e) => setWorkPerformed(e.target.value)}
                 rows={2}
@@ -1839,11 +1837,13 @@ export function TechnicianServiceReportForm({
                   fontFamily: 'inherit',
                 }}
               />
+              {fieldError('workPerformed')}
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Technician Observations *</label>
+              <label htmlFor="rf-technicianRemarks" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Technician Observations *</label>
               <textarea
+                {...fieldProps('technicianRemarks')}
                 value={technicianRemarks}
                 onChange={(e) => setTechnicianRemarks(e.target.value)}
                 rows={2}
@@ -1860,63 +1860,7 @@ export function TechnicianServiceReportForm({
                   fontFamily: 'inherit',
                 }}
               />
-            </div>
-
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => setStep(2)}
-                style={{
-                  width: '33%',
-                  padding: '10px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--border-default)',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  color: 'var(--text-primary)',
-                  fontSize: 'var(--text-xs)',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                &larr; Back
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const activeAsset = siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets || null;
-                  if (activeAsset && diagnosisFindings.trim().length < 2) {
-                    setError('Inspection findings & diagnosis are required (min 2 characters).');
-                    return;
-                  }
-                  if (workPerformed.trim().length < 2) {
-                    setError('Work performed description is required (min 2 characters).');
-                    return;
-                  }
-                  if (technicianRemarks.trim().length < 3) {
-                    setError('Technician observations are required (min 3 characters).');
-                    return;
-                  }
-                  if (primaryOutcome !== 'COMPLETED' && pendingItemDesc.trim().length < 2) {
-                    setError('Please describe the pending spare parts or repair scope.');
-                    return;
-                  }
-                  setError(null);
-                  setStep(4);
-                }}
-                style={{
-                  width: '67%',
-                  padding: '10px',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: 'var(--color-brand)',
-                  color: '#ffffff',
-                  fontSize: 'var(--text-xs)',
-                  fontWeight: 700,
-                  border: 'none',
-                  cursor: 'pointer',
-                }}
-              >
-                Next: Customer Sign &rarr;
-              </button>
+              {fieldError('technicianRemarks')}
             </div>
           </div>
         )}
@@ -1955,7 +1899,7 @@ export function TechnicianServiceReportForm({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px dashed var(--border-default)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                     <div>
-                      <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Amount (₹) *</label>
+                      <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Amount (₹) *</label>
                       <input
                         type="number"
                         min="0"
@@ -1966,7 +1910,7 @@ export function TechnicianServiceReportForm({
                       />
                     </div>
                     <div>
-                      <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Mode</label>
+                      <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Mode</label>
                       <select
                         value={paymentMethod}
                         onChange={(e) => setPaymentMethod(e.target.value as 'UPI' | 'CASH' | 'CHEQUE' | 'NEFT')}
@@ -1982,21 +1926,21 @@ export function TechnicianServiceReportForm({
 
                   {paymentMethod === 'UPI' && (
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '10px', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', gap: '6px' }}>
-                      <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)' }}>Customer Scans to Pay Instantly</span>
+                      <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>Customer Scans to Pay Instantly</span>
                       <UpiQrCode
                         amount={Number(paymentAmount) || 0}
                         note={`Rep_${reportNumber || 'PYS'}`}
                         size={120}
                         showDetails={false}
                       />
-                      <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                      <span style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
                         UPI ID: {COMPANY_BANK_DETAILS.upiId}
                       </span>
                     </div>
                   )}
 
                   <div>
-                    <label style={{ fontSize: '11px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>
+                    <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>
                       {paymentMethod === 'UPI' ? 'UPI UTR / Transaction ID' : 'Receipt / Cheque / Ref Number'}
                     </label>
                     <input
@@ -2012,9 +1956,10 @@ export function TechnicianServiceReportForm({
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Customer Representative Name *</label>
+              <label htmlFor="rf-customerRep" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Customer Representative Name *</label>
               <input
                 type="text"
+                {...fieldProps('customerRep')}
                 value={customerRep}
                 onChange={(e) => setCustomerRep(e.target.value)}
                 placeholder="Name of person acknowledging visit"
@@ -2031,82 +1976,57 @@ export function TechnicianServiceReportForm({
                   boxSizing: 'border-box',
                 }}
               />
+              {fieldError('customerRep')}
             </div>
 
             {/* Signature Box */}
             <SignaturePad value={signature} onChange={setSignature} />
-
-            {/* Final Submit Button */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px' }}>
-              {error && (
-                <div
-                  style={{
-                    padding: 'var(--space-3)',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: 'var(--color-error-bg)',
-                    border: '1px solid var(--color-error-border)',
-                    color: 'var(--color-error-text)',
-                    fontSize: '14px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                  }}
-                >
-                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                  <span>{error}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                style={{
-                  width: '100%',
-                  padding: '12px 16px',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: '#16a34a',
-                  color: '#ffffff',
-                  fontWeight: 800,
-                  fontSize: 'var(--text-sm)',
-                  border: 'none',
-                  cursor: isSubmitting ? 'not-allowed' : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  boxShadow: 'var(--shadow-sm)',
-                  opacity: isSubmitting ? 0.6 : 1,
-                }}
-              >
-                {isSubmitting ? (
-                  <span>Submitting &amp; Syncing Report...</span>
-                ) : (
-                  <>
-                    <CheckCircle2 size={16} />
-                    <span>Submit &amp; Sync Report</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setStep(3)}
-                style={{
-                  width: '100%',
-                  padding: '8px',
-                  background: 'none',
-                  border: 'none',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--text-secondary)',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                &larr; Back to Outcome
-              </button>
-            </div>
           </div>
         )}
+
+        {/* Always in sight: what is not saved, and the way on. */}
+        <div className="tech-action-bar" data-action-bar>
+          <div style={{ maxWidth: '640px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <SaveWarning status={draftStatus} />
+            <div style={{ display: 'flex', gap: '8px' }}>
+              {step > 1 && (
+                <button
+                  key="back"
+                  type="button"
+                  onClick={() => setStep((step - 1) as 1 | 2 | 3)}
+                  style={{ ...barButton, flex: 1, border: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface-subtle)', color: 'var(--text-primary)' }}
+                >
+                  &larr; {step === 4 ? 'Back to Outcome' : 'Back'}
+                </button>
+              )}
+              {/* Each has its own key: a "Next" that turned into the submit button under the finger would send. */}
+              {step === 4 ? (
+                <button
+                  key="send"
+                  type="submit"
+                  disabled={isSubmitting}
+                  style={{ ...barButton, flex: 2, backgroundColor: '#166534', cursor: isSubmitting ? 'not-allowed' : 'pointer', opacity: isSubmitting ? 0.6 : 1 }}
+                >
+                  {isSubmitting ? 'Sending…' : (
+                    <>
+                      <CheckCircle2 size={18} />
+                      <span>Send report</span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <button
+                  key={`next-${step}`}
+                  type="button"
+                  onClick={() => (step === 1 ? next(1, 2) : step === 2 ? setStep(3) : next(3, 4))}
+                  style={{ ...barButton, flex: 2, backgroundColor: 'var(--color-brand)' }}
+                >
+                  {step === 1 ? 'Continue to Inspection' : step === 2 ? 'Next: Outcome' : 'Next: Customer Sign'} &rarr;
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
       </form>
     </div>
   );

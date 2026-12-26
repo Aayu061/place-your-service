@@ -21,6 +21,9 @@ import { useConnection } from './useConnection';
 import { useReportSender } from './useReportSender';
 import { ConnectionNotice } from './ConnectionNotice';
 import { WaitingReports } from './WaitingReports';
+import { Button } from '@/components/ui/Button';
+import { Modal } from '@/components/ui/Modal';
+import { mainButton, touchTarget } from './reportStyles';
 
 export interface TechnicianPortalProps {
   onSwitchToAdmin: () => void;
@@ -51,6 +54,9 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
   const [currentTab, setCurrentTab] = useState<TechTab>(readTechTabFromUrl);
   const [activeScheduleId, setActiveScheduleId] = useState<string | null>(readTechJobIdFromUrl);
   const [unsent, setUnsent] = useState<UnsentOnSignOut | null>(null);
+
+  /** Where the technician was going when the open report could not be saved. */
+  const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
 
   const connected = useConnection();
   const sender = useReportSender(token && tech ? tech.id : null, connected);
@@ -91,6 +97,16 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
         setTech(null);
       });
   }, [token]);
+
+  /** Asks first when leaving the open report would drop what was typed. */
+  const leaveForm = (go: () => void) => {
+    if (currentTab !== 'report' || !hasSaveFailed()) return go();
+    void saveOpenDrafts().then(({ unsaved }) => (unsaved ? setLeaving({ go }) : go()));
+  };
+  const openReport = (scheduleId: string) => {
+    setActiveScheduleId(scheduleId);
+    setCurrentTab('report');
+  };
 
   const handleLoginSuccess = () => {
     setToken(technicianApi.getToken());
@@ -133,10 +149,12 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
   return (
     <TechnicianLayout
       activeTab={currentTab === 'report' ? 'jobs' : currentTab}
-      onTabChange={(tab) => {
-        setCurrentTab(tab);
-        setActiveScheduleId(null);
-      }}
+      onTabChange={(tab) =>
+        leaveForm(() => {
+          setCurrentTab(tab);
+          setActiveScheduleId(null);
+        })
+      }
       onLogout={() => void requestSignOut()}
       tech={tech}
       onTechChange={(updated) => setTech(updated)}
@@ -153,10 +171,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
         sent={sender.sent}
         sending={sender.sending}
         onSendNow={(scheduleId) => void sender.sendNow(scheduleId)}
-        onOpen={(scheduleId) => {
-          setActiveScheduleId(scheduleId);
-          setCurrentTab('report');
-        }}
+        onOpen={(scheduleId) => leaveForm(() => openReport(scheduleId))}
         onRemove={(scheduleId) => void sender.remove(scheduleId)}
         onSignIn={signOut}
         onDismissSent={sender.dismissSent}
@@ -166,10 +181,12 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
           key={activeScheduleId}
           scheduleId={activeScheduleId}
           onSignIn={signOut}
-          onBack={() => {
-            setActiveScheduleId(null);
-            setCurrentTab('jobs');
-          }}
+          onBack={() =>
+            leaveForm(() => {
+              setActiveScheduleId(null);
+              setCurrentTab('jobs');
+            })
+          }
           onSuccess={() => {
             setActiveScheduleId(null);
             setCurrentTab('jobs');
@@ -185,12 +202,37 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
       ) : (
         <TechnicianDashboard
           filterTab={currentTab === 'completed' ? 'completed' : 'jobs'}
-          onStartReport={(scheduleId) => {
-            setActiveScheduleId(scheduleId);
-            setCurrentTab('report');
-          }}
+          onStartReport={openReport}
         />
       )}
+      <Modal
+        isOpen={leaving !== null}
+        onClose={() => setLeaving(null)}
+        title="Leave without saving?"
+        maxWidth="440px"
+        footer={
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '8px' }}>
+            <Button type="button" autoFocus style={mainButton} onClick={() => setLeaving(null)}>
+              Stay here
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              style={touchTarget}
+              onClick={() => {
+                setLeaving(null);
+                leaving?.go();
+              }}
+            >
+              Leave anyway
+            </Button>
+          </div>
+        }
+      >
+        <p style={{ margin: 0, fontSize: '14px' }}>
+          What you typed could not be saved on this phone. If you leave now, it is lost.
+        </p>
+      </Modal>
       <SignOutWarning unsent={unsent} onStay={() => setUnsent(null)} onSignOut={signOut} />
     </TechnicianLayout>
   );

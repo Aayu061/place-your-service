@@ -76,7 +76,7 @@ export function WaitingReportCard({
           <>
             <strong>{heading[r.state]}</strong>
             {/* Without "Open job" this is the open job. */}
-            {r.state === 'changed' && (onOpen ? ' Open the job and press Submit to send it.' : ' Press Submit to send it.')}
+            {r.state === 'changed' && (onOpen ? ' Open the job and press Send report to send it.' : ' Press Send report to send it.')}
             {' '}
             {r.reason}
             {r.state === 'waiting' && ' It is tried again while this app is open.'}

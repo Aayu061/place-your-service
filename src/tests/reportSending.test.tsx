@@ -913,7 +913,7 @@ describe('edited after Submit: nothing is sent or deleted by itself', () => {
     expect(post).toHaveBeenCalledTimes(1);
     await flush(500);
     expect(await draftNumber()).toBe('REP-8');
-    expect(container.textContent).toContain(CHANGED + ' Open the job and press Submit to send it.');
+    expect(container.textContent).toContain(CHANGED + ' Open the job and press Send report to send it.');
     expect(buttonNamed('Open job')).toBeDefined();
     expect(buttonNamed('Send now')).toBeUndefined();
     expect(buttonNamed('Remove from this phone')).toBeUndefined();

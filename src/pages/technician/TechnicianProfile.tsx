@@ -3,6 +3,7 @@ import { Phone, Mail, LogOut, ArrowLeft, Lock, CheckCircle2, AlertCircle } from 
 import { technicianApi } from '@/services/technicianApi';
 import { getApiErrorMessage } from '@/services/api/client';
 import { checkNewTechPin, storeTokenAfterPinChange } from './pinRules';
+import { mainButton } from './reportStyles';
 
 export interface TechnicianProfileProps {
   onLogout: () => void;
@@ -128,7 +129,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
               marginTop: '4px',
               padding: '2px 8px',
               borderRadius: '9999px',
-              fontSize: '11px',
+              fontSize: '14px',
               fontFamily: 'var(--font-mono)',
               fontWeight: 700,
               backgroundColor: 'rgba(168, 72, 28, 0.1)',
@@ -161,7 +162,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
           style={{
             fontWeight: 700,
             textTransform: 'uppercase',
-            fontSize: '10px',
+            fontSize: '14px',
             letterSpacing: '0.05em',
             color: 'var(--text-muted)',
             margin: 0,
@@ -181,9 +182,9 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
             border: '1px solid var(--border-default)',
           }}
         >
-          <Phone size={16} style={{ color: '#16a34a' }} />
+          <Phone size={16} style={{ color: '#15703a' }} />
           <div>
-            <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block' }}>Registered Mobile</span>
+            <span style={{ fontSize: '14px', color: 'var(--text-muted)', display: 'block' }}>Registered Mobile</span>
             <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{profile?.phone || 'Not available'}</span>
           </div>
         </div>
@@ -202,7 +203,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
           >
             <Mail size={16} style={{ color: '#2563eb' }} />
             <div>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)', display: 'block' }}>Email</span>
+              <span style={{ fontSize: '14px', color: 'var(--text-muted)', display: 'block' }}>Email</span>
               <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{profile.email}</span>
             </div>
           </div>
@@ -210,7 +211,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
 
         {(profile?.specializations?.length ?? 0) > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '4px' }}>
-            <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 600 }}>Specializations</span>
+            <span style={{ fontSize: '14px', color: 'var(--text-muted)', fontWeight: 600 }}>Specializations</span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
               {(profile?.specializations ?? []).map((spec: string, i: number) => (
                 <span
@@ -218,7 +219,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
                   style={{
                     padding: '3px 8px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     backgroundColor: 'var(--bg-surface-subtle)',
                     border: '1px solid var(--border-default)',
                     color: 'var(--text-primary)',
@@ -266,7 +267,7 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
           <input
             type="password"
             inputMode="numeric"
@@ -312,8 +313,8 @@ export function TechnicianProfile({ onLogout, onBackToJobs }: TechnicianProfileP
             backgroundColor: 'var(--color-brand)',
             color: '#ffffff',
             fontWeight: 700,
-            fontSize: 'var(--text-xs)',
             cursor: pinUpdating ? 'wait' : 'pointer',
+            ...mainButton,
           }}
         >
           {pinUpdating ? 'Updating PIN...' : 'Update Field PIN'}

@@ -7,6 +7,7 @@ import {
   LogOut,
   ChevronDown,
 } from 'lucide-react';
+import '@/pages/technician/tech.css';
 import { technicianApi, TechUser } from '@/services/technicianApi';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 
@@ -54,7 +55,7 @@ export function TechnicianLayout({
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'AVAILABLE':
-        return { label: 'On Duty · Available', dotColor: '#22c55e', bgColor: 'rgba(34, 197, 94, 0.12)', textColor: '#16a34a' };
+        return { label: 'On Duty · Available', dotColor: '#22c55e', bgColor: 'rgba(34, 197, 94, 0.12)', textColor: '#15703a' };
       case 'BUSY':
       case 'ON_DUTY':
         return { label: 'On Site · Busy', dotColor: '#f59e0b', bgColor: 'rgba(245, 158, 11, 0.12)', textColor: '#d97706' };
@@ -68,6 +69,7 @@ export function TechnicianLayout({
 
   return (
     <div
+      className="tech-area"
       style={{
         minHeight: '100vh',
         backgroundColor: 'var(--bg-canvas)',
@@ -138,7 +140,7 @@ export function TechnicianLayout({
                   style={{
                     padding: '1px 6px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '10px',
+                    fontSize: '12px',
                     fontFamily: 'var(--font-mono)',
                     fontWeight: 700,
                     backgroundColor: 'rgba(168, 72, 28, 0.1)',
@@ -150,7 +152,7 @@ export function TechnicianLayout({
               </div>
               <p
                 style={{
-                  fontSize: '10px',
+                  fontSize: '12px',
                   color: 'var(--text-muted)',
                   margin: 0,
                   whiteSpace: 'nowrap',
@@ -175,7 +177,7 @@ export function TechnicianLayout({
                 gap: '6px',
                 padding: '6px 12px',
                 borderRadius: '9999px',
-                fontSize: '11px',
+                fontSize: '12px',
                 fontWeight: 600,
                 backgroundColor: statusInfo.bgColor,
                 border: `1px solid ${statusInfo.dotColor}`,
@@ -223,7 +225,7 @@ export function TechnicianLayout({
                     textAlign: 'left',
                     padding: '8px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     display: 'flex',
                     alignItems: 'center',
@@ -245,7 +247,7 @@ export function TechnicianLayout({
                     textAlign: 'left',
                     padding: '8px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     display: 'flex',
                     alignItems: 'center',
@@ -267,7 +269,7 @@ export function TechnicianLayout({
                     textAlign: 'left',
                     padding: '8px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     display: 'flex',
                     alignItems: 'center',
@@ -332,7 +334,9 @@ export function TechnicianLayout({
           zIndex: 30,
           backgroundColor: 'var(--bg-surface)',
           borderTop: '1px solid var(--border-default)',
-          padding: '6px 16px',
+          height: 'var(--tech-nav-height)',
+          boxSizing: 'border-box',
+          padding: '4px 16px',
           boxShadow: 'var(--shadow-md)',
         }}
       >
@@ -355,7 +359,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'jobs' ? 700 : 500,
               color: activeTab === 'jobs' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'jobs' ? 'rgba(168, 72, 28, 0.08)' : 'none',
@@ -378,7 +382,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'analytics' ? 700 : 500,
               color: activeTab === 'analytics' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'analytics' ? 'rgba(168, 72, 28, 0.08)' : 'none',
@@ -401,7 +405,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'completed' ? 700 : 500,
               color: activeTab === 'completed' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'completed' ? 'rgba(168, 72, 28, 0.08)' : 'none',
@@ -424,7 +428,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'profile' ? 700 : 500,
               color: activeTab === 'profile' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'profile' ? 'rgba(168, 72, 28, 0.08)' : 'none',
