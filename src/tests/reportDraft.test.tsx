@@ -358,15 +358,18 @@ describe('the report form', () => {
     const send = vi.spyOn(technicianApi, 'submitFieldReport').mockRejectedValue(new Error('no network'));
     await openForm();
     await submitForm();
+    await act(() => vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1)));
+    await flush(200);
     expect(await stored()).not.toBeNull();
 
     let confirm!: (value: { id: string; reportNumber: string }) => void;
     send.mockReturnValue(new Promise((resolve) => { confirm = resolve; }));
     await submitForm();
+    await act(() => vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2)));
     expect(await stored()).not.toBeNull(); // sent, not yet confirmed
 
     await act(async () => confirm({ id: 'r', reportNumber: 'REP-7' }));
-    await flush();
+    await act(() => vi.waitFor(() => expect(onSuccess).toHaveBeenCalled()));
     expect(onSuccess).toHaveBeenCalled();
     await unmount();
     expect(await stored()).toBeNull();
@@ -376,7 +379,7 @@ describe('the report form', () => {
     await saveDraft('tech-A', 'sched-101', draft());
     localStorage.setItem(LEGACY_KEY, JSON.stringify(draft()));
     vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue({
-      schedule: job, existingReport: { id: 'r1', report_number: 'REP-1' },
+      schedule: job, existingReport: { id: 'r1', report_number: 'REP-7' },
     } as never);
     await openForm();
     await settle();
@@ -450,6 +453,7 @@ describe('only what the technician changed is restored over the job', () => {
     await saveDraft('tech-A', 'sched-101', { ...(await stored())!, workPerformed: 'Washed', technicianRemarks: 'Fine' });
     await openForm();
     await submitForm();
+    await act(() => vi.waitFor(() => expect(send).toHaveBeenCalled()));
     expect(send.mock.calls[0][0].serviceExecutionType).toBe('DIAGNOSTIC_INSPECTION');
   });
 

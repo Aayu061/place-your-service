@@ -21,6 +21,18 @@ import { SignaturePad } from './SignaturePad';
 import { ReportDraft } from '@/utils/reportDraftStore';
 import { useReportDraft } from './useReportDraft';
 import { DraftNotice } from './DraftNotice';
+import {
+  WaitingReport,
+  getWaitingReport,
+  onOutboxChange,
+  otherNumberReason,
+  queueReport,
+  removeWaitingReport,
+  sendReport,
+  serverNumber,
+  settleWaitingReport,
+} from '@/utils/reportOutbox';
+import { RemoveReportModal } from './RemoveReportModal';
 
 export interface TechnicianServiceReportFormProps {
   scheduleId: string;
@@ -42,6 +54,11 @@ export function TechnicianServiceReportForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  /** The submitted report, while it is not sent. */
+  const [unsent, setUnsent] = useState<WaitingReport | null>(null);
+  /** The server has a report for this job and what is on the phone was not sent. */
+  const [officeNotice, setOfficeNotice] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   // Form State
   const [reportNumber, setReportNumber] = useState('');
@@ -219,11 +236,74 @@ export function TechnicianServiceReportForm({
     status: draftStatus, recovered, load, begin, discard, finish, retry, startOver,
   } = useReportDraft(scheduleId, draftFields, applyDraft);
 
+  const leftRef = useRef(false);
+  const onSuccessRef = useRef(onSuccess);
+  onSuccessRef.current = onSuccess;
+  /** The server has the report: drop the draft and go back, once. */
+  const leave = useCallback(async () => {
+    if (leftRef.current) return;
+    leftRef.current = true;
+    discards.current += 1;
+    await finish();
+    onSuccessRef.current();
+  }, [finish]);
+
+  // A waiting report may be sent, or refused, while this form is open.
+  useEffect(
+    () =>
+      onOutboxChange((event) => {
+        if (event.type === 'sent') {
+          if (event.scheduleId === scheduleId) void leave();
+          return;
+        }
+        const techId = technicianApi.getStoredTech()?.id;
+        if (techId) {
+          void getWaitingReport(techId, scheduleId).then((report) => setUnsent((shown) => shown && report));
+        }
+      }),
+    [scheduleId, leave],
+  );
+
+  /**
+   * The server already has a report for this job. What is on the phone goes only when its number is the same;
+   * otherwise it stays and the technician is told.
+   */
+  const meetServerReport = useCallback(
+    async (existing: TechExistingReportRef) => {
+      const techId = technicianApi.getStoredTech()?.id;
+      if (!techId) return;
+      if (await getWaitingReport(techId, scheduleId)) {
+        const result = await settleWaitingReport(techId, scheduleId, existing);
+        if (result.kind === 'kept') setOfficeNotice(result.report.reason);
+        return;
+      }
+      const stored = await load(true);
+      if (!stored) return;
+      const mine = stored.draft.reportNumber?.trim();
+      const theirs = serverNumber(existing);
+      if (mine === theirs && existing.status !== 'DRAFT') void finish();
+      else setOfficeNotice(otherNumberReason(theirs, mine !== theirs ? mine : undefined));
+    },
+    [scheduleId, load, finish],
+  );
+
+  const removeMyCopy = async () => {
+    setRemoving(false);
+    const techId = technicianApi.getStoredTech()?.id;
+    if (techId) await removeWaitingReport(techId, scheduleId);
+    await finish();
+    setOfficeNotice(null);
+  };
+
   // The form as it is before the job or a draft fills it.
   const blankRef = useRef(draftFields);
 
   const handleDiscardDraft = () => {
     discards.current += 1;
+    const techId = technicianApi.getStoredTech()?.id;
+    // A report given up must not be sent later.
+    if (techId) void removeWaitingReport(techId, scheduleId);
+    setUnsent(null);
     applyDraft(discard());
     setStep(1);
     setError(null);
@@ -240,8 +320,8 @@ export function TechnicianServiceReportForm({
         setJob(schedule);
 
         if (loadedReport) {
-          // The server has this report: a draft of it is of no more use.
-          void finish();
+          await meetServerReport(loadedReport);
+          if (cancelled) return;
           setExistingReport(loadedReport);
           setIsReadOnly(true);
           // Only the server's signature counts here.
@@ -327,7 +407,7 @@ export function TechnicianServiceReportForm({
     return () => {
       cancelled = true;
     };
-  }, [scheduleId, load, begin, finish, applyDraft]);
+  }, [scheduleId, load, begin, meetServerReport, applyDraft]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -371,9 +451,16 @@ export function TechnicianServiceReportForm({
       return;
     }
 
+    const techId = technicianApi.getStoredTech()?.id;
+    if (!techId) {
+      setError('You are signed out. Sign in again to send this report.');
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       setError(null);
+      setUnsent(null);
 
       const payload = {
         scheduleId,
@@ -434,9 +521,17 @@ export function TechnicianServiceReportForm({
             : [],
       };
 
-      await technicianApi.submitFieldReport(payload);
-      await finish();
-      onSuccess();
+      // Kept on the phone before anything is sent; the sender asks the server first and never sends twice.
+      await queueReport(techId, payload, job.customers?.name || '');
+      const result = await sendReport(techId, scheduleId, { manual: true });
+      if (result.kind === 'sent' || result.kind === 'none') {
+        await leave();
+      } else if (result.kind === 'busy') {
+        setError('This report is being sent already. Wait a moment.');
+      } else {
+        setUnsent(result.report);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } catch (err: unknown) {
       const msg = getApiErrorMessage(err, 'Failed to submit service report.');
       setError(msg);
@@ -445,6 +540,14 @@ export function TechnicianServiceReportForm({
       setIsSubmitting(false);
     }
   };
+
+  const problem =
+    error ||
+    (unsent &&
+      (unsent.state === 'waiting'
+        ? `Waiting to send. ${unsent.reason} It is tried again while this app is open.` +
+          (unsent.onlyInMemory ? ' This phone could not keep it: do not close this page.' : '')
+        : unsent.reason));
 
   if (isLoading) {
     return (
@@ -482,6 +585,44 @@ export function TechnicianServiceReportForm({
             {job?.schedule_number}
           </div>
         </div>
+
+        {officeNotice && (
+          <div
+            role="alert"
+            style={{
+              padding: '12px',
+              borderRadius: 'var(--radius-md)',
+              backgroundColor: 'var(--color-error-bg)',
+              border: '1px solid var(--color-error-border)',
+              color: 'var(--color-error-text)',
+              fontSize: '14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <span>{officeNotice}</span>
+            <button
+              type="button"
+              onClick={() => setRemoving(true)}
+              style={{
+                minHeight: '44px',
+                fontSize: '14px',
+                fontWeight: 700,
+                alignSelf: 'flex-start',
+                padding: '0 12px',
+                borderRadius: 'var(--radius-md)',
+                border: '1px solid var(--border-default)',
+                backgroundColor: 'var(--bg-surface)',
+                color: 'var(--text-primary)',
+                cursor: 'pointer',
+              }}
+            >
+              Remove my copy from this phone
+            </button>
+          </div>
+        )}
+        <RemoveReportModal isOpen={removing} onKeep={() => setRemoving(false)} onRemove={() => void removeMyCopy()} />
 
         {/* Informative Header Banner */}
         <div
@@ -724,7 +865,7 @@ export function TechnicianServiceReportForm({
       </div>
 
       {/* Error Alert Banner */}
-      {error && (
+      {problem && (
         <div
           style={{
             padding: 'var(--space-3)',
@@ -732,14 +873,14 @@ export function TechnicianServiceReportForm({
             backgroundColor: 'var(--color-error-bg)',
             border: '1px solid var(--color-error-border)',
             color: 'var(--color-error-text)',
-            fontSize: 'var(--text-xs)',
+            fontSize: '14px',
             display: 'flex',
             alignItems: 'flex-start',
             gap: '8px',
           }}
         >
           <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-          <span>{error}</span>
+          <span>{problem}</span>
         </div>
       )}
 
@@ -1727,7 +1868,7 @@ export function TechnicianServiceReportForm({
 
             {/* Final Submit Button */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px' }}>
-              {error && (
+              {problem && (
                 <div
                   style={{
                     padding: 'var(--space-3)',
@@ -1735,14 +1876,14 @@ export function TechnicianServiceReportForm({
                     backgroundColor: 'var(--color-error-bg)',
                     border: '1px solid var(--color-error-border)',
                     color: 'var(--color-error-text)',
-                    fontSize: 'var(--text-xs)',
+                    fontSize: '14px',
                     display: 'flex',
                     alignItems: 'center',
                     gap: '8px',
                   }}
                 >
                   <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                  <span>{error}</span>
+                  <span>{problem}</span>
                 </div>
               )}
 

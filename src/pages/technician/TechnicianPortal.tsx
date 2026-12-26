@@ -8,6 +8,12 @@ import { TechnicianProfile } from './TechnicianProfile';
 import { TechnicianAnalytics } from './TechnicianAnalytics';
 import { SignOutWarning, UnsentOnSignOut } from './SignOutWarning';
 import { countUnsentDrafts, deleteExpiredDrafts, saveOpenDrafts } from '@/utils/reportDraftStore';
+import { listWaitingReports } from '@/utils/reportOutbox';
+import { ApiError } from '@/services/api/client';
+import { useConnection } from './useConnection';
+import { useReportSender } from './useReportSender';
+import { ConnectionNotice } from './ConnectionNotice';
+import { WaitingReports } from './WaitingReports';
 
 export interface TechnicianPortalProps {
   onSwitchToAdmin: () => void;
@@ -39,6 +45,9 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
   const [activeScheduleId, setActiveScheduleId] = useState<string | null>(readTechJobIdFromUrl);
   const [unsent, setUnsent] = useState<UnsentOnSignOut | null>(null);
 
+  const connected = useConnection();
+  const sender = useReportSender(token && tech ? tech.id : null, connected);
+
   useEffect(() => {
     // Drafts older than 14 days go. A phone without storage has none.
     deleteExpiredDrafts().catch(() => {});
@@ -64,7 +73,10 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
       .then((profile) => {
         setTech(profile);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        // No answer, or a server that is busy or broken, says nothing about the sign-in: keep it.
+        const status = error instanceof ApiError ? error.statusCode : null;
+        if (status !== null && (status === 0 || status === 408 || status === 429 || status >= 500)) return;
         technicianApi.clearSession();
         setToken(null);
         setTech(null);
@@ -79,7 +91,9 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
 
   // Signing out never deletes a draft. It warns first when a report is not sent.
   const requestSignOut = async () => {
-    const { unsaved } = await saveOpenDrafts();
+    const open = await saveOpenDrafts();
+    const onlyInPage = tech ? (await listWaitingReports(tech.id)).some((r) => r.onlyInMemory) : false;
+    const unsaved = open.unsaved || onlyInPage;
     const count = tech ? await countUnsentDrafts(tech.id).catch(() => 0) : 0;
     if (count === 0 && !unsaved) signOut();
     else setUnsent({ count: Math.max(count, 1), unsaved });
@@ -113,9 +127,24 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
       onLogout={() => void requestSignOut()}
       tech={tech}
       onTechChange={(updated) => setTech(updated)}
+      notice={<ConnectionNotice connected={connected} />}
     >
+      <WaitingReports
+        reports={sender.reports}
+        sent={sender.sent}
+        sending={sender.sending}
+        onSendNow={(scheduleId) => void sender.sendNow(scheduleId)}
+        onOpen={(scheduleId) => {
+          setActiveScheduleId(scheduleId);
+          setCurrentTab('report');
+        }}
+        onRemove={(scheduleId) => void sender.remove(scheduleId)}
+        onSignIn={signOut}
+        onDismissSent={sender.dismissSent}
+      />
       {currentTab === 'report' && activeScheduleId ? (
         <TechnicianServiceReportForm
+          key={activeScheduleId}
           scheduleId={activeScheduleId}
           onBack={() => {
             setActiveScheduleId(null);

@@ -17,6 +17,8 @@ export interface TechnicianLayoutProps {
   tech: TechUser | null;
   onTechChange?: (tech: TechUser) => void;
   children: React.ReactNode;
+  /** Shown in the top bar, which stays in sight. */
+  notice?: React.ReactNode;
 }
 
 export function TechnicianLayout({
@@ -26,6 +28,7 @@ export function TechnicianLayout({
   tech,
   onTechChange,
   children,
+  notice,
 }: TechnicianLayoutProps) {
   const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -301,6 +304,7 @@ export function TechnicianLayout({
             </button>
           </div>
         </div>
+        {notice}
       </header>
 
       {/* Main Field Workspace */}

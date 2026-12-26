@@ -47,7 +47,8 @@ export function SignOutWarning({
             </p>
           ) : (
             <p style={{ margin: '8px 0 0' }}>
-              If you sign out, the drafts stay on this phone for you and are removed after 14 days.
+              If you sign out, they stay on this phone for you. Nothing is sent while you are signed out. Drafts are
+              removed after 14 days.
             </p>
           )}
         </div>

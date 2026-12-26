@@ -181,7 +181,8 @@ describe('Technician report: customer signature', () => {
     await act(async () => {
       container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    expect(spy).toHaveBeenCalledTimes(1);
+    // The report is kept on the phone and the server asked before it is posted.
+    await act(() => vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1)));
     return spy.mock.calls[0][0];
   };
 
