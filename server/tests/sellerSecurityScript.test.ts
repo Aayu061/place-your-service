@@ -182,6 +182,64 @@ describe('seller-security staging script: the lists it works from', () => {
     const cases: Array<[string, string]> = [['x r25te-abc123-a@example.com', 'email'], [jwt, 'token'], [`token_hash=${'0'.repeat(56)}`, 'link'], ['sb_secret_abcdefghijkl', 'key'], ['R25te-abcdefghijkl', 'password'], ['from 2001:db8:abc1:2301::1', 'address'], ['call 9000000101', 'phone']];
     for (const [text, kind] of cases) expect(S.leaks(text), kind).toEqual([kind]);
   });
+
+  it('finds every internet address and every "ip" field, and no time, version, id or port', () => {
+    for (const t of ['{"message":"x","ip":"::1"}', '{"ip":null}', "{ ip: '10.0.0.9' }", '{"ipAddress":"x"}', 'from 203.0.113.7.', 'at 127.0.0.1:4021', '[::1]:3117', '::ffff:127.0.0.1', 'peer 2600:1f18:22::5: refused', '2001:db8:abc1:2301::/64', 'fe80::1%eth0'])
+      expect(S.leaks(t), t).toEqual(['address']);
+    for (const t of ['{"timestamp":"2026-12-25T14:31:12.705Z"}', '12:00:01 GET /x', 'Next.js 16.4.6', 'zip: 400001', 'Foo::bar node::x', '3f2a1b4c-0000-4000-8000-1234567890ab', 'READY PYS 2b919d0', 'http://localhost:3117', 'ships: 3'])
+      expect(S.leaks(t), t).toEqual([]);
+  });
+
+  it('server output: blanks only the link token of a "next dev" request line, and looks for the real tokens in the rest', () => {
+    const link = 'ab12'.repeat(14);
+    const sig = 'S1g_'.repeat(10);
+    const known = new Set([link, sig, 'refresh12345'].map((t) => S.tokenPrint(t)));
+    const dev = (path: string) => ` GET ${path} 200 in 51ms (next.js: 3ms)`;
+    const scan = (lines: string[], web = true) => S.scanOutput(lines.join('\n'), { web, known, secrets: ['the-signing-secret'] });
+    const kinds = (r: any) => r.found.flatMap((f: any) => f.kinds);
+
+    const fine = scan(['   - Local:         http://127.0.0.1:3117', dev(`/seller/welcome?token_hash=${link}&step=x`), dev('/seller/login')]);
+    expect(fine).toMatchObject({ found: [], blanked: 1, blankedReal: 1, start: 1, blocked: [] });
+    expect(scan([dev('/seller/welcome?token_hash=somebodyelse')])).toMatchObject({ found: [], blanked: 1, blankedReal: 0 });
+    // everything else in a request line is looked at
+    expect(kinds(scan([dev('/seller?email=a@example.com')]))).toEqual(['email']);
+    expect(kinds(scan([dev(`/seller/${link}`)]))).toEqual(['real token']);
+    expect(kinds(scan([dev('/x?from=203.0.113.7')]))).toEqual(['address']);
+    // the token anywhere else, whatever is written around it
+    expect(kinds(scan([`redirect to /seller/welcome?token_hash=${link}`]))).toEqual(['link', 'real token']);
+    expect(kinds(scan([dev(`/seller/welcome?token_hash=${link}`)], false))).toEqual(['link', 'real token']);
+    expect(kinds(scan([`x="${link}"`, 'session refresh12345.', `h.p.${sig}`]))).toEqual(['real token', 'real token', 'real token']);
+    expect(kinds(scan(['key the-signing-secret']))).toEqual(['key']);
+    // the picture server's own address, which next dev prints when this PC's name service gives a special one: a server, no visitor
+    const picture = (host: string, rest = '') => ` x upstream image https://${host}/storage/v1/object/public/ess-product-photos/a.png hostname resolved to private IP ["64:ff9b::a00:1","10.1.1.1"]${rest}`;
+    expect(scan([picture(`${STAGING_REF}.supabase.co`)])).toMatchObject({ found: [], imageServer: 1 });
+    expect(kinds(scan([picture('other.example')]))).toEqual(['address']);
+    expect(kinds(scan([picture(`${STAGING_REF}.supabase.co`, ' for 203.0.113.7')]))).toEqual(['address']);
+    expect(kinds(scan([picture(`${STAGING_REF}.supabase.co`)], false))).toEqual(['address']);
+    // a refused connection is told with its host
+    expect(scan(['BLOCKED-CONNECTION registry.npmjs.org', 'BLOCKED-CONNECTION api.resend.com', 'BLOCKED-CONNECTION api.resend.com']).blocked).toEqual(['registry.npmjs.org', 'api.resend.com', 'api.resend.com']);
+  });
+
+  it('prints no address when it shows a line', () => {
+    expect(S.hide('{"ip":"203.0.113.7"} [2600:1f18:22::5]:80')).not.toMatch(/203\.0|2600/);
+  });
+
+  it('storage: only a refusal by the access rules counts as a refusal of an upload', () => {
+    const rls = 'new row violates row-level security policy';
+    expect(S.refusedByRule({ status: 400, json: { statusCode: '403', message: rls } })).toBe(true);
+    expect(S.refusedByRule({ status: 403, json: { message: rls } })).toBe(true);
+    expect(S.refusedByRule({ status: 400, json: { statusCode: '415', message: 'mime type text/plain is not supported' } })).toBe(false);
+    expect(S.refusedByRule({ status: 403, json: { statusCode: '403', message: 'Invalid Compact JWS' } })).toBe(false);
+    expect(S.refusedByRule({ status: 400, json: { statusCode: '404', message: 'Bucket not found' } })).toBe(false);
+    expect(S.refusedByRule({ status: 200, json: { Key: 'x' } })).toBe(false);
+  });
+
+  it('F10-03: a sweep where the tables were mostly not found proves nothing', () => {
+    expect(S.mostlyDenied({ 42501: 200, PGRST205: 4 })).toBe(true);
+    expect(S.mostlyDenied({ 42501: 100, PGRST205: 104 })).toBe(false);
+    expect(S.mostlyDenied({ PGRST205: 204 })).toBe(false);
+    expect(S.mostlyDenied({})).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -226,7 +284,7 @@ describe('seller-security staging script: the clean-up, on a small made-up datab
     const d = (await one("INSERT INTO public.email_deliveries(entity_id, recipient_email) VALUES ($1, $2) RETURNING id", [l, mail('c1')])).id;
     await db.query('INSERT INTO public.email_delivery_attempts(delivery_id) VALUES ($1)', [d]);
     await db.query('INSERT INTO public.idempotency_records VALUES ($1)', [`r25te-${run}-1:aa`]);
-    await db.query("INSERT INTO storage.objects(bucket_id, name) VALUES ('ess-product-photos', $1), ('ess-product-photos', $2)", [`sellers/${code}/a.png`, `r25te-${run}-direct.txt`]);
+    await db.query("INSERT INTO storage.objects(bucket_id, name) VALUES ('ess-product-photos', $1), ('ess-product-photos', $2)", [`sellers/${code}/a.png`, `r25te-${run}-control.png`]);
     await db.query('INSERT INTO public.activity_logs(actor_profile_id, seller_id) VALUES ($1, $2)', [u, s]);
     for (const k of S.counterKeys(cfg, run, [mail('admin')]).slice(0, 3)) await db.query('INSERT INTO public.customer_portal_visitor_limits(key_hash, hits) VALUES ($1, 9)', [k]);
   }
@@ -277,7 +335,7 @@ describe('seller-security staging script: the clean-up, on a small made-up datab
       const { left, kept } = await S.cleanup(db, cfg, auth, RUN);
       expect(S.notZero(left)).toBe('');
       expect(kept).toMatchObject({ suspendedSellers: 1, profiles: 1, bannedUsers: 1, finishedRevisions: 1, activityRows: 1 });
-      expect(removed.sort()).toEqual([`r25te-${RUN}-direct.txt`, `sellers/R25TE-${RUN.toUpperCase()}-A/a.png`]);
+      expect(removed.sort()).toEqual([`r25te-${RUN}-control.png`, `sellers/R25TE-${RUN.toUpperCase()}-A/a.png`]);
       expect(banned).toHaveLength(1);
       expect((await S.leftOf(db, cfg, OTHER))).toEqual(before); // the other run is untouched
       expect(await count("public.customers WHERE name = 'Somebody'")).toBe(1);
@@ -318,5 +376,10 @@ describe('seller_privileges.staging.sql', () => {
     expect(code).not.toMatch(/\b(UPDATE|DELETE FROM|TRUNCATE TABLE|DROP|ALTER)\s+(public|storage|auth)\./i);
     expect(code).toMatch(/has_function_privilege/);
     expect(code).toMatch(/get_user_role\(uuid\)/);
+    // later objects: tried with real probes made in this transaction, not read from pg_default_acl (which cannot show the built-in rights)
+    expect(code).not.toMatch(/pg_default_acl/);
+    for (const kind of ['TABLE', 'SEQUENCE', 'FUNCTION']) expect(code).toMatch(new RegExp(`CREATE ${kind} public\\.r25te_later`));
+    expect(code).not.toMatch(/GRANT[^;]*r25te_later/);
+    expect(code.trim()).toMatch(/ROLLBACK;$/);
   });
 });

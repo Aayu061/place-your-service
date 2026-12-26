@@ -16,7 +16,7 @@
 // Environment: STAGING_DATABASE_URL, STAGING_SUPABASE_URL, STAGING_SUPABASE_ANON_KEY, STAGING_SUPABASE_SERVICE_ROLE_KEY,
 //   STAGING_ESS_KEY_ID, STAGING_ESS_SECRET, PYS_LOCAL_URL (as seller-sessions.staging.cjs), WEB_LOCAL_URL (the local ESS-web),
 //   R25_BOX_KEY (the INTEGRATION_SECRET_KEY of the local PYS), R25_RUNS_FILE, R25_CHECKS_FILE (one line per password check
-//   that left for Supabase, written by the run's preload; it holds times only).
+//   that left for Supabase, written by the run's preload; it holds times only; beside it, in *.tokens, the SHA-256 of the run's tokens).
 const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
@@ -24,6 +24,7 @@ const base = require('./seller-sessions.staging.cjs'); // the reviewed guard, si
 
 const BUCKET = 'ess-product-photos';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const SECRET = Symbol('the secret key');
 const LOCAL_WEB = /^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}$/;
 const PHONE = (n) => `90000001${String(n).padStart(2, '0')}`;
 const password = () => `R25te-${crypto.randomBytes(18).toString('base64url')}`;
@@ -193,11 +194,44 @@ async function cleanup(C, cfg, auth, run) {
 }
 
 // ------------------------------------------------------------------------------------------------ output
-const LEAKS = [['email', /[\w.+-]+@[\w-]+\.[\w.-]+/], ['token', /\bey[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/], ['link', /token_hash=|\/seller\/welcome\?/], ['key', /\bsb_(secret|publishable)_[\w-]{8,}/],
-  ['password', /\bR25te-[\w-]{8,}/], ['address', /2001:db8:/i], ['phone', /\b90000001\d\d\b/]];
+const LEAKS = [['email', /[\w.+-]+@[\w-]+\.[\w.-]+/], ['token', /\bey[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/], ['link', /token_hash=(?!<blanked>)/], ['key', /\bsb_(secret|publishable)_[\w-]{8,}/],
+  ['password', /\bR25te-[\w-]{8,}/], ['phone', /\b90000001\d\d\b/]];
+/** Every IPv4 and IPv6 address in a text (a time, a version or an id is none). */
+function addressesIn(text) {
+  const v4 = (text.match(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)/g) ?? []).filter((a) => net.isIPv4(a));
+  const v6 = (text.match(/(?<![\w:.])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])/gi) ?? []).map((a) => (a.endsWith('::') ? a : a.replace(/:$/, ''))).filter((a) => /[0-9a-f]/i.test(a) && net.isIPv6(a));
+  return [...v4, ...v6];
+}
+/** A field that is there to hold an address, whatever is in it. */
+const IP_FIELD = /(?<![\w-])(ip|ip_?addr(ess)?|(client|remote|visitor)_?(ip|address))["']?\s*[:=]/i;
 /** The kinds of private text found in a server's output (never the text itself). */
-const leaks = (text) => LEAKS.filter(([, re]) => re.test(text)).map(([kind]) => kind);
-const hide = (t) => String(t).split('\n')[0].replace(/[\w.+-]+@[\w.-]+/g, '<email>').replace(/\b(sb_|ey)[\w.-]{8,}/g, '<key>').replace(/\b[0-9a-f]{40,}\b/g, '<hash>').replace(/2001:db8[0-9a-f:]*/gi, '<address>').replace(/\b\d{10}\b/g, '<phone>').slice(0, 220);
+const leaks = (text) => [...LEAKS.filter(([, re]) => re.test(text)).map(([kind]) => kind), ...(IP_FIELD.test(text) || addressesIn(text).length ? ['address'] : [])];
+const hide = (t) => { let s = String(t).split('\n')[0]; for (const a of addressesIn(s)) s = s.split(a).join('<address>');
+  return s.replace(/[\w.+-]+@[\w.-]+/g, '<email>').replace(/\b(sb_|ey)[\w.-]{8,}/g, '<key>').replace(/\b[0-9a-f]{40,}\b/g, '<hash>').replace(/2001:db8[0-9a-f:]*/gi, '<address>').replace(/\b\d{10}\b/g, '<phone>').slice(0, 220); };
+
+// The real tokens of a run (links, sessions), so that the servers' output can be searched for exactly these. Only their SHA-256 is written, beside
+// R25_CHECKS_FILE in the folder that the suite deletes. Of a session token only the last part counts: the text is cut at every other sign than A-z 0-9 _ -.
+const tokenPrint = (t) => sha256(String(t).split('.').pop());
+const remember = (...tokens) => { if (process.env.R25_CHECKS_FILE) fs.appendFileSync(`${process.env.R25_CHECKS_FILE}.tokens`, tokens.filter(Boolean).map((t) => `${tokenPrint(t)}\n`).join('')); };
+const remembered = (checksFile) => new Set((fs.existsSync(`${checksFile}.tokens`) ? fs.readFileSync(`${checksFile}.tokens`, 'utf8') : '').split(/\r?\n/).filter(Boolean));
+const remembering = (auth) => ({ ...auth, ...Object.fromEntries(['signIn', 'verify', 'refresh'].map((k) => [k, async (...a) => { const r = await auth[k](...a); if (r.s) remember(r.s.access, r.s.refresh); return r; }])) });
+
+/** Looks through everything one server printed. Left out: only the lines in which "next dev" says where it listens. In a request line of "next dev" only the
+ *  value of token_hash is blanked (it prints every address it serves; the real website does not), and the rest of that line is looked at like any other. */
+function scanOutput(text, { web = false, known = new Set(), secrets = [] } = {}) {
+  const out = { lines: 0, start: 0, requests: 0, blanked: 0, blankedReal: 0, imageServer: 0, found: [], blocked: [] };
+  for (let line of text.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {
+    const stop = /^BLOCKED-CONNECTION ?(.*)$/.exec(line); if (stop) { out.blocked.push(stop[1]); continue; }
+    if (web && /^\s*- (Local|Network):\s+http:\/\/\S+\s*$/.test(line)) { out.start += 1; continue; }
+    if (web && /^\s*(GET|POST|HEAD) \/\S* \d{3} in /.test(line)) { out.requests += 1; line = line.replace(/(token_hash=)([^&\s]+)/g, (_, k, v) => { out.blanked += 1; if (known.has(tokenPrint(v))) out.blankedReal += 1; return `${k}<blanked>`; }); }
+    // the address of staging's own picture server (a server, no visitor): next dev prints it when this PC's name service gives a special one
+    if (web) line = line.replace(/(upstream image https:\/\/eqhnaarawjbnjikajfpz\.supabase\.co\/\S+ hostname resolved to private IP) \[[^\]]*\]/, (_, k) => { out.imageServer += 1; return `${k} [<server>]`; });
+    out.lines += 1; const kinds = leaks(line); if (secrets.some((x) => x && line.includes(x)) && !kinds.includes('key')) kinds.push('key');
+    if ((line.match(/[\w-]+/g) ?? []).some((w) => known.has(sha256(w)))) kinds.push('real token');
+    if (kinds.length) out.found.push({ kinds, line });
+  }
+  return out;
+}
 let failed = 0; let total = 0;
 const check = (name, ok, detail = '') => { total += 1; if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${hide(detail)})` : ''}`); return ok; };
 const must = (what, r, status = 200) => { if (r.status !== status) throw new Error(`step failed: ${what} (status=${r.status} ${r.code || ''} ${r.message || ''})`); return r.data; };
@@ -281,9 +315,9 @@ async function makeWorld(C, cfg, auth, onRun = () => {}) {
     const email = mail(`${s.code.slice(-1).toLowerCase()}-${label}`);
     const r = await ad('POST', `/sellers/${s.id}/users`, { email, fullName: `R25TE ${run} ${label}`, role });
     const d = must('invite a seller user', r, 201);
-    return { email, userId: d.user.id, profileId: d.user.profileId, link: d.setPasswordLink, hash: base.tokenHashOf(d.setPasswordLink), noStore: r.noStore };
+    remember(base.tokenHashOf(d.setPasswordLink)); return { email, userId: d.user.id, profileId: d.user.profileId, link: d.setPasswordLink, hash: base.tokenHashOf(d.setPasswordLink), noStore: r.noStore };
   };
-  const reissue = async (s, u) => { const link = must('reissue', await ad('POST', `/sellers/${s.id}/users/${u.userId}/reissue`)).setPasswordLink; return Object.assign(u, { link, hash: base.tokenHashOf(link) }); };
+  const reissue = async (s, u) => { const link = must('reissue', await ad('POST', `/sellers/${s.id}/users/${u.userId}/reissue`)).setPasswordLink; remember(base.tokenHashOf(link)); return Object.assign(u, { link, hash: base.tokenHashOf(link) }); };
   /** Opens the link and sets the first password. */
   const firstPassword = async (u) => {
     const v = await auth.verify(u.hash); if (!v.s) throw new Error(`step failed: open the invite link (${v.err})`);
@@ -315,7 +349,7 @@ async function makeWorld(C, cfg, auth, onRun = () => {}) {
 
 /** Runs one test: set-up, body, and always the clean-up of its own run. */
 async function session(cfg, body) {
-  const auth = base.makeAuth(cfg); const C = await open(cfg); let run = null;
+  const auth = remembering(base.makeAuth(cfg)); const C = await open(cfg); let run = null;
   try { const W = await makeWorld(C, cfg, auth, (r) => { run = r; }); await body({ C, cfg, auth, ...W }); }
   catch (e) { check('the run reached its end', false, e.message); }
   finally {
@@ -345,6 +379,12 @@ const real = (cols) => cols.filter((c) => !c.made);
 const noRow = (cols) => { const c = encodeURIComponent((real(cols)[0] ?? cols[0]).name); return `and=(${c}.is.null,${c}.not.is.null)`; };
 const brokenRow = (cols) => { const need = real(cols).filter((c) => c.notnull); return need.length ? Object.fromEntries(need.map((c) => [c.name, null])) : null; };
 
+/** "42501" is the refusal for want of permission; the other codes only say "no such table", which says nothing about rights. */
+const mostlyDenied = (codes) => { const all = Object.values(codes).reduce((a, b) => a + b, 0); return all > 0 && (codes['42501'] ?? 0) / all >= 0.9; };
+const told = (codes) => Object.entries(codes).map(([c, n]) => `${n} × ${c}`).join(', ');
+/** Storage: refused by the access rules (its answer is often status 400 with "403" inside), not for the file type, the bucket or the token. */
+const refusedByRule = ({ status, json }) => status >= 400 && (status === 403 || String(json?.statusCode) === '403') && /row-level security/i.test(String(json?.message));
+
 /** F10-01, -02, -04, -05 on the real stack: a few calls each. Every route is walked by server/tests/sellerTokenEverywhere.test.ts. */
 async function wrongPerson({ cfg, signed, adm, sellers: { a } }) {
   const staff = []; for (const p of ['/intakes', '/customers', '/staff', '/service-requests']) staff.push((await fetch(`${cfg.pysUrl}/api/v1${p}`, { headers: { authorization: `Bearer ${a.token}` } })).status);
@@ -366,12 +406,12 @@ async function link({ auth, ad, sellers: { a, b }, invite, reissue, signed }) {
   check('LINK after a reissue the old link no longer works', !old.s, old.err); check('LINK the new link works', Boolean(now.s), now.err); check('LINK a used link does not work twice', !twice.s, twice.err);
   const early = await signed('GET', '/api/v1/ess/seller/overview', { token: now.s?.access });
   check('LINK before the first password nothing but the password step opens (403)', is(early, 403, 'PASSWORD_CHANGE_REQUIRED'), say(early));
-  // What a staff "forgot password" request does to a waiting invite: the same one-time token of the account is replaced. The admin
-  // call makes that token WITHOUT sending an email; the real request would send one.
+  // What a staff "forgot password" request does to a waiting invite. The real request would send an email, so it is NOT made here: the admin
+  // link call stands in for it. Both make a recovery token for the account; that they replace the invite's token alike is assumed, not shown.
   const f = await invite(b, 'MEMBER', 'forgot'); const forgot = await auth.admin().generateLink({ type: 'recovery', email: f.email });
   if (forgot.error) throw new Error(`step failed: forgot password (${forgot.error.code || forgot.error.status})`);
   const waiting = await auth.verify(f.hash);
-  console.log(`ANSWER  after a "forgot password" request for an invited seller, the invite link ${waiting.s ? 'STILL WORKS' : 'NO LONGER WORKS: press "Reissue access"'}`);
+  console.log(`ANSWER  (from the admin link call, which stands in for a "forgot password" request) the invite link of an invited seller ${waiting.s ? 'STILL WORKS' : 'NO LONGER WORKS: press "Reissue access"'}`);
   await reissue(b, f); const again = await auth.verify(f.hash);
   check('LINK "Reissue access" gives a working link after a forgot-password request', Boolean(again.s), again.err);
   must('remove that user', await ad('DELETE', `/sellers/${b.id}/users/${f.userId}`));
@@ -429,32 +469,48 @@ async function database({ C, cfg, Q, run, sellers: { a } }) {
   check(`F10-03 catalogue: no right to write for anon or authenticated on any of the ${rels.length} public tables and views`, rels.length > 50 && !writable.length, writable.join(' '));
   const jobs = []; const REFUSED = ['42501', 'PGRST205', '42P01'];
   for (const [who, token] of [["the seller's token", a.token], ['the public key alone', null]]) {
-    const seen = []; const wrote = []; let empty = 0; let sent = 0;
+    const seen = []; const wrote = []; let empty = 0; let sent = 0; const readCodes = {}; const writeCodes = {}; const add = (codes, r) => { codes[r.code || r.status] = (codes[r.code || r.status] ?? 0) + 1; };
     for (const r of rels) jobs.push(async () => {
       const p = encodeURIComponent(r.relname); const g = await call('rest', 'GET', `${p}?select=*&limit=1`, token);
-      if (g.rows || ![200, 401, 403, 404].includes(g.status)) seen.push(`${r.relname} ${g.status}`); else if (g.status === 200) empty += 1;
+      if (g.rows || ![200, 401, 403, 404].includes(g.status)) seen.push(`${r.relname} ${g.status}`); else if (g.status === 200) empty += 1; else add(readCodes, g);
       if (r.writable) return;
       const none = noRow(r.cols); const row = r.kind === 'v' || r.kind === 'm' ? null : brokenRow(r.cols); const col = (real(r.cols)[0] ?? r.cols[0]).name;
       const tries = [await call('rest', 'PATCH', `${p}?${none}`, token, { [col]: null }), await call('rest', 'DELETE', `${p}?${none}`, token), ...(row ? [await call('rest', 'POST', p, token, row)] : [])];
-      sent += tries.length; if (!tries.every((t) => t.status >= 400 && REFUSED.includes(t.code))) wrote.push(`${r.relname} ${tries.map(say).join(',')}`);
+      sent += tries.length; for (const t of tries) add(writeCodes, t); if (!tries.every((t) => t.status >= 400 && REFUSED.includes(t.code))) wrote.push(`${r.relname} ${tries.map(say).join(',')}`);
     });
     await Promise.all(Array.from({ length: 8 }, async () => { while (jobs.length) await jobs.shift()(); }));
-    check(`F10-03 ${who}: no row from any of the ${rels.length} tables and views`, !seen.length, seen.join(' ') || `${rels.length - empty} refused, ${empty} empty`);
-    check(`F10-03 ${who}: every UPDATE, DELETE and INSERT is refused for want of permission`, !wrote.length && sent > rels.length, wrote.join(' ') || `${sent} tries`);
+    check(`F10-03 ${who}: no row from any of the ${rels.length} tables and views`, !seen.length && (empty === rels.length || mostlyDenied(readCodes)), seen.join(' ') || `${rels.length - empty} refused: ${told(readCodes)}; ${empty} empty`);
+    check(`F10-03 ${who}: every UPDATE, DELETE and INSERT is refused for want of permission`, !wrote.length && sent > rels.length && mostlyDenied(writeCodes), wrote.join(' ') || `${sent} tries: ${told(writeCodes)}`);
   }
   const mine = []; for (const [t, f, body] of [['ess_products', `id=eq.${a.pid}`, { stock: 5 }], ['sellers', `id=eq.${a.id}`, { status: 'ACTIVE' }], ['seller_users', `profile_id=eq.${a.profileId}`, { role: 'OWNER' }], ['profiles', `id=eq.${a.profileId}`, { full_name: `R25TE ${run} owner` }]]) mine.push(await call('rest', 'PATCH', `${t}?${f}`, a.token, body));
   check("F10-03 the seller's own product, seller, membership and profile rows cannot be changed directly", mine.every((r) => r.status >= 400 && r.code === '42501'), mine.map(say).join('; '));
 
-  const buckets = (await C.query('SELECT id FROM storage.buckets ORDER BY 1')).rows.map((r) => r.id); const bad = [];
-  const control = await fetch(`${cfg.supaUrl}/storage/v1/bucket`, { headers: { apikey: cfg.serviceKey, authorization: `Bearer ${cfg.serviceKey}` } }).then((r) => r.json());
-  for (const [who, token] of [['token', a.token], ['public key', null]]) {
-    const l = await call('storage', 'GET', 'bucket', token); if (l.rows) bad.push(`${who}: sees ${l.rows} buckets`);
-    for (const b of buckets) {
-      const o = await call('storage', 'POST', `object/list/${b}`, token, { prefix: '', limit: 1 }); if (o.rows) bad.push(`${who}: lists ${b}`);
-      const up = await call('storage', 'POST', `object/${b}/r25te-${run}-direct.txt`, token, {}); if (up.status < 400) bad.push(`${who}: uploads to ${b}`); // would be removed by the clean-up
-    }
+  // storage: a real picture lies in every bucket, so that "nothing listed" and "no download" can fail; the clean-up removes it by its name
+  const buckets = (await C.query('SELECT id, public FROM storage.buckets ORDER BY 1')).rows; const file = `r25te-${run}-control.png`; const direct = `r25te-${run}-direct.png`;
+  const store = async (method, p, token, body, type) => {
+    const key = token === SECRET ? cfg.serviceKey : cfg.anonKey; const bearer = token === SECRET ? cfg.serviceKey : token;
+    const res = await fetch(`${cfg.supaUrl}/storage/v1/${p}`, { method, headers: { apikey: key, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(type ? { 'content-type': type } : {}) }, body });
+    const bytes = Buffer.from(await res.arrayBuffer()); let json = null; try { json = JSON.parse(bytes.toString('utf8')); } catch { /* a file */ } return { status: res.status, json, bytes };
+  };
+  const lists = async (b, token) => { const r = await store('POST', `object/list/${b}`, token, JSON.stringify({ prefix: '', limit: 100, offset: 0, search: `r25te-${run}` }), 'application/json'); return Array.isArray(r.json) ? r.json.map((f) => f.name) : []; };
+  const gets = async (b, token, how) => { const r = await store('GET', `object/${how}${b}/${file}`, token); return r.status === 200 && r.bytes.equals(PNG); };
+  const control = []; const listed = []; const loaded = []; const uploaded = []; const locked = buckets.filter((b) => !b.public).map((b) => b.id);
+  for (const { id: b } of buckets) {
+    const put = await store('POST', `object/${b}/${file}`, SECRET, PNG, 'image/png');
+    if (put.status !== 200 || !(await lists(b, SECRET)).includes(file) || !(await gets(b, SECRET, ''))) control.push(`${b} ${put.status} ${put.json?.message ?? ''}`);
   }
-  check(`F10-03 storage: ${buckets.length} buckets, not listed, no file listed, no upload without an upload link`, buckets.length > 0 && !bad.length && control.length === buckets.length, bad.join(' | ') || `the secret key sees ${control.length}`);
+  check(`F10-03 storage control: the secret key puts a picture into each of the ${buckets.length} buckets, lists it and gets it back`, buckets.length > 0 && !control.length, control.join(' | '));
+  for (const [who, token] of [['the seller', a.token], ['the public key', null]]) {
+    const all = await store('GET', 'bucket', token); if (Array.isArray(all.json) && all.json.length) listed.push(`${who} sees ${all.json.length} buckets`);
+    for (const { id: b } of buckets) {
+      const names = await lists(b, token); if (names.length) listed.push(`${who} lists ${names.length} in ${b}`);
+      const up = await store('POST', `object/${b}/${direct}`, token, PNG, 'image/png'); if (!refusedByRule(up)) uploaded.push(`${who}, ${b}: ${up.status} ${up.json?.statusCode ?? ''} ${up.json?.message ?? ''}`);
+    }
+    for (const b of locked) for (const how of ['', 'authenticated/', 'public/']) if (await gets(b, token, how)) loaded.push(`${who} gets it from ${b} (${how || 'object/'})`);
+  }
+  check('F10-03 storage: neither the seller nor the public key lists a bucket or this picture', !listed.length, listed.join(' | '));
+  check(`F10-03 storage: neither can download it from the private bucket (${locked.length})`, locked.length > 0 && !loaded.length, loaded.join(' | '));
+  check('F10-03 storage: a real picture sent without an upload link is refused by the access rules, in every bucket', !uploaded.length, uploaded.join(' | '));
 }
 
 /** One try on the real sign-in page of the local website, as a browser without JavaScript sends it. */
@@ -476,6 +532,7 @@ function makeLogin(cfg) {
   };
 }
 
+/** Only the limit of 8 (visitor + email) is reached here. The limits of 40 per visitor and 100 per email: server/tests/signInLimits.test.ts. */
 async function limits({ C, cfg, one, Q, run, sellers: { a }, mail }) {
   const login = makeLogin(cfg); const V = visitorsOf(run); const web = fingerprints(run, cfg.essSecret).web; const pys = fingerprints(run, cfg.essSecret).pys;
   const key = (c, v) => counterKey(cfg.boxKey, c, v); const hits = async (c, v) => (await one(Q.counter, [key(c, v)]))?.hits ?? 0;
@@ -529,4 +586,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error('ERROR', hide(e.message)); process.exitCode = 1; });
-module.exports = { guard, start, sqlFor, visitorsOf, network, fingerprints, counterKey, counterKeys, cleanup, leftOf, notZero, leaks, hide, check, must, is, say, score, makeAuth: base.makeAuth, open, session, recordedRuns, password, ID_ROUTES, noRow, brokenRow, BUCKET, PNG };
+module.exports = { guard, start, sqlFor, visitorsOf, network, fingerprints, counterKey, counterKeys, cleanup, leftOf, notZero, leaks, hide, check, must, is, say, score, tokenPrint, remember, remembered, scanOutput, refusedByRule, mostlyDenied, makeAuth: base.makeAuth, open, session, recordedRuns, password, ID_ROUTES, noRow, brokenRow, BUCKET, PNG };

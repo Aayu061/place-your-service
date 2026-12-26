@@ -9,7 +9,7 @@
 -- Run: node server/scripts/run-staging-sql-test.cjs supabase/tests/seller_privileges.staging.sql
 -- N/A only for functions that belong to an extension (pg_trgm and so on: they hold no data of the project), and for an open
 -- schema (then the table and function rights alone protect the data).
--- expect-rows: 17
+-- expect-rows: 19
 
 BEGIN;
 CREATE TEMP TABLE r (n serial, test text, result text);
@@ -49,11 +49,14 @@ FROM (SELECT who, pg_temp.open_functions(who, true) f FROM unnest(ARRAY['anon', 
 SELECT pg_temp.say(who || ': may create nothing in public', CASE WHEN has_schema_privilege(who, 'public', 'CREATE') THEN 'CREATE' END) FROM unnest(ARRAY['anon', 'authenticated']) who;
 INSERT INTO r (test, result) SELECT who || ': the schema public itself is ' || CASE WHEN u THEN 'open' ELSE 'closed (the first door)' END, CASE WHEN u THEN 'N/A' ELSE 'PASS' END
 FROM (SELECT who, has_schema_privilege(who, 'public', 'USAGE') u FROM unnest(ARRAY['anon', 'authenticated']) who) x;
--- what postgres makes later is closed too
-SELECT pg_temp.say('later objects of postgres in public are closed to both roles', (
-  SELECT string_agg(d.defaclobjtype::text, ', ') FROM pg_default_acl d, aclexplode(d.defaclacl) a
-  WHERE d.defaclrole = 'postgres'::regrole AND d.defaclnamespace IN (0, 'public'::regnamespace)
-    AND (a.grantee = 0 OR a.grantee IN ('anon'::regrole, 'authenticated'::regrole))));
+-- What postgres makes later is closed too: tried with new objects that get no GRANT. (The list of default rights cannot show it:
+-- the right of everybody to call a new function is built in and has no row there.)
+CREATE TABLE public.r25te_later (id int);
+CREATE SEQUENCE public.r25te_later_seq;
+CREATE FUNCTION public.r25te_later_fn() RETURNS int LANGUAGE sql AS 'SELECT 1';
+SELECT pg_temp.say('a new table without a grant is closed to both roles', (SELECT string_agg(who, ', ') FROM unnest(ARRAY['anon', 'authenticated']) who WHERE pg_temp.open_tables(who) LIKE '%r25te_later%'));
+SELECT pg_temp.say('a new sequence without a grant is closed to both roles', (SELECT string_agg(who, ', ') FROM unnest(ARRAY['anon', 'authenticated']) who WHERE pg_temp.open_sequences(who) LIKE '%r25te_later%'));
+SELECT pg_temp.say('a new function without a grant is closed to both roles', (SELECT string_agg(who, ', ') FROM unnest(ARRAY['anon', 'authenticated']) who WHERE pg_temp.open_functions(who, false) LIKE '%r25te_later%'));
 
 -- the control
 CREATE TABLE public.r25te_probe (id int);
