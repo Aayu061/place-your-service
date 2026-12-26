@@ -869,8 +869,8 @@ const openArea = async () => {
   await flush(200);
 };
 /** The technician types another report number. */
-const edit = async (value = 'REP-8') => {
-  const input = Array.from(container.querySelectorAll('input')).find((i) => i.value === 'REP-7')!;
+const edit = async (value = 'REP-8', from = 'REP-7') => {
+  const input = Array.from(container.querySelectorAll('input')).find((i) => i.value === from)!;
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
   await act(async () => {
     set.call(input, value);
@@ -1100,5 +1100,54 @@ describe('smaller points', () => {
     expect(live).toBeDefined();
     expect(live.querySelector('button')).toBeNull();
     expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+  });
+});
+
+describe('after the report was sent or could not be', () => {
+  it('discarded and typed again while the old one was posted: the new draft stays', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await openForm();
+    let answer!: () => void;
+    post.mockReturnValueOnce(new Promise((resolve) => { answer = () => resolve({ id: 'r1', reportNumber: 'REP-7' }); }));
+    await submitForm();
+    expect(post).toHaveBeenCalledTimes(1);
+    await click('Discard Draft');
+    await click('Yes, discard');
+    await edit('REP-8', 'REP-1');
+    await act(async () => answer());
+    await flush(600);
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(
+      'The office already received the report you sent before. What you typed since was not sent. Call the office.',
+    );
+    expect(await draftNumber()).toBe('REP-8');
+  });
+
+  it('Submit on a job that did not load says why nothing is sent', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    getJob.mockRejectedValueOnce(noNetwork());
+    await openForm();
+    await submitForm();
+
+    expect(container.textContent).toContain(
+      'The job is not loaded, so this report cannot be sent yet. Go back and open the job again when there is internet.',
+    );
+    expect(post).not.toHaveBeenCalled();
+    expect(await draftNumber()).toBe('REP-7');
+  });
+
+  it('a draft read again no longer counts as not saved', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    const broken = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(() => {
+      throw new DOMException('broken', 'UnknownError');
+    });
+    await openForm();
+    expect(hasSaveFailed()).toBe(true);
+    broken.mockRestore();
+    await click('Try again');
+    await flush(600);
+
+    expect(hasSaveFailed()).toBe(false);
   });
 });

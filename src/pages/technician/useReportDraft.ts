@@ -160,6 +160,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
         if (asked !== removals.current) return;
         readFailed.current = false;
         failed.current = false;
+        noteSaved(true, technicianId, scheduleId);
         setStatus(null);
         const screen = latest.current;
         const values = stored ? { ...withDraft(screen, stored.draft), ...pick(screen, typed.current) } : screen;

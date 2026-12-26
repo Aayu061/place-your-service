@@ -254,11 +254,19 @@ export function TechnicianServiceReportForm({
   /** The server has the report: drop the draft and go back, once. */
   const leave = useCallback(async () => {
     if (leftRef.current) return;
+    // Typed after what was sent (after a Discard, say): leaving would delete it.
+    if (hasUnsubmitted()) {
+      setError(
+        'The office already received the report you sent before. What you typed since was not sent. Call the office.',
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     leftRef.current = true;
     discards.current += 1;
     await finish();
     onSuccessRef.current();
-  }, [finish]);
+  }, [finish, hasUnsubmitted]);
 
   // This job's report waiting to send is shown here (the portal leaves it out of its list), and it may be sent,
   // or refused, while this form is open.
@@ -431,7 +439,13 @@ export function TechnicianServiceReportForm({
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!job) return;
+    if (!job) {
+      setError(
+        'The job is not loaded, so this report cannot be sent yet. Go back and open the job again when there is internet.',
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
 
     if (!reportNumber.trim()) {
       setError('Report number is required.');
