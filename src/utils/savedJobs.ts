@@ -15,6 +15,8 @@ export interface SavedJob {
   suggestedReportNumber: string;
   /** The server already has a report for this job: there is no form to fill. */
   filedNumber?: string;
+  /** Taken from the job list: the site's AC units are not known. */
+  listOnly?: boolean;
   savedAt: number;
 }
 
@@ -119,6 +121,7 @@ export async function readJobDetail(technicianId: string, scheduleId: string): P
       schedule: listed,
       siteAssets: listed.ac_assets ? [listed.ac_assets] : [],
       suggestedReportNumber: '',
+      listOnly: true,
       ...(filed ? { filedNumber: filed.report_number } : {}),
       savedAt: list!.savedAt,
     };

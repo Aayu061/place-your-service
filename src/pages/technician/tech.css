@@ -26,6 +26,11 @@
   min-height: 44px;
 }
 
+.tech-area button,
+.tech-area a[href] {
+  min-width: 44px;
+}
+
 .tech-area input[type='checkbox'],
 .tech-area input[type='radio'] {
   width: 22px;

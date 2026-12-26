@@ -18,7 +18,8 @@ import { technicianApi, TechJob } from '@/services/technicianApi';
 import { ApiError, getApiErrorMessage } from '@/services/api/client';
 import { getBreakdownCategoryLabel, getPlannedServiceTypeLabel } from '@/domain/breakdownTypes';
 import { formatSavedTime, getIstTodayIso } from '@/utils/date';
-import { noteJobStatus, readJobList, saveJobList } from '@/utils/savedJobs';
+import { clearSavedJobs, noteJobStatus, readJobList, saveJobList } from '@/utils/savedJobs';
+import { useConnection } from './useConnection';
 import { mainButton } from './reportStyles';
 
 export interface TechnicianDashboardProps {
@@ -73,6 +74,8 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
       // A refusal is an answer: the copy is only for when the server gives none.
       const refused = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500
         && ![408, 429].includes(err.statusCode);
+      if (err instanceof ApiError && err.statusCode === 401) void clearSavedJobs();
+      if (refused) setSavedAt(null);
       const saved = refused ? null : await copy;
       if (mine !== asked.current) return;
       if (saved) show(saved);
@@ -88,6 +91,21 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
   useEffect(() => {
     loadJobs(selectedDate, includeOverdue);
   }, [loadJobs, selectedDate, includeOverdue]);
+
+  // The copy on screen is replaced as soon as the server answers again.
+  const connected = useConnection();
+  useEffect(() => {
+    if (savedAt === null) return;
+    const again = () => void loadJobs(selectedDate, includeOverdue);
+    window.addEventListener('online', again);
+    return () => window.removeEventListener('online', again);
+  }, [savedAt, loadJobs, selectedDate, includeOverdue]);
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const returned = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (returned && savedAt !== null) void loadJobs(selectedDate, includeOverdue);
+  }, [connected, savedAt, loadJobs, selectedDate, includeOverdue]);
 
   const handleUpdateStatus = async (scheduleId: string, newStatus: string) => {
     try {
@@ -165,6 +183,8 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
             onClick={() => loadJobs(selectedDate, includeOverdue)}
             title="Refresh Queue"
             style={{
+              minWidth: '44px',
+              minHeight: '44px',
               padding: '8px',
               backgroundColor: 'var(--bg-surface-subtle)',
               border: '1px solid var(--border-default)',
@@ -682,7 +702,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         alignItems: 'center',
                         justifyContent: 'center',
                         textDecoration: 'none',
-                        minWidth: '40px',
+                        minWidth: '44px',
                       }}
                     >
                       <Phone size={16} />
@@ -710,7 +730,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         alignItems: 'center',
                         justifyContent: 'center',
                         textDecoration: 'none',
-                        minWidth: '40px',
+                        minWidth: '44px',
                       }}
                     >
                       <MessageSquare size={16} />
@@ -733,7 +753,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                       alignItems: 'center',
                       justifyContent: 'center',
                       textDecoration: 'none',
-                      minWidth: '40px',
+                      minWidth: '44px',
                     }}
                   >
                     <Navigation size={16} />

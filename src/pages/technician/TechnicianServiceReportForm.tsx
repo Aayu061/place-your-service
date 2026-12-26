@@ -7,7 +7,7 @@ import {
 import { technicianApi, TechJob, TechExistingReportRef } from '@/services/technicianApi';
 import { ApiError, getApiErrorMessage } from '@/services/api/client';
 import { formatSavedTime, getIstTodayIso } from '@/utils/date';
-import { SavedJob, forgetJob, readJobDetail, saveJobDetail } from '@/utils/savedJobs';
+import { SavedJob, clearSavedJobs, forgetJob, readJobDetail, saveJobDetail } from '@/utils/savedJobs';
 import { compressImageFileToJpeg } from '@/utils/mediaUpload';
 import { PhotoSlot, dropPhoto, holdPhoto, ownsPhoto, takeOverPhoto } from '@/utils/photoUploads';
 import { PhotoTile } from './PhotoTile';
@@ -41,6 +41,7 @@ import {
   otherNumberReason,
   NOT_THE_SAME_REPORT,
   halfSavedReason,
+  listWaitingReports,
   sameContent,
   contentOf,
   queueReport,
@@ -58,7 +59,10 @@ const SLOW_MS = 4000;
 type JobDetail = Awaited<ReturnType<typeof technicianApi.getJobDetail>>;
 
 /** The job from the server, or the copy on the phone when the server gives no answer. */
-async function fetchJob(technicianId: string | null, scheduleId: string): Promise<{ detail?: JobDetail; copy?: SavedJob }> {
+async function fetchJob(
+  technicianId: string | null,
+  scheduleId: string,
+): Promise<{ detail?: JobDetail; copy?: SavedJob; later?: Promise<JobDetail> }> {
   const request = technicianApi.getJobDetail(scheduleId).then(
     (detail) => {
       if (technicianId) void saveJobDetail(technicianId, detail);
@@ -67,6 +71,7 @@ async function fetchJob(technicianId: string | null, scheduleId: string): Promis
     (error: unknown) => {
       const status = error instanceof ApiError ? error.statusCode : 0;
       if (technicianId && (status === 403 || status === 404)) void forgetJob(technicianId, scheduleId);
+      if (status === 401) void clearSavedJobs();
       throw error;
     },
   );
@@ -79,7 +84,7 @@ async function fetchJob(technicianId: string | null, scheduleId: string): Promis
     const first = await Promise.race([request, slow]);
     if (first) return { detail: first };
     const saved = await copy;
-    return saved ? { copy: saved } : { detail: await request };
+    return saved ? { copy: saved, later: request } : { detail: await request };
   } catch (error) {
     const status = error instanceof ApiError ? error.statusCode : 0;
     const noAnswer = status === 0 || status === 408 || status === 429 || status >= 500;
@@ -89,6 +94,20 @@ async function fetchJob(technicianId: string | null, scheduleId: string): Promis
   } finally {
     clearTimeout(timer);
   }
+}
+
+const waitingNumbers = async (technicianId: string, scheduleId: string) =>
+  (await listWaitingReports(technicianId))
+    .filter((report) => report.scheduleId !== scheduleId)
+    .map((report) => (report.payload.manualReportNumber ?? '').trim().toUpperCase());
+
+/** The suggested number, counted up past those already waiting on this phone. */
+function nextFree(suggested: string, taken: string[]): string {
+  let number = suggested;
+  while (taken.includes(number.toUpperCase()) && /\d$/.test(number)) {
+    number = number.replace(/\d+$/, (digits) => String(Number(digits) + 1).padStart(digits.length, '0'));
+  }
+  return number;
 }
 
 const barButton = {
@@ -403,6 +422,15 @@ export function TechnicianServiceReportForm({
     else onSuccessRef.current();
   }, [finish, hasUnsubmitted, ownerId, scheduleId]);
 
+  /** Numbers of the other reports waiting on this phone. The server would refuse a second use. */
+  const [otherNumbers, setOtherNumbers] = useState<string[]>([]);
+  useEffect(() => {
+    if (!ownerId) return;
+    const look = () => void waitingNumbers(ownerId, scheduleId).then(setOtherNumbers);
+    look();
+    return onOutboxChange(look);
+  }, [scheduleId, ownerId]);
+
   // This job's report waiting to send is shown here (the portal leaves it out of its list), and it may be sent,
   // or refused, while this form is open.
   useEffect(() => {
@@ -492,7 +520,7 @@ export function TechnicianServiceReportForm({
     const startValues: ReportDraft = {
       ...blankRef.current,
       customerRep: schedule.customers?.name || '',
-      reportNumber: suggested,
+      reportNumber: nextFree(suggested, ownerId ? await waitingNumbers(ownerId, scheduleId) : []),
       reportedDate: schedule.scheduled_date || getIstTodayIso(),
       startTime: schedule.start_time?.slice(0, 5) || '',
       endTime: schedule.end_time?.slice(0, 5) || '',
@@ -507,13 +535,23 @@ export function TechnicianServiceReportForm({
     };
 
     fetchJob(ownerId, scheduleId)
-      .then(async ({ detail, copy: saved }) => {
+      .then(async ({ detail, copy: saved, later }) => {
         if (cancelled) return;
         if (saved) {
           setCopy(saved);
           setJob(saved.schedule);
           // A filed report is not filled in again, and its details are not kept on the phone.
-          if (!saved.filedNumber) await openForm(saved.schedule, saved.suggestedReportNumber, saved.siteAssets);
+          if (saved.filedNumber) return;
+          await openForm(saved.schedule, saved.suggestedReportNumber, saved.siteAssets);
+          // On a slow line the answer still comes. Only the unit list is taken from it: nothing typed changes.
+          void later?.then(
+            (answer) => {
+              if (cancelled || answer.existingReport) return;
+              setSiteAssets(answer.siteAssets?.length ? answer.siteAssets : saved.siteAssets);
+              setCopy({ ...saved, listOnly: false });
+            },
+            () => {},
+          );
           return;
         }
         const { schedule, existingReport: loadedReport, suggestedReportNumber, siteAssets: loadedSiteAssets } = detail!;
@@ -588,6 +626,12 @@ export function TechnicianServiceReportForm({
     };
   }, [scheduleId, load, begin, meetServerReport, applyDraft, ownerId]);
 
+  const activeAsset =
+    siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets || siteAssets[0] || null;
+
+  const unitsUnknown = Boolean(copy?.listOnly);
+  const numberTaken = otherNumbers.includes(reportNumber.trim().toUpperCase());
+
   /** What is missing or wrong, in the order of the form. `message` heads the form, `beside` stands by the field. */
   const problems = (): Problem[] => {
     const found: Problem[] = [];
@@ -599,8 +643,9 @@ export function TechnicianServiceReportForm({
     need(!reportedDate, 1, 'reportedDate', times, 'Choose the service date.');
     need(!startTime, 1, 'startTime', times, 'Choose the start time.');
     need(!endTime, 1, 'endTime', times, 'Choose the end time.');
-    const asset = siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets;
-    need(Boolean(asset) && diagnosisFindings.trim().length < 2, 3, 'diagnosisFindings',
+    need(numberTaken, 1, 'reportNumber', 'Another report waiting on this phone already uses this number.',
+      'Another report waiting on this phone already uses this number. Use a different one.');
+    need(Boolean(activeAsset) && diagnosisFindings.trim().length < 2, 3, 'diagnosisFindings',
       'Inspection findings & diagnosis are required (min 2 characters).');
     need(workPerformed.trim().length < 2, 3, 'workPerformed', 'Work performed description is required (min 2 characters).');
     need(technicianRemarks.trim().length < 3, 3, 'technicianRemarks',
@@ -611,7 +656,10 @@ export function TechnicianServiceReportForm({
     return found;
   };
   const wrongNow = problems();
-  const besideOf = (field: Field) => wrongNow.find((p) => p.field === field && checked.has(p.step))?.beside;
+  // A taken number is said at once; the rest after "Next".
+  const besideOf = (field: Field) =>
+    wrongNow.find((p) => p.field === field && (checked.has(p.step) || (field === 'reportNumber' && numberTaken)))
+      ?.beside;
   /** For the field itself: what ties it to its message. */
   const fieldProps = (field: Field) => ({
     id: `rf-${field}`,
@@ -640,6 +688,21 @@ export function TechnicianServiceReportForm({
     else window.scrollTo?.({ top: 0, behavior: 'smooth' });
   }, [error, step]);
 
+  const withoutUnit = () => {
+    const done = [
+      filterCleaned && 'Filter cleaned',
+      coilJetWashed && 'Coil jet washed',
+      drainCleared && 'Drain cleared',
+      electricalTightened && 'Electrical tightened',
+    ].filter(Boolean);
+    return [
+      workPerformed.trim(),
+      diagnosisFindings.trim() && `Findings: ${diagnosisFindings.trim()}`,
+      done.length > 0 && `Checklist: ${done.join(', ')}`,
+      gasAdded && `Gas charged: ${gasType}${gasQty.trim() ? ` ${gasQty.trim()} kg` : ''}`,
+    ].filter(Boolean).join('\n') || null;
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     cameraOpen.current = false;
@@ -659,8 +722,6 @@ export function TechnicianServiceReportForm({
       setStep(wrong.step);
       return;
     }
-    const activeAsset = siteAssets.find((a) => a.id === selectedAssetId) || job.ac_assets || null;
-
     if (reading.current) {
       setError('The photo is still being read. Press Send report again in a moment.');
       return;
@@ -690,7 +751,10 @@ export function TechnicianServiceReportForm({
         endTime: endTime.slice(0, 5),
         serviceExecutionType: performedServiceType,
         primaryOutcome,
-        workDescription: workPerformed.trim() || diagnosisFindings.trim() || null,
+        // With no AC unit the report has no place for what was typed about one: it goes into the text.
+        workDescription: activeAsset
+          ? workPerformed.trim() || diagnosisFindings.trim() || null
+          : withoutUnit(),
         technicianRemarks: technicianRemarks.trim(),
         customerRepresentative: customerRep.trim(),
         customerAcknowledgement: isDigitallySigned
@@ -1386,65 +1450,67 @@ export function TechnicianServiceReportForm({
           {/* STEP 2: AC Inspection Diagnostics */}
           {step === 2 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-              {(() => {
-                const activeAsset = siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets || null;
-                return (
-                  <div
+              <div
+                style={{
+                  padding: '12px',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--border-default)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                  Inspected AC Equipment
+                </span>
+                {siteAssets.length > 1 && (
+                  <select
+                    value={selectedAssetId}
+                    onChange={(e) => setSelectedAssetId(e.target.value)}
                     style={{
-                      padding: '12px',
-                      backgroundColor: 'var(--bg-surface-subtle)',
-                      borderRadius: 'var(--radius-md)',
+                      width: '100%',
+                      padding: '8px 10px',
+                      backgroundColor: 'var(--bg-surface)',
                       border: '1px solid var(--border-default)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '6px',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: 'var(--text-xs)',
+                      color: 'var(--text-primary)',
+                      fontWeight: 600,
+                      boxSizing: 'border-box',
                     }}
                   >
-                    <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
-                      Inspected AC Equipment
-                    </span>
-                    {siteAssets.length > 1 && (
-                      <select
-                        value={selectedAssetId}
-                        onChange={(e) => setSelectedAssetId(e.target.value)}
-                        style={{
-                          width: '100%',
-                          padding: '8px 10px',
-                          backgroundColor: 'var(--bg-surface)',
-                          border: '1px solid var(--border-default)',
-                          borderRadius: 'var(--radius-md)',
-                          fontSize: 'var(--text-xs)',
-                          color: 'var(--text-primary)',
-                          fontWeight: 600,
-                          boxSizing: 'border-box',
-                        }}
-                      >
-                        {siteAssets.map((asset) => (
-                          <option key={asset.id} value={asset.id}>
-                            {asset.asset_tag || 'Unit'} — {asset.brand} {asset.model_number} ({asset.room_location || 'Site'})
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    {activeAsset ? (
-                      <>
-                        <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
-                          {[activeAsset.brand, activeAsset.model_number].filter(Boolean).join(' ') || 'AC Unit'}{' '}
-                          {activeAsset.room_location ? `(${activeAsset.room_location})` : ''}
-                        </p>
-                        <p style={{ fontSize: '14px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', margin: '2px 0 0 0' }}>
-                          Tag: {activeAsset.asset_tag || 'Unassigned'}
-                          {activeAsset.tonnage ? ` · ${activeAsset.tonnage} Ton` : ''}
-                        </p>
-                      </>
-                    ) : (
-                      <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
-                        Site-level service visit (no individual AC unit linked)
-                      </p>
-                    )}
-                  </div>
-                );
-              })()}
+                    {siteAssets.map((asset) => (
+                      <option key={asset.id} value={asset.id}>
+                        {asset.asset_tag || 'Unit'} — {asset.brand} {asset.model_number} ({asset.room_location || 'Site'})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {activeAsset ? (
+                  <>
+                    <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
+                      {[activeAsset.brand, activeAsset.model_number].filter(Boolean).join(' ') || 'AC Unit'}{' '}
+                      {activeAsset.room_location ? `(${activeAsset.room_location})` : ''}
+                    </p>
+                    <p style={{ fontSize: '14px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', margin: '2px 0 0 0' }}>
+                      Tag: {activeAsset.asset_tag || 'Unassigned'}
+                      {activeAsset.tonnage ? ` · ${activeAsset.tonnage} Ton` : ''}
+                    </p>
+                  </>
+                ) : (
+                  <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
+                    {unitsUnknown
+                      ? 'The AC unit list was not loaded. Open this job with internet to choose a unit. What you type is still sent in the report.'
+                      : 'Site-level service visit (no individual AC unit linked)'}
+                  </p>
+                )}
+                {unitsUnknown && activeAsset && (
+                  <p role="status" style={{ fontSize: '14px', color: 'var(--text-secondary)', margin: 0 }}>
+                    Other AC units at this site were not loaded.
+                  </p>
+                )}
+              </div>
 
               {/* Reported Customer Issue */}
               {job?.service_requests && (

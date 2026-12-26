@@ -66,6 +66,8 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
     // Drafts older than 14 days go. A phone without storage has none.
     deleteExpiredDrafts().catch(() => {});
     void deleteOldSavedJobs();
+    // Signed out already ("remember me" off, tab closed): nobody's jobs stay.
+    if (!technicianApi.getToken()) void clearSavedJobs();
   }, []);
 
   useEffect(() => {
