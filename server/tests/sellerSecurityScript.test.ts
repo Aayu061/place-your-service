@@ -234,6 +234,18 @@ describe('seller-security staging script: the lists it works from', () => {
     expect(S.refusedByRule({ status: 200, json: { Key: 'x' } })).toBe(false);
   });
 
+  it('server output: a line that holds a key, a password, a link or a token is never shown', () => {
+    const line = 'x the-signing-secret R25te-abcdefghijkl';
+    expect(S.firstToShow([{ kinds: ['address'], line: 'from 203.0.113.7' }])).toBe('from <address>');
+    for (const kind of ['key', 'password', 'link', 'token', 'real token']) expect(S.firstToShow([{ kinds: ['address'], line: 'from 203.0.113.7' }, { kinds: ['address', kind], line }]), kind).toBe('');
+    expect(S.firstToShow([])).toBe('');
+  });
+
+  it('storage: too many requests or a server error is no proof that nothing can be read', () => {
+    expect([200, 400, 401, 403, 404].every(S.clearAnswer)).toBe(true);
+    expect([429, 500, 502, 503, 504, 0].some(S.clearAnswer)).toBe(false);
+  });
+
   it('F10-03: a sweep where the tables were mostly not found proves nothing', () => {
     expect(S.mostlyDenied({ 42501: 200, PGRST205: 4 })).toBe(true);
     expect(S.mostlyDenied({ 42501: 100, PGRST205: 104 })).toBe(false);

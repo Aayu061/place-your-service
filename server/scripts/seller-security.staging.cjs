@@ -232,6 +232,8 @@ function scanOutput(text, { web = false, known = new Set(), secrets = [] } = {})
   }
   return out;
 }
+/** The first bad line may be shown only when "hide" can blank all that was found in it; a key, password, link or token is told by its kind alone. */
+const firstToShow = (found) => (found.length && found.every((f) => f.kinds.every((k) => ['address', 'email', 'phone'].includes(k))) ? hide(found[0].line) : '');
 let failed = 0; let total = 0;
 const check = (name, ok, detail = '') => { total += 1; if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${hide(detail)})` : ''}`); return ok; };
 const must = (what, r, status = 200) => { if (r.status !== status) throw new Error(`step failed: ${what} (status=${r.status} ${r.code || ''} ${r.message || ''})`); return r.data; };
@@ -385,6 +387,9 @@ const told = (codes) => Object.entries(codes).map(([c, n]) => `${n} × ${c}`).jo
 /** Storage: refused by the access rules (its answer is often status 400 with "403" inside), not for the file type, the bucket or the token. */
 const refusedByRule = ({ status, json }) => status >= 400 && (status === 403 || String(json?.statusCode) === '403') && /row-level security/i.test(String(json?.message));
 
+/** Storage: an answer that says something about rights. A 429, a 5xx or no connection says nothing, so it may not count as "nothing found". */
+const clearAnswer = (status) => [200, 400, 401, 403, 404].includes(status);
+
 /** F10-01, -02, -04, -05 on the real stack: a few calls each. Every route is walked by server/tests/sellerTokenEverywhere.test.ts. */
 async function wrongPerson({ cfg, signed, adm, sellers: { a } }) {
   const staff = []; for (const p of ['/intakes', '/customers', '/staff', '/service-requests']) staff.push((await fetch(`${cfg.pysUrl}/api/v1${p}`, { headers: { authorization: `Bearer ${a.token}` } })).status);
@@ -492,21 +497,21 @@ async function database({ C, cfg, Q, run, sellers: { a } }) {
     const res = await fetch(`${cfg.supaUrl}/storage/v1/${p}`, { method, headers: { apikey: key, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(type ? { 'content-type': type } : {}) }, body });
     const bytes = Buffer.from(await res.arrayBuffer()); let json = null; try { json = JSON.parse(bytes.toString('utf8')); } catch { /* a file */ } return { status: res.status, json, bytes };
   };
-  const lists = async (b, token) => { const r = await store('POST', `object/list/${b}`, token, JSON.stringify({ prefix: '', limit: 100, offset: 0, search: `r25te-${run}` }), 'application/json'); return Array.isArray(r.json) ? r.json.map((f) => f.name) : []; };
-  const gets = async (b, token, how) => { const r = await store('GET', `object/${how}${b}/${file}`, token); return r.status === 200 && r.bytes.equals(PNG); };
+  const lists = async (b, token) => { const r = await store('POST', `object/list/${b}`, token, JSON.stringify({ prefix: '', limit: 100, offset: 0, search: `r25te-${run}` }), 'application/json'); return { names: Array.isArray(r.json) ? r.json.map((f) => f.name) : [], status: r.status }; };
+  const gets = async (b, token, how) => { const r = await store('GET', `object/${how}${b}/${file}`, token); return { got: r.status === 200, same: r.status === 200 && r.bytes.equals(PNG), status: r.status }; };
   const control = []; const listed = []; const loaded = []; const uploaded = []; const locked = buckets.filter((b) => !b.public).map((b) => b.id);
   for (const { id: b } of buckets) {
     const put = await store('POST', `object/${b}/${file}`, SECRET, PNG, 'image/png');
-    if (put.status !== 200 || !(await lists(b, SECRET)).includes(file) || !(await gets(b, SECRET, ''))) control.push(`${b} ${put.status} ${put.json?.message ?? ''}`);
+    if (put.status !== 200 || !(await lists(b, SECRET)).names.includes(file) || !(await gets(b, SECRET, '')).same) control.push(`${b} ${put.status} ${put.json?.message ?? ''}`);
   }
   check(`F10-03 storage control: the secret key puts a picture into each of the ${buckets.length} buckets, lists it and gets it back`, buckets.length > 0 && !control.length, control.join(' | '));
   for (const [who, token] of [['the seller', a.token], ['the public key', null]]) {
-    const all = await store('GET', 'bucket', token); if (Array.isArray(all.json) && all.json.length) listed.push(`${who} sees ${all.json.length} buckets`);
+    const all = await store('GET', 'bucket', token); if (Array.isArray(all.json) && all.json.length) listed.push(`${who} sees ${all.json.length} buckets`); if (!clearAnswer(all.status)) listed.push(`${who}: no clear answer for the buckets (${all.status})`);
     for (const { id: b } of buckets) {
-      const names = await lists(b, token); if (names.length) listed.push(`${who} lists ${names.length} in ${b}`);
+      const l = await lists(b, token); if (l.names.length) listed.push(`${who} lists ${l.names.length} in ${b}`); if (!clearAnswer(l.status)) listed.push(`${who}: no clear answer for ${b} (${l.status})`);
       const up = await store('POST', `object/${b}/${direct}`, token, PNG, 'image/png'); if (!refusedByRule(up)) uploaded.push(`${who}, ${b}: ${up.status} ${up.json?.statusCode ?? ''} ${up.json?.message ?? ''}`);
     }
-    for (const b of locked) for (const how of ['', 'authenticated/', 'public/']) if (await gets(b, token, how)) loaded.push(`${who} gets it from ${b} (${how || 'object/'})`);
+    for (const b of locked) for (const how of ['', 'authenticated/', 'public/']) { const g = await gets(b, token, how); if (g.got) loaded.push(`${who} gets it from ${b} (${how || 'object/'})`); else if (!clearAnswer(g.status)) loaded.push(`${who}: no clear answer for ${b} (${how || 'object/'} ${g.status})`); }
   }
   check('F10-03 storage: neither the seller nor the public key lists a bucket or this picture', !listed.length, listed.join(' | '));
   check(`F10-03 storage: neither can download it from the private bucket (${locked.length})`, locked.length > 0 && !loaded.length, loaded.join(' | '));
@@ -586,4 +591,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error('ERROR', hide(e.message)); process.exitCode = 1; });
-module.exports = { guard, start, sqlFor, visitorsOf, network, fingerprints, counterKey, counterKeys, cleanup, leftOf, notZero, leaks, hide, check, must, is, say, score, tokenPrint, remember, remembered, scanOutput, refusedByRule, mostlyDenied, makeAuth: base.makeAuth, open, session, recordedRuns, password, ID_ROUTES, noRow, brokenRow, BUCKET, PNG };
+module.exports = { guard, start, sqlFor, visitorsOf, network, fingerprints, counterKey, counterKeys, cleanup, leftOf, notZero, leaks, hide, check, must, is, say, score, tokenPrint, remember, remembered, scanOutput, firstToShow, clearAnswer, refusedByRule, mostlyDenied, makeAuth: base.makeAuth, open, session, recordedRuns, password, ID_ROUTES, noRow, brokenRow, BUCKET, PNG };
