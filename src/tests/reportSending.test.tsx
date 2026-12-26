@@ -156,6 +156,15 @@ describe('sending a queued report', () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
+  it('a report too large for the server is refused in plain words', async () => {
+    await queue();
+    post.mockRejectedValueOnce(new ApiError(413, 'X', 'request entity too large'));
+    await send();
+    expect(await waiting()).toMatchObject({ state: 'refused' });
+    expect((await waiting())!.reason).toContain('too large');
+    expect((await waiting())!.reason).toContain('photo');
+  });
+
   it('"already recorded" for our own earlier attempt counts as sent', async () => {
     await queue();
     getJob.mockResolvedValueOnce(notOnServer).mockResolvedValue(onServer('REP-7'));
@@ -486,6 +495,53 @@ describe('the technician area', () => {
     await flush();
 
     expect(technicianApi.getToken()).not.toBeNull();
+  });
+
+  it('says "Sending" while the report is on its way, not "Waiting to send"', async () => {
+    await queue();
+    let answer!: (value: { id: string; reportNumber: string }) => void;
+    post.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await openPortal();
+    await flush(200);
+
+    expect(container.textContent).toContain('Sending now');
+    expect(container.textContent).not.toContain('Waiting to send');
+    expect(buttonNamed('Sending…')!.disabled).toBe(true);
+    await act(async () => answer({ id: 'r1', reportNumber: 'REP-7' }));
+    await flush(200);
+    expect(container.textContent).toContain('Report REP-7 was sent');
+  });
+
+  it('tries again 15 seconds after a send that got no answer, however long that send took', async () => {
+    vi.spyOn(technicianApi, 'getProfile').mockResolvedValue({
+      ...techA, metrics: { assignedToday: 0, completedToday: 0, pendingToday: 0 },
+    });
+    vi.spyOn(technicianApi, 'getJobs').mockResolvedValue([job]);
+    await mount(<TechnicianPortal onSwitchToAdmin={vi.fn()} />);
+    await queue();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const turn = async (ms: number) => act(async () => {
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(ms / 20);
+    });
+    let fail!: () => void;
+    post.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = () => reject(timedOut()); }));
+    try {
+      // As the form does it: a send that hangs for a long time and then gives up.
+      const first = sendReport('tech-A', 'sched-101', { manual: true });
+      await turn(60000);
+      await act(async () => {
+        fail();
+        await vi.advanceTimersByTimeAsync(50);
+        await first;
+      });
+      await turn(14000);
+      expect(post).toHaveBeenCalledTimes(1);
+      await turn(3000);
+      await turn(1000);
+      expect(post).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows the no-internet notice until the server answers', async () => {

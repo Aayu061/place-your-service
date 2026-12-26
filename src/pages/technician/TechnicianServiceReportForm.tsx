@@ -256,6 +256,7 @@ export function TechnicianServiceReportForm({
           if (event.scheduleId === scheduleId) void leave();
           return;
         }
+        if (event.type !== 'changed') return;
         const techId = technicianApi.getStoredTech()?.id;
         if (techId) {
           void getWaitingReport(techId, scheduleId).then((report) => setUnsent((shown) => shown && report));

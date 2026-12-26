@@ -35,7 +35,8 @@ export function WaitingReports({
   reports: WaitingReport[];
   /** Report numbers sent since the technician area opened. */
   sent: string[];
-  sending: string | null;
+  /** The jobs whose report is being sent now. */
+  sending: string[];
   onSendNow: (scheduleId: string) => void;
   onOpen: (scheduleId: string) => void;
   onRemove: (scheduleId: string) => void;
@@ -65,8 +66,14 @@ export function WaitingReports({
             {r.customerName && ` for ${r.customerName}`}
           </div>
           <div style={{ overflowWrap: 'anywhere' }}>
-            <strong>{heading[r.state]}</strong> {r.reason}
-            {r.state === 'waiting' && ' It is tried again while this app is open.'}
+            {sending.includes(r.scheduleId) ? (
+              <strong>Sending now. Keep the app open.</strong>
+            ) : (
+              <>
+                <strong>{heading[r.state]}</strong> {r.reason}
+                {r.state === 'waiting' && ' It is tried again while this app is open.'}
+              </>
+            )}
           </div>
           {r.onlyInMemory && (
             <div style={{ color: 'var(--color-error-text)', fontWeight: 700 }}>
@@ -75,8 +82,8 @@ export function WaitingReports({
           )}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
             {(r.state === 'waiting' || r.state === 'refused') && (
-              <Button type="button" style={touchTarget} disabled={sending === r.scheduleId} onClick={() => onSendNow(r.scheduleId)}>
-                {sending === r.scheduleId ? 'Sending…' : 'Send now'}
+              <Button type="button" style={touchTarget} disabled={sending.includes(r.scheduleId)} onClick={() => onSendNow(r.scheduleId)}>
+                {sending.includes(r.scheduleId) ? 'Sending…' : 'Send now'}
               </Button>
             )}
             {r.state === 'signedOut' && (
@@ -87,7 +94,7 @@ export function WaitingReports({
             <Button type="button" variant="outline" style={touchTarget} onClick={() => onOpen(r.scheduleId)}>
               Open job
             </Button>
-            {(r.state === 'refused' || r.state === 'conflict') && (
+            {(r.state === 'refused' || r.state === 'conflict') && !sending.includes(r.scheduleId) && (
               <Button type="button" variant="outline" style={touchTarget} onClick={() => setRemoving(r.scheduleId)}>
                 Remove from this phone
               </Button>

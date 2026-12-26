@@ -32,7 +32,10 @@ export type SendResult =
   | { kind: 'none' }
   | { kind: 'kept'; report: WaitingReport };
 
-export type OutboxEvent = { type: 'changed' } | { type: 'sent'; scheduleId: string; reportNumber: string };
+export type OutboxEvent =
+  | { type: 'changed' }
+  | { type: 'sending'; scheduleId: string; active: boolean }
+  | { type: 'sent'; scheduleId: string; reportNumber: string };
 
 const listeners = new Set<(event: OutboxEvent) => void>();
 export function onOutboxChange(listener: (event: OutboxEvent) => void): () => void {
@@ -241,6 +244,10 @@ async function failed(report: WaitingReport, error: unknown): Promise<SendResult
   if (status === 401) {
     return keep(report, 'signedOut', 'You are signed out. Sign in again, then this report can be sent.');
   }
+  if (status === 413) {
+    const reason = 'The report is too large to send. Open the job, add smaller photos or remove one, then send again.';
+    return keep(report, 'refused', reason, { unsure: false, edited: false });
+  }
   if (isRefusal(status)) {
     return keep(report, 'refused', (error as ApiError).message, { unsure: false, edited: false });
   }
@@ -295,7 +302,14 @@ export async function sendReport(
   }
   return withSendLock<SendResult>(
     keyOf(technicianId, scheduleId),
-    () => attempt(technicianId, scheduleId, manual),
+    async () => {
+      tell({ type: 'sending', scheduleId, active: true });
+      try {
+        return await attempt(technicianId, scheduleId, manual);
+      } finally {
+        tell({ type: 'sending', scheduleId, active: false });
+      }
+    },
     { kind: 'busy' },
   );
 }

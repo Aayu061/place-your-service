@@ -19,7 +19,7 @@ const RETRY_MS = [15000, 30000, 60000, 120000, 300000];
 export function useReportSender(technicianId: string | null, connected: boolean) {
   const [reports, setReports] = useState<WaitingReport[]>([]);
   const [sent, setSent] = useState<string[]>([]);
-  const [sending, setSending] = useState<string | null>(null);
+  const [sending, setSending] = useState<string[]>([]);
   const running = useRef(false);
   const tries = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -29,6 +29,7 @@ export function useReportSender(technicianId: string | null, connected: boolean)
   useEffect(() => {
     setReports([]);
     setSent([]);
+    setSending([]);
     if (!technicianId) return;
     let stopped = false;
 
@@ -73,6 +74,17 @@ export function useReportSender(technicianId: string | null, connected: boolean)
     };
     const unsubscribe = onOutboxChange((event) => {
       if (event.type === 'sent') setSent((before) => [...before, event.reportNumber]);
+      if (event.type === 'sending') {
+        setSending((before) => {
+          const others = before.filter((id) => id !== event.scheduleId);
+          return event.active ? [...others, event.scheduleId] : others;
+        });
+        if (event.active) return;
+        // The wait counts from the end of a try, not from when the report was queued.
+        clearTimeout(timer.current);
+        timer.current = undefined;
+        if (!running.current) tries.current = 0;
+      }
       void refresh().then((all) => {
         if (!running.current) schedule(all);
       });
@@ -99,13 +111,7 @@ export function useReportSender(technicianId: string | null, connected: boolean)
 
   const sendNow = useCallback(
     async (scheduleId: string) => {
-      if (!technicianId) return;
-      setSending(scheduleId);
-      try {
-        await sendReport(technicianId, scheduleId, { manual: true });
-      } finally {
-        setSending(null);
-      }
+      if (technicianId) await sendReport(technicianId, scheduleId, { manual: true }).catch(() => {});
     },
     [technicianId],
   );
