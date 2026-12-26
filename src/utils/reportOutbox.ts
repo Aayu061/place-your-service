@@ -177,8 +177,8 @@ export async function resumeAfterSignIn(technicianId: string): Promise<void> {
 // One sender at a time for each report, also across tabs.
 
 /**
- * So that a closed tab cannot block for ever. In a bad case a check and a send take longer (about 7 minutes) and
- * a second tab could then start too; the server refuses a second report of a job.
+ * So that a closed tab cannot block for ever. It is renewed while the send runs; a tab the phone has frozen can
+ * still lose it, and the server refuses a second report of a job.
  */
 const LEASE_MS = 5 * 60 * 1000;
 const leases = new Set<string>();
@@ -439,9 +439,13 @@ function refusalReason(error: ApiError): string {
 
 const SIGNED_OUT = 'You are signed out. Sign in again, then this report can be sent.';
 
-function photoFailed(report: WaitingReport, { slot, error }: PhotoError): Promise<SendResult> {
+async function photoFailed(report: WaitingReport, { slot, error }: PhotoError): Promise<SendResult> {
   const status = error.statusCode;
   if (status === 401) return keep(report, 'signedOut', SIGNED_OUT);
+  // Removed or replaced while it was on its way: the failure says nothing about the report as it is now.
+  const now = await getWaitingReport(report.technicianId, report.scheduleId);
+  const field = slot === 'before' ? 'beforePhotoUrl' : 'afterPhotoUrl';
+  if (now && now.payload[field] !== report.payload[field]) return keep(report, 'waiting', '');
   if (isRefusal(status)) {
     const why = error.message.replace(/\.?$/, '.');
     const reason = `The ${slot} photo could not be uploaded: ${why} Open the job, then try again or remove the photo, and send again.`;
@@ -503,6 +507,9 @@ async function attempt(technicianId: string, scheduleId: string, manual: boolean
       if (missing.length) {
         for (const photo of missing) {
           if (!signedIn(technicianId)) return { kind: 'kept', report };
+          // Changed meanwhile: look again, so that a photo no longer wanted is not uploaded.
+          const now: WaitingReport | null = await read(technicianId, scheduleId);
+          if (!now || now.draftAhead || !samePayload(now.payload, report.payload)) break;
           await uploadPhoto(photo);
         }
         if (!signedIn(technicianId)) return { kind: 'kept', report };

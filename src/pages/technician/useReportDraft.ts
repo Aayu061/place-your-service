@@ -10,6 +10,7 @@ import {
   registerOpenDraft,
   removeLegacyDraft,
   saveDraft,
+  unmarkPhotos,
 } from '@/utils/reportDraftStore';
 import { markChanged } from '@/utils/reportOutbox';
 
@@ -307,25 +308,34 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
     clearTimeout(timer.current);
     latest.current = start.current;
     setRecovered(false);
+    if (technicianId) unmarkPhotos(technicianId, scheduleId);
     void remove();
     return start.current;
-  }, [remove]);
+  }, [remove, technicianId, scheduleId]);
 
   /** The server has the report: nothing is kept, and nothing is saved again. */
   const finish = useCallback(() => {
     clearTimeout(timer.current);
     active.current = false;
     removeLegacyDraft(scheduleId);
+    if (technicianId) unmarkPhotos(technicianId, scheduleId);
     return remove();
-  }, [scheduleId, remove]);
+  }, [scheduleId, technicianId, remove]);
 
   /** What is on the screen is being submitted. */
   const submitted = useCallback(() => {
     unsubmitted.current = false;
   }, []);
 
+  /** A change that reaches the fields only later, as a photo does once it is shrunk, counts from now. */
+  const touch = useCallback(() => {
+    if (!active.current || unsubmitted.current) return;
+    unsubmitted.current = true;
+    if (technicianId) void markChanged(technicianId, scheduleId).catch(() => {});
+  }, [technicianId, scheduleId]);
+
   /** Something was typed that is in no submitted report. */
   const hasUnsubmitted = useCallback(() => unsubmitted.current, []);
 
-  return { status, recovered, load, begin, discard, finish, retry, startOver, submitted, hasUnsubmitted };
+  return { status, recovered, load, begin, discard, finish, retry, startOver, submitted, touch, hasUnsubmitted };
 }

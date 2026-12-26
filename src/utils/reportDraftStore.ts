@@ -282,6 +282,7 @@ export function saveDraft(
     try {
       await write(record);
       noteSaved(true, technicianId, scheduleId);
+      unmarkSaved(technicianId, scheduleId, record.value);
       return record.savedAt;
     } catch (error) {
       noteSaved(false, technicianId, scheduleId);
@@ -317,17 +318,19 @@ export function asChanged(report: WaitingReport): WaitingReport {
 
 /** The draft and that mark in one step: there is no moment with the edit saved and the report still to be sent. */
 const writeAhead = (record: TechRecord<StoredDraft>) =>
-  transactOver(['drafts', 'outbox'], 'readwrite', (tx, guard) => {
-    const outbox = tx.objectStore('outbox');
-    const request = outbox.get([record.technicianId, record.id]);
-    request.onsuccess = () =>
-      guard(() => {
-        const waiting = request.result as TechRecord<WaitingReport> | undefined;
-        if (waiting && !waiting.value.draftAhead) outbox.put({ ...waiting, value: asChanged(waiting.value) });
-        tx.objectStore('drafts').put(record);
-      });
-    return request;
-  });
+  transactOver(['drafts', 'outbox'], 'readwrite', (tx, guard) => putAhead(tx, guard, record));
+
+function putAhead(tx: IDBTransaction, guard: (step: () => void) => void, record: TechRecord<StoredDraft>) {
+  const outbox = tx.objectStore('outbox');
+  const request = outbox.get([record.technicianId, record.id]);
+  request.onsuccess = () =>
+    guard(() => {
+      const waiting = request.result as TechRecord<WaitingReport> | undefined;
+      if (waiting && !waiting.value.draftAhead) outbox.put({ ...waiting, value: asChanged(waiting.value) });
+      tx.objectStore('drafts').put(record);
+    });
+  return request;
+}
 
 /**
  * The server has the report: its draft and its waiting record go in one step. Resolves with the record when it
@@ -363,14 +366,35 @@ export function removeSent(
       return request;
     });
     if (!kept || kept === 'gone') noteSaved(true, technicianId, scheduleId);
+    if (!kept) unmarkPhotos(technicianId, scheduleId);
     return kept;
   });
 }
 
-/** For what arrives after its form has closed. It counts as a change that was not submitted. */
-export async function addToDraft(technicianId: string, scheduleId: string, fields: ReportDraft): Promise<void> {
-  const stored = await loadDraft(technicianId, scheduleId).catch(() => null);
-  await saveDraft(technicianId, scheduleId, { ...stored?.draft, ...fields }, { unsubmitted: true }).catch(() => {});
+/**
+ * For what arrives after its form has closed. It counts as a change that was not submitted. Read and written in one
+ * transaction: a draft that cannot be read is never written over.
+ */
+export function addToDraft(technicianId: string, scheduleId: string, fields: ReportDraft): Promise<void> {
+  const added = toStored(fields);
+  return inOrder(() =>
+    transactOver(['drafts', 'outbox'], 'readwrite', (tx, guard) => {
+      const request = tx.objectStore('drafts').get([technicianId, scheduleId]);
+      request.onsuccess = () =>
+        guard(() => {
+          const stored = request.result as TechRecord<StoredDraft> | undefined;
+          const value = { ...(stored && !isExpired(stored) ? stored.value : {}), ...added };
+          putAhead(tx, guard, { technicianId, id: scheduleId, savedAt: Date.now(), value });
+        });
+      return request;
+    }),
+  ).then(
+    () => {
+      noteSaved(true, technicianId, scheduleId);
+      unmarkSaved(technicianId, scheduleId, added);
+    },
+    () => noteSaved(false, technicianId, scheduleId),
+  );
 }
 
 export async function loadDraft(
@@ -403,6 +427,7 @@ export async function countUnsentDrafts(technicianId: string): Promise<number> {
 
 export function deleteExpiredDrafts(): Promise<void> {
   deleteExpiredLegacyDrafts();
+  deleteExpiredPhotoMarks();
   return inOrder(async () => {
     const all = await transact<TechRecord<unknown>[]>('drafts', 'readonly', (s) => s.getAll());
     for (const record of all.filter(isExpired)) {
@@ -439,6 +464,61 @@ export function registerOpenDraft(save: () => Promise<boolean>): () => void {
 export async function saveOpenDrafts(): Promise<{ unsaved: boolean }> {
   const results = await Promise.all([...openForms].map((save) => save()));
   return { unsaved: results.some(Boolean) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A photo chosen and not yet in the draft. A mark in localStorage, written at once, outlives an app that is closed
+// meanwhile. It holds ids only, and the time of the choice.
+
+type Slot = 'before' | 'after';
+const MARK_PREFIX = 'pys_photo_';
+const markKey = (technicianId: string, scheduleId: string, slot: Slot) =>
+  `${MARK_PREFIX}${technicianId}|${scheduleId}|${slot}`;
+
+export function markPhoto(technicianId: string, scheduleId: string, slot: Slot): void {
+  try {
+    localStorage.setItem(markKey(technicianId, scheduleId, slot), String(Date.now()));
+  } catch {
+    /* Storage is full or blocked: there is only no reminder. */
+  }
+}
+
+export function unmarkPhoto(technicianId: string, scheduleId: string, slot: Slot): void {
+  try {
+    localStorage.removeItem(markKey(technicianId, scheduleId, slot));
+  } catch {
+    /* Storage is not reachable. */
+  }
+}
+
+export function isPhotoMarked(technicianId: string, scheduleId: string, slot: Slot): boolean {
+  try {
+    return localStorage.getItem(markKey(technicianId, scheduleId, slot)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function unmarkPhotos(technicianId: string, scheduleId: string): void {
+  unmarkPhoto(technicianId, scheduleId, 'before');
+  unmarkPhoto(technicianId, scheduleId, 'after');
+}
+
+function unmarkSaved(technicianId: string, scheduleId: string, saved: StoredDraft): void {
+  if (saved.beforePhoto) unmarkPhoto(technicianId, scheduleId, 'before');
+  if (saved.afterPhoto) unmarkPhoto(technicianId, scheduleId, 'after');
+}
+
+function deleteExpiredPhotoMarks(): void {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(MARK_PREFIX) && Date.now() - Number(localStorage.getItem(key)) > DRAFT_LIFETIME_MS) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    /* Storage is not reachable. */
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

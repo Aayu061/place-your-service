@@ -54,25 +54,61 @@ const store = () => techStore<Uploaded>('uploads');
 const states = new Map<string, PhotoState>();
 const known = new Map<string, Uploaded>();
 const running = new Map<string, Promise<string>>();
-const listeners = new Set<() => void>();
+const stops = new Map<string, AbortController>();
+/** `moved`: the status changed, not only the percent. */
+type Listener = (moved: boolean) => void;
+const listeners = new Set<Listener>();
 
 export const getPhotoState = (key: string) => states.get(key);
-export function onPhotoChange(listener: () => void): () => void {
+export function onPhotoChange(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
 }
 function setState(key: string, state: PhotoState): void {
+  const moved = states.get(key)?.status !== state.status;
   states.set(key, state);
-  listeners.forEach((listener) => listener());
+  listeners.forEach((listener) => listener(moved));
 }
+
+/** The photo was removed: its upload stops, and nobody waiting for it is held any longer. */
+export function stopPhotoUpload(key: string): void {
+  stops.get(key)?.abort();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A photo still being shrunk. Its form may be closed, and the job opened again, meanwhile: the newest form takes it.
+
+const beingRead = new Map<string, Promise<string>>();
+/** Which form has the latest say about a job's slot. */
+const owners = new Map<string, object>();
+
+export function holdPhoto(slotKey: string, data: Promise<string>, form: object): void {
+  owners.set(slotKey, form);
+  beingRead.set(slotKey, data);
+  const done = () => {
+    if (beingRead.get(slotKey) === data) beingRead.delete(slotKey);
+  };
+  data.then(done, done);
+}
+
+export function takeOverPhoto(slotKey: string, form: object): Promise<string> | undefined {
+  const data = beingRead.get(slotKey);
+  if (data) owners.set(slotKey, form);
+  return data;
+}
+
+export const ownsPhoto = (slotKey: string, form: object) => owners.get(slotKey) === form;
 
 /** Forgets what this page knows, as closing the app does. The phone's storage stays. */
 export function forgetPhotoUploads(): void {
   states.clear();
   known.clear();
   running.clear();
+  stops.clear();
+  beingRead.clear();
+  owners.clear();
 }
 
 async function remembered(photo: Photo): Promise<Uploaded | null> {
@@ -143,7 +179,14 @@ export function uploadPhoto(photo: Photo): Promise<string> {
   const already = running.get(key);
   if (already) return already;
   const allowed = () => technicianApi.getStoredTech()?.id === photo.technicianId;
-  const upload = alone(key, async () => {
+  const stop = new AbortController();
+  stops.set(key, stop);
+  // Also ends a wait for the link or for another tab, which cannot itself be stopped.
+  const stopped = new Promise<never>((_, reject) => {
+    stop.signal.addEventListener('abort', () => reject(new ApiError(0, 'STOPPED', 'The upload was stopped.')));
+  });
+  const work = alone(key, async () => {
+    if (stop.signal.aborted) throw new ApiError(0, 'STOPPED', 'The upload was stopped.');
     const done = await remembered(photo);
     if (done) {
       setState(key, { status: 'uploaded' });
@@ -164,16 +207,21 @@ export function uploadPhoto(photo: Photo): Promise<string> {
       entityRef: photo.scheduleId,
       portal: 'tech',
       allowed,
+      signal: stop.signal,
       onProgress: (percent) => setState(key, { status: 'uploading', percent }),
     });
     await remember(photo, link);
     setState(key, { status: 'uploaded' });
     return link;
-  })
+  });
+  const upload: Promise<string> = Promise.race([work, stopped])
     .catch((cause: unknown) => {
       const error = cause instanceof ApiError ? cause : new ApiError(0, 'NETWORK_ERROR', String(cause));
       const status = error.statusCode;
-      if (navigator.onLine === false) setState(key, { status: 'waiting' });
+      if (stop.signal.aborted) {
+        states.delete(key);
+        listeners.forEach((listener) => listener(true));
+      } else if (navigator.onLine === false) setState(key, { status: 'waiting' });
       else {
         const refused = status >= 400 && status < 500 && ![401, 408, 429].includes(status);
         const reason =
@@ -184,6 +232,7 @@ export function uploadPhoto(photo: Photo): Promise<string> {
     })
     .finally(() => {
       running.delete(key);
+      stops.delete(key);
     });
   running.set(key, upload);
   return upload;

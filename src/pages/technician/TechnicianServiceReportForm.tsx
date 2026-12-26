@@ -8,7 +8,7 @@ import { technicianApi, TechJob, TechExistingReportRef } from '@/services/techni
 import { getApiErrorMessage } from '@/services/api/client';
 import { getIstTodayIso } from '@/utils/date';
 import { compressImageFileToJpeg } from '@/utils/mediaUpload';
-import { PhotoSlot } from '@/utils/photoUploads';
+import { PhotoSlot, holdPhoto, ownsPhoto, takeOverPhoto } from '@/utils/photoUploads';
 import { PhotoTile } from './PhotoTile';
 import { usePhotoUploads } from './usePhotoUploads';
 import { UpiQrCode } from '@/components/common/UpiQrCode';
@@ -19,7 +19,15 @@ import {
   getBreakdownCategoryLabel,
 } from '@/domain/breakdownTypes';
 import { SignaturePad } from './SignaturePad';
-import { ReportDraft, addToDraft, loadDraft, toDataUrl } from '@/utils/reportDraftStore';
+import {
+  ReportDraft,
+  addToDraft,
+  isPhotoMarked,
+  loadDraft,
+  markPhoto,
+  toDataUrl,
+  unmarkPhoto,
+} from '@/utils/reportDraftStore';
 import { useReportDraft } from './useReportDraft';
 import { DraftNotice } from './DraftNotice';
 import {
@@ -120,29 +128,20 @@ export function TechnicianServiceReportForm({
   /** The latest choice for each photo wins; `reading` counts those not yet in the form. */
   const chosen = useRef({ before: 0, after: 0 });
   const reading = useRef(0);
-
-  const choosePhoto = async (slot: PhotoSlot, file: File) => {
-    const asked = discards.current;
-    const mine = ++chosen.current[slot];
-    const stale = () => asked !== discards.current || mine !== chosen.current[slot];
-    reading.current += 1;
-    try {
-      // Into the form, and so into the draft, at once; the upload follows from there.
-      const data = await toDataUrl(await compressImageFileToJpeg(file));
-      if (stale()) return;
-      // The form was left meanwhile: straight into the draft.
-      if (!aliveRef.current) {
-        if (ownerId) await addToDraft(ownerId, scheduleId, slot === 'before' ? { beforePhoto: data } : { afterPhoto: data });
-        return;
-      }
-      if (slot === 'before') setBeforePhoto(data!);
-      else setAfterPhoto(data!);
-    } catch {
-      if (!stale()) setError('Failed to process photo from device.');
-    } finally {
-      reading.current -= 1;
-    }
-  };
+  /** A photo chosen earlier never reached the draft: the app was closed meanwhile, or it could not be kept. */
+  const [lost, setLost] = useState(() => ({
+    before: ownerId !== null && isPhotoMarked(ownerId, scheduleId, 'before'),
+    after: ownerId !== null && isPhotoMarked(ownerId, scheduleId, 'after'),
+  }));
+  const [form] = useState(() => {
+    let settle!: () => void;
+    /** Resolves once the form can hold a photo, or is closed. */
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    return { settled, settle };
+  });
+  const slotKey = (slot: PhotoSlot) => `${ownerId}|${scheduleId}|${slot}`;
 
   const applyPreset = (preset: 'PM_STANDARD' | 'GAS_LEAK' | 'BREAKDOWN_CHECK') => {
     if (preset === 'PM_STANDARD') {
@@ -213,7 +212,7 @@ export function TechnicianServiceReportForm({
     setSignature(d.signature!);
   }, []);
   const {
-    status: draftStatus, recovered, load, begin, discard, finish, retry, startOver, submitted, hasUnsubmitted,
+    status: draftStatus, recovered, load, begin, discard, finish, retry, startOver, submitted, touch, hasUnsubmitted,
   } = useReportDraft(scheduleId, draftFields, applyDraft);
 
   const leftRef = useRef(false);
@@ -223,15 +222,73 @@ export function TechnicianServiceReportForm({
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      // Not at once: React may run this and the effect again, for the same open form.
+      queueMicrotask(() => {
+        if (!aliveRef.current) form.settle();
+      });
     };
-  }, []);
+  }, [form]);
+  const readOnlyRef = useRef(isReadOnly);
+  readOnlyRef.current = isReadOnly;
+  useEffect(() => {
+    if (!isLoading) form.settle();
+  }, [isLoading, form]);
+
+  /** `inherited`: chosen in an earlier opening of this job, so it may arrive before this form is filled. */
+  const takePhoto = async (slot: PhotoSlot, shrunk: Promise<string>, inherited = false) => {
+    const asked = discards.current;
+    const mine = ++chosen.current[slot];
+    const stale = () => asked !== discards.current || mine !== chosen.current[slot];
+    reading.current += 1;
+    // It counts as a change now: a confirmation arriving meanwhile must not close the form over it.
+    touch();
+    if (ownerId) markPhoto(ownerId, scheduleId, slot);
+    setLost((now) => ({ ...now, [slot]: false }));
+    try {
+      const data = await shrunk;
+      if (inherited) await form.settled;
+      if (stale()) return;
+      // The form was left meanwhile: straight into the draft, unless the job is open again and took it.
+      if (!aliveRef.current || readOnlyRef.current) {
+        if (ownerId && ownsPhoto(slotKey(slot), form)) {
+          await addToDraft(ownerId, scheduleId, slot === 'before' ? { beforePhoto: data } : { afterPhoto: data });
+        }
+        return;
+      }
+      if (slot === 'before') setBeforePhoto(data);
+      else setAfterPhoto(data);
+    } catch {
+      // With the form closed the mark stays, and says so next time.
+      if (stale() || !aliveRef.current) return;
+      if (ownerId) unmarkPhoto(ownerId, scheduleId, slot);
+      setError('Failed to process photo from device.');
+    } finally {
+      reading.current -= 1;
+    }
+  };
+
+  const choosePhoto = (slot: PhotoSlot, file: File) => {
+    // Into the form, and so into the draft, at once; the upload follows from there.
+    const shrunk = compressImageFileToJpeg(file).then(toDataUrl) as Promise<string>;
+    holdPhoto(slotKey(slot), shrunk, form);
+    return takePhoto(slot, shrunk);
+  };
+
+  useEffect(() => {
+    for (const slot of ['before', 'after'] as const) {
+      const shrunk = takeOverPhoto(slotKey(slot), form);
+      if (shrunk) void takePhoto(slot, shrunk, true);
+    }
+    // Once, as the form opens.
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const onSuccessRef = useRef(onSuccess);
   onSuccessRef.current = onSuccess;
   /** The server has the report: drop the draft and go back, once. */
   const leave = useCallback(async (givenUp = false) => {
     if (leftRef.current || !aliveRef.current) return;
     // The report was given up and still arrived: whatever draft there is now was written afterwards.
-    const newer = givenUp && ownerId ? await loadDraft(ownerId, scheduleId).catch(() => null) : null;
+    // One that cannot be read may be newer too.
+    const newer = givenUp && ownerId ? await loadDraft(ownerId, scheduleId).catch(() => true) : null;
     if (leftRef.current || !aliveRef.current) return;
     // Typed after what was sent (after a Discard, say): leaving would delete it.
     if (newer || hasUnsubmitted()) {
@@ -308,6 +365,8 @@ export function TechnicianServiceReportForm({
 
   const handleDiscardDraft = () => {
     discards.current += 1;
+    uploads.before.stop();
+    uploads.after.stop();
     // A report given up must not be sent later.
     if (ownerId) void removeWaitingReport(ownerId, scheduleId);
     setUnsent(null);
@@ -939,6 +998,16 @@ export function TechnicianServiceReportForm({
         }}
       />
 
+      {(['before', 'after'] as const).map(
+        (slot) =>
+          lost[slot] &&
+          !(slot === 'before' ? beforePhoto : afterPhoto) && (
+            <div key={slot} role="alert" style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-error-text)' }}>
+              The {slot} photo was not saved. Take it again.
+            </div>
+          ),
+      )}
+
       <DraftNotice
         status={draftStatus}
         recovered={recovered}
@@ -1370,6 +1439,9 @@ export function TechnicianServiceReportForm({
                     onPick={(file) => void choosePhoto(slot, file)}
                     onRemove={() => {
                       chosen.current[slot] += 1;
+                      uploads[slot].stop();
+                      if (ownerId) unmarkPhoto(ownerId, scheduleId, slot);
+                      setLost((now) => ({ ...now, [slot]: false }));
                       if (slot === 'before') setBeforePhoto(null);
                       else setAfterPhoto(null);
                     }}

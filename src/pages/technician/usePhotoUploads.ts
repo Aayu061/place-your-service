@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
-import { Photo, PhotoSlot, PhotoState, getPhotoState, isLocalPhoto, onPhotoChange, photoKey, uploadPhoto } from '@/utils/photoUploads';
+import { Photo, PhotoSlot, PhotoState, getPhotoState, isLocalPhoto, onPhotoChange, photoKey, stopPhotoUpload, uploadPhoto } from '@/utils/photoUploads';
 
 const start = (photo: Photo) => void uploadPhoto(photo).catch(() => {}); // its state says what happened
 
@@ -59,6 +59,7 @@ export function usePhotoUploads(
     return {
       state: item ? getPhotoState(item.key) : undefined,
       retry: () => item && start(item.photo),
+      stop: () => item && stopPhotoUpload(item.key),
     };
   };
   return { before: view('before'), after: view('after') };

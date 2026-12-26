@@ -66,9 +66,15 @@ export async function compressImageFileToJpeg(
  * PUT with XMLHttpRequest: fetch cannot say how much has gone. Every failure is an ApiError; status 0 is "no
  * answer". A 401 of the storage is about its link, not about the sign-in, so it is passed on as 403.
  */
-function putWithProgress(url: string, body: Blob, onProgress?: (percent: number) => void): Promise<void> {
+function putWithProgress(
+  url: string,
+  body: Blob,
+  onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    signal?.addEventListener('abort', () => xhr.abort(), { once: true });
     const noAnswer = (message: string) => () => reject(new ApiError(0, 'NETWORK_ERROR', message));
     xhr.open('PUT', url);
     xhr.timeout = UPLOAD_TIMEOUT_MS;
@@ -104,6 +110,17 @@ function putWithProgress(url: string, body: Blob, onProgress?: (percent: number)
 }
 
 /**
+ * The server answers 400 for any trouble of its storage when asked for an upload link, and that request is fixed
+ * and valid: it is worth another try.
+ */
+function storageTrouble(error: unknown): never {
+  if (error instanceof ApiError && error.statusCode === 400) {
+    throw new ApiError(503, 'MEDIA_STORAGE_UNAVAILABLE', error.message);
+  }
+  throw error;
+}
+
+/**
  * Uploads a photo and resolves with a link to view it (its storage path when no link can be had). Every try asks
  * for a new upload link.
  */
@@ -117,6 +134,8 @@ export async function uploadFieldMediaFile(opts: {
   onProgress?: (percent: number) => void;
   /** Asked before each request made under a sign-in: false stops with a 401. */
   allowed?: () => boolean;
+  /** Stops the upload: the photo is not wanted any more. */
+  signal?: AbortSignal;
 }): Promise<string> {
   const compressed = opts.prepared ? opts.file : await compressImageFileToJpeg(opts.file as File);
   const requestBody = {
@@ -125,6 +144,7 @@ export async function uploadFieldMediaFile(opts: {
     entityRef: opts.entityRef,
   };
   const check = () => {
+    if (opts.signal?.aborted) throw new ApiError(0, 'STOPPED', 'The upload was stopped.');
     if (opts.allowed && !opts.allowed()) throw new ApiError(401, 'SIGNED_OUT', 'You are signed out.');
   };
 
@@ -133,11 +153,13 @@ export async function uploadFieldMediaFile(opts: {
   for (let retry = 0; ; ) {
     try {
       check();
-      signed =
+      signed = await (
         opts.portal === 'tech'
-          ? await technicianApi.createMediaUploadUrl(requestBody)
-          : await apiClient.post<SignedUploadUrlResult>('/service-reports/media/upload-url', requestBody);
-      await putWithProgress(signed.signedUrl, compressed, opts.onProgress);
+          ? technicianApi.createMediaUploadUrl(requestBody)
+          : apiClient.post<SignedUploadUrlResult>('/service-reports/media/upload-url', requestBody)
+      ).catch(storageTrouble);
+      check();
+      await putWithProgress(signed.signedUrl, compressed, opts.onProgress, opts.signal);
       break;
     } catch (error) {
       const status = error instanceof ApiError ? error.statusCode : 0;
@@ -145,7 +167,7 @@ export async function uploadFieldMediaFile(opts: {
         renewed = true;
         continue;
       }
-      const trouble = status === 0 || status >= 500;
+      const trouble = !opts.signal?.aborted && (status === 0 || status >= 500);
       if (!trouble || retry >= UPLOAD_RETRIES || navigator.onLine === false) throw error;
       await new Promise((resolve) => setTimeout(resolve, retryDelay(retry)));
       retry += 1;

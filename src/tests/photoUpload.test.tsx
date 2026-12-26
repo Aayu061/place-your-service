@@ -6,9 +6,11 @@ import { TechnicianServiceReportForm } from '@/pages/technician/TechnicianServic
 import { technicianApi, TechFieldReportPayload, TechJob, TechUser } from '@/services/technicianApi';
 import { ApiError } from '@/services/api/client';
 import * as media from '@/utils/mediaUpload';
-import { loadDraft, saveDraft, techStore, ReportDraft } from '@/utils/reportDraftStore';
-import { listWaitingReports, queueReport, sendReport } from '@/utils/reportOutbox';
-import { forgetPhotoUploads } from '@/utils/photoUploads';
+import {
+  addToDraft, deleteDraft, deleteExpiredDrafts, hasSaveFailed, loadDraft, saveDraft, techStore, ReportDraft,
+} from '@/utils/reportDraftStore';
+import { listWaitingReports, queueReport, removeWaitingReport, sendReport } from '@/utils/reportOutbox';
+import { forgetPhotoUploads, uploadPhoto } from '@/utils/photoUploads';
 import { freshPhoneStorage } from './draftTestEnv';
 
 // @ts-expect-error global React flag
@@ -46,6 +48,8 @@ class FakeXhr {
   onabort: (() => void) | null = null;
   open(method: string, url: string) { this.method = method; this.url = url; }
   setRequestHeader() {}
+  aborted = false;
+  abort() { this.aborted = true; this.onabort?.(); }
   send(body: unknown) {
     this.body = body;
     FakeXhr.all.push(this);
@@ -532,5 +536,420 @@ describe('sending uploads what is missing first', () => {
     expect(uploadUrl).toHaveBeenCalledTimes(1);
     expect(signedUrl).not.toHaveBeenCalled();
     expect(await waiting()).toMatchObject({ state: 'waiting' });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fix round 1
+
+/** A photo that takes as long to shrink as the test says. */
+const slowShrink = () => {
+  const waiting: { done: (text: string) => void; fail: () => void }[] = [];
+  vi.spyOn(media, 'compressImageFileToJpeg').mockImplementation(
+    () => new Promise<Blob>((resolve, reject) => {
+      waiting.push({
+        done: (text) => resolve(new Blob([text], { type: 'image/jpeg' })),
+        fail: () => reject(new Error('decode')),
+      });
+    }),
+  );
+  return waiting;
+};
+const settle = async (work: () => void, ms = 200) => {
+  await act(async () => work());
+  await flush(ms);
+};
+/** Only the reads of one store fail. */
+const breakReads = (store: string) => {
+  const real = IDBObjectStore.prototype.get;
+  return vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key: never) {
+    if (this.name === store) throw new DOMException('x', 'UnknownError');
+    return real.call(this, key);
+  });
+};
+const markers = () => Object.keys(localStorage).filter((k) => k.startsWith('pys_photo_'));
+const lost = (slot: 'before' | 'after' = 'before') => `The ${slot} photo was not saved. Take it again.`;
+const closeApp = async () => {
+  await unmount();
+  forgetPhotoUploads();
+};
+const discardDraft = async () => {
+  await click('Discard Draft');
+  const confirm = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('Yes, discard'))!;
+  act(() => confirm.click());
+  await flush(200);
+};
+const submitButton = () => container.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+
+describe('a photo chosen after Submit (I1)', () => {
+  it('confirmed while the photo is shrunk: the form stays, says so, and keeps the photo', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    let answer!: () => void;
+    post.mockReturnValueOnce(new Promise((r) => { answer = () => r({ id: 'r1', reportNumber: 'REP-7' }); }));
+    const shrink = slowShrink();
+    await openForm();
+    await click('4. Sign');
+    await submitForm();
+    await choose('after');
+    await settle(answer);
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('not sent');
+    await settle(() => shrink[0].done('late'), 600);
+    expect(picture('After')).toBe(jpeg('late'));
+    expect((await loadDraft('tech-A', 'sched-101'))?.draft.afterPhoto).toBe(jpeg('late'));
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a draft that cannot be read is never replaced (I2)', () => {
+  it('the late photo is not written over it, and the failure is noted', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    const broken = breakReads('drafts');
+    await addToDraft('tech-A', 'sched-101', { beforePhoto: jpeg('late') });
+    expect(hasSaveFailed()).toBe(true);
+    broken.mockRestore();
+    expect(await storedDraft()).toEqual(complete);
+    await deleteDraft('tech-A', 'sched-101');
+  });
+
+  it('a late photo joins the draft and marks the waiting report', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await queue();
+    await addToDraft('tech-A', 'sched-101', { beforePhoto: jpeg('late') });
+    expect((await loadDraft('tech-A', 'sched-101'))?.draft).toMatchObject({ ...complete, beforePhoto: jpeg('late') });
+    expect(await waiting()).toMatchObject({ state: 'changed', draftAhead: true });
+  });
+
+  it('a given up report arrives and the draft cannot be read: it is taken as newer, not deleted', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    let answer!: () => void;
+    post.mockReturnValueOnce(new Promise((r) => { answer = () => r({ id: 'r1', reportNumber: 'REP-7' }); }));
+    await openForm();
+    await click('4. Sign');
+    await submitForm();
+    await act(async () => { await removeWaitingReport('tech-A', 'sched-101'); });
+    const broken = breakReads('drafts');
+    await settle(answer);
+    broken.mockRestore();
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(await storedDraft()).toBeDefined();
+  });
+});
+
+describe('a photo lost before it was saved is named (I3)', () => {
+  it('the app closed while it was shrunk: the next form says to take it again, until it is taken', async () => {
+    slowShrink();
+    await openForm();
+    await choose();
+    await closeApp();
+    vi.spyOn(media, 'compressImageFileToJpeg').mockResolvedValue(new Blob(['again'], { type: 'image/jpeg' }));
+    await openForm();
+    expect(container.textContent).toContain(lost());
+
+    await choose();
+    await flush(200);
+    expect(container.textContent).not.toContain(lost());
+    expect(markers()).toEqual([]);
+  });
+
+  it('holds ids only, and is gone once the photo is in the draft', async () => {
+    const shrink = slowShrink();
+    await openForm();
+    await choose('after');
+    expect(markers()).toEqual(['pys_photo_tech-A|sched-101|after']);
+    expect(localStorage.getItem(markers()[0])).toMatch(/^\d+$/);
+    await settle(() => shrink[0].done('one'));
+    expect(markers()).toEqual([]);
+  });
+
+  it('the form was left and the shrinking failed: said when it is opened again', async () => {
+    const shrink = slowShrink();
+    await openForm();
+    await choose();
+    await unmount();
+    await settle(() => shrink[0].fail());
+    await openForm();
+    expect(container.textContent).toContain(lost());
+  });
+
+  it('the shrinking failed in front of the technician: told once, nothing left behind', async () => {
+    const shrink = slowShrink();
+    await openForm();
+    await choose();
+    await settle(() => shrink[0].fail());
+    expect(container.textContent).toContain('Failed to process photo');
+    expect(markers()).toEqual([]);
+  });
+
+  it('the phone is full and the app closes: said when it is opened again', async () => {
+    const realPut = IDBObjectStore.prototype.put;
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, record: unknown) {
+      if ((record as { value: { beforePhoto?: unknown } }).value.beforePhoto) throw new DOMException('full', 'QuotaExceededError');
+      return realPut.call(this, record);
+    });
+    FakeXhr.behave = () => {};
+    await openForm();
+    await choose();
+    await closeApp();
+    full.mockRestore();
+    await openForm();
+    expect(container.textContent).toContain(lost());
+  });
+
+  it('is never shown to, or cleared by, another technician', async () => {
+    slowShrink();
+    await openForm();
+    await choose();
+    await closeApp();
+    signIn(techB);
+    await openForm();
+    expect(container.textContent).not.toContain('was not saved');
+    await deleteDraft('tech-B', 'sched-101');
+    expect(markers()).toEqual(['pys_photo_tech-A|sched-101|before']);
+  });
+
+  it('goes with a discarded draft, a sent report, and after 14 days', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    slowShrink();
+    await openForm();
+    await choose();
+    await discardDraft();
+    expect(markers()).toEqual([]);
+    await closeApp();
+
+    localStorage.setItem('pys_photo_tech-A|sched-101|before', String(Date.now()));
+    await queue();
+    await send();
+    expect(markers()).toEqual([]);
+
+    localStorage.setItem('pys_photo_tech-A|old|before', String(Date.now() - 15 * 24 * 60 * 60 * 1000));
+    localStorage.setItem('pys_photo_tech-A|new|before', String(Date.now()));
+    await deleteExpiredDrafts();
+    expect(markers()).toEqual(['pys_photo_tech-A|new|before']);
+  });
+
+  it('removing a photo leaves no marker behind', async () => {
+    FakeXhr.behave = () => {};
+    await openForm();
+    await choose();
+    await click('Remove photo');
+    await flush(200);
+    expect(markers()).toEqual([]);
+  });
+
+  it('blocked localStorage breaks nothing', async () => {
+    for (const method of ['getItem', 'setItem', 'removeItem'] as const) {
+      const real = Storage.prototype[method] as (...args: string[]) => unknown;
+      vi.spyOn(Storage.prototype, method).mockImplementation(function (this: Storage, ...args: string[]) {
+        if (args[0].startsWith('pys_photo_')) throw new DOMException('blocked', 'SecurityError');
+        return real.apply(this, args) as never;
+      });
+    }
+    await openForm();
+    await choose();
+    await flush(400);
+    expect(picture()).toBe(jpeg('small before.jpg'));
+    expect((await storedDraft())!.beforePhoto).toBeInstanceOf(Blob);
+  });
+});
+
+describe('the form opened again while a photo is still shrunk (Minor 1)', () => {
+  it('shows it and keeps it after more changes, without calling it lost', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    const shrink = slowShrink();
+    await openForm();
+    await choose();
+    await unmount();
+    await openForm();
+    expect(container.textContent).not.toContain(lost());
+    await settle(() => shrink[0].done('late'));
+    await click('2. Check');
+    expect(picture()).toBe(jpeg('late'));
+
+    await choose('after');
+    await settle(() => shrink[1].done('second'), 700);
+    expect((await loadDraft('tech-A', 'sched-101'))?.draft).toMatchObject({
+      beforePhoto: jpeg('late'), afterPhoto: jpeg('second'),
+    });
+  });
+
+  it('left again before it is ready: still in the draft', async () => {
+    const shrink = slowShrink();
+    await openForm();
+    await choose();
+    await unmount();
+    await openForm();
+    await unmount();
+    await settle(() => shrink[0].done('late'));
+    expect((await loadDraft('tech-A', 'sched-101'))?.draft.beforePhoto).toBe(jpeg('late'));
+    expect(markers()).toEqual([]);
+  });
+});
+
+describe('a short storage outage (I4)', () => {
+  const outage = () => new ApiError(400, 'BAD_REQUEST', 'Could not create signed upload URL: fetch failed');
+
+  it('400 for the upload link is retried', async () => {
+    uploadUrl.mockRejectedValueOnce(outage());
+    await queue({ beforePhotoUrl: jpeg('one') });
+    expect((await send()).kind).toBe('sent');
+    expect(uploadUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it('a longer one keeps the report waiting, and it is sent by itself later', async () => {
+    const real = uploadUrl.getMockImplementation()!;
+    uploadUrl.mockRejectedValue(outage());
+    await queue({ beforePhotoUrl: jpeg('one') });
+    await send();
+    expect(await waiting()).toMatchObject({ state: 'waiting' });
+    expect((await waiting())!.reason).toContain('the server had a problem');
+    uploadUrl.mockImplementation(real);
+    expect((await send()).kind).toBe('sent');
+  });
+
+  it.each([403, 404])('%i is still a refusal', async (status) => {
+    uploadUrl.mockRejectedValue(new ApiError(status, 'NO', 'No.'));
+    await queue({ beforePhotoUrl: jpeg('one') });
+    await send();
+    expect(await waiting()).toMatchObject({ state: 'refused' });
+    expect(uploadUrl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('"Remove photo" stops the upload (Minor 3, 6)', () => {
+  const submitWithStuckPhoto = async (slots: ('before' | 'after')[] = ['before']) => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    FakeXhr.behave = () => {};
+    await openForm();
+    for (const slot of slots) await choose(slot);
+    await click('4. Sign');
+    await submitForm();
+    await click('2. Check');
+  };
+
+  it('after Submit on a dead line, Submit can be pressed again at once', async () => {
+    await submitWithStuckPhoto();
+    await click('Remove photo');
+    await flush(200);
+    expect(FakeXhr.all[0].aborted).toBe(true);
+    expect(FakeXhr.all).toHaveLength(1);
+    expect(post).not.toHaveBeenCalled();
+    expect(await waiting()).toMatchObject({ state: 'changed', reason: '' });
+
+    await click('4. Sign');
+    expect(submitButton()!.disabled).toBe(false);
+    await submitForm();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(posted().beforePhotoUrl).toBeNull();
+  });
+
+  it('also while the upload link is still asked for', async () => {
+    uploadUrl.mockReturnValue(new Promise(() => {}));
+    await submitWithStuckPhoto();
+    await click('Remove photo');
+    await click('4. Sign');
+    expect(submitButton()!.disabled).toBe(false);
+  });
+
+  it('a photo removed while the other one uploads is not uploaded afterwards', async () => {
+    await submitWithStuckPhoto(['before', 'after']);
+    // The sender is on the before photo; the after photo has its own upload from the form.
+    const after = container.querySelector('button[aria-label="Remove photo, after service"]') as HTMLButtonElement;
+    act(() => after.click());
+    await flush(100);
+    const asked = uploadUrl.mock.calls.length;
+    await settle(() => FakeXhr.all[0].respond(200), 400);
+    expect(uploadUrl.mock.calls.length).toBe(asked);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('Discard stops them too', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    FakeXhr.behave = () => {};
+    await openForm();
+    await choose();
+    await discardDraft();
+    expect(FakeXhr.all[0].aborted).toBe(true);
+    expect(markers()).toEqual([]);
+  });
+
+  it('a photo given up during a failing upload leaves no notice on the corrected report', async () => {
+    FakeXhr.behave = () => {};
+    await queue({ beforePhotoUrl: jpeg('one') });
+    const first = send();
+    await vi.waitFor(() => expect(FakeXhr.all).toHaveLength(1));
+    await queue();
+    FakeXhr.behave = cutLine;
+    FakeXhr.all[0].onerror?.();
+    await first;
+    expect(await waiting()).toMatchObject({ state: 'waiting', reason: '' });
+  });
+});
+
+describe('the waiting card (Minor 4)', () => {
+  it('does not look at the photos again on every percent', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    FakeXhr.behave = () => {};
+    await openForm();
+    await choose();
+    await click('4. Sign');
+    await submitForm();
+    await flush(100);
+    const real = IDBObjectStore.prototype.get;
+    let looks = 0;
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key: never) {
+      if (this.name === 'uploads') looks += 1;
+      return real.call(this, key);
+    });
+    for (let percent = 1; percent <= 5; percent++) act(() => FakeXhr.all[0].progress(percent, 100));
+    await flush(100);
+    expect(looks).toBe(0);
+  });
+});
+
+describe('one upload and one send across tabs (Minor 8)', () => {
+  it('the lease is renewed while a slow send runs', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      FakeXhr.behave = () => {};
+      await queue({ beforePhotoUrl: jpeg('one') });
+      const first = send();
+      await vi.waitFor(() => expect(FakeXhr.all).toHaveLength(1));
+      for (let minute = 0; minute < 12; minute++) await vi.advanceTimersByTimeAsync(60_000);
+      expect((await send(true)).kind).toBe('busy');
+      FakeXhr.all[0].respond(200);
+      expect((await first).kind).toBe('sent');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a photo is uploaded by one tab at a time', async () => {
+    const held = new Map<string, Promise<unknown>>();
+    const locks = {
+      request: (name: string, work: () => Promise<unknown>) => {
+        const run = (held.get(name) ?? Promise.resolve()).then(work);
+        held.set(name, run.catch(() => {}));
+        return run;
+      },
+    };
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks });
+    try {
+      FakeXhr.behave = () => {};
+      const photo = { technicianId: 'tech-A', scheduleId: 'sched-101', slot: 'before' as const, data: jpeg('one') };
+      const first = uploadPhoto(photo);
+      await vi.waitFor(() => expect(FakeXhr.all).toHaveLength(1));
+      forgetPhotoUploads(); // the second tab knows nothing of the first one's memory
+      const second = uploadPhoto(photo);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(FakeXhr.all).toHaveLength(1);
+      FakeXhr.all[0].respond(200);
+      expect(await second).toBe(await first);
+      expect(FakeXhr.all).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks');
+    }
   });
 });

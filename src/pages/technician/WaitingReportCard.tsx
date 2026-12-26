@@ -22,7 +22,10 @@ function usePhotosWaiting(report: WaitingReport): number {
         if (live) setCount(photos.length);
       });
     look();
-    const unsubscribe = onPhotoChange(look);
+    // Not on every percent: looking reads the whole of each photo.
+    const unsubscribe = onPhotoChange((moved) => {
+      if (moved) look();
+    });
     return () => {
       live = false;
       unsubscribe();
