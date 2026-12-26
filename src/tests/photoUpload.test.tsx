@@ -562,7 +562,7 @@ const settle = async (work: () => void, ms = 200) => {
 /** Only the reads of one store fail. */
 const breakReads = (store: string) => {
   const real = IDBObjectStore.prototype.get;
-  return vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key: never) {
+  return vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
     if (this.name === store) throw new DOMException('x', 'UnknownError');
     return real.call(this, key);
   });
@@ -942,7 +942,7 @@ describe('the waiting card (Minor 4)', () => {
     await flush(100);
     const real = IDBObjectStore.prototype.get;
     let looks = 0;
-    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key: never) {
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
       if (this.name === 'uploads') looks += 1;
       return real.call(this, key);
     });
