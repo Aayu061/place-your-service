@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useSyncExternalStore } from 'react';
 import { technicianApi, TechUser } from '@/services/technicianApi';
 import { TechnicianLogin } from './TechnicianLogin';
 import { TechnicianLayout } from '@/layouts/TechnicianLayout';
@@ -7,7 +7,13 @@ import { TechnicianServiceReportForm } from './TechnicianServiceReportForm';
 import { TechnicianProfile } from './TechnicianProfile';
 import { TechnicianAnalytics } from './TechnicianAnalytics';
 import { SignOutWarning, UnsentOnSignOut } from './SignOutWarning';
-import { countUnsentDrafts, deleteExpiredDrafts, saveOpenDrafts } from '@/utils/reportDraftStore';
+import {
+  countUnsentDrafts,
+  deleteExpiredDrafts,
+  hasSaveFailed,
+  onSaveHealth,
+  saveOpenDrafts,
+} from '@/utils/reportDraftStore';
 import { listWaitingReports } from '@/utils/reportOutbox';
 import { ApiError } from '@/services/api/client';
 import { useConnection } from './useConnection';
@@ -47,6 +53,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
 
   const connected = useConnection();
   const sender = useReportSender(token && tech ? tech.id : null, connected);
+  const saveFailed = useSyncExternalStore(onSaveHealth, hasSaveFailed);
 
   useEffect(() => {
     // Drafts older than 14 days go. A phone without storage has none.
@@ -126,10 +133,16 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
       onLogout={() => void requestSignOut()}
       tech={tech}
       onTechChange={(updated) => setTech(updated)}
-      notice={<ConnectionNotice connected={connected} />}
+      notice={
+        <ConnectionNotice
+          connected={connected}
+          saved={!saveFailed && !sender.reports.some((r) => r.onlyInMemory)}
+        />
+      }
     >
       <WaitingReports
-        reports={sender.reports}
+        // The open job's report is shown by its form.
+        reports={sender.reports.filter((r) => currentTab !== 'report' || r.scheduleId !== activeScheduleId)}
         sent={sender.sent}
         sending={sender.sending}
         onSendNow={(scheduleId) => void sender.sendNow(scheduleId)}

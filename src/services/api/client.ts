@@ -188,7 +188,8 @@ export class ApiClient {
   private async fetchWithTimeout(
     url: string,
     init: RequestInit,
-    timeoutMs: number
+    timeoutMs: number,
+    wholeBody = false
   ): Promise<Response> {
     if (timeoutMs <= 0 || typeof AbortController === 'undefined') {
       return fetch(url, init);
@@ -215,10 +216,13 @@ export class ApiClient {
     }, timeoutMs);
 
     try {
-      return await fetch(url, {
+      const response = await fetch(url, {
         ...init,
         signal: controller.signal,
       });
+      // An answer can stop half-way: the time limit covers the body too.
+      if (wholeBody && typeof response.clone === 'function') await response.clone().arrayBuffer();
+      return response;
     } catch (error) {
       if (timedOut) {
         throw new Error(`Request timed out after ${timeoutMs}ms`);
@@ -239,6 +243,8 @@ export class ApiClient {
       retryDelayMs?: number;
       timeoutMs: number;
       skipAuthRefresh: boolean;
+      /** Not for downloads, which may rightly take longer than the limit. */
+      wholeBody?: boolean;
     }
   ): Promise<Response> {
     let attemptsRemaining = options.retries;
@@ -251,7 +257,8 @@ export class ApiClient {
         const response = await this.fetchWithTimeout(
           url,
           { ...fetchOptions, headers },
-          options.timeoutMs
+          options.timeoutMs,
+          options.wholeBody
         );
         this.notifyReachability(true);
 
@@ -358,6 +365,7 @@ export class ApiClient {
       retryDelayMs,
       timeoutMs,
       skipAuthRefresh,
+      wholeBody: true,
     });
 
     if (!response.ok) {

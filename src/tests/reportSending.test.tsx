@@ -237,6 +237,31 @@ describe('sending a queued report', () => {
     expect(kinds).toEqual(['busy', 'sent']);
   };
 
+  it('ignores a lease that ends later than any lease can', async () => {
+    await queue();
+    localStorage.setItem('pys_send_tech-A|sched-101', JSON.stringify({ owner: 'x', until: Date.now() + 60 * 60 * 1000 }));
+    expect((await send()).kind).toBe('sent');
+  });
+
+  it('a refused check leaves what is known about an unanswered post', async () => {
+    await queue();
+    post.mockRejectedValueOnce(timedOut());
+    await send();
+    await queue({ technicianRemarks: 'changed' });
+    getJob.mockRejectedValueOnce(new ApiError(404, 'NOT_FOUND', 'Job assignment not found.'));
+    await send();
+    expect(await waiting()).toMatchObject({ state: 'refused', unsure: true, edited: true });
+  });
+
+  it('shows the first thing the server found wrong', async () => {
+    await queue();
+    post.mockRejectedValueOnce(new ApiError(422, 'VALIDATION_ERROR', 'Request validation failed', [
+      { field: 'customerRepresentative', message: 'Customer representative name is required' },
+    ]));
+    await send();
+    expect((await waiting())!.reason).toBe('Customer representative name is required');
+  });
+
   it('two open tabs send once (no Web Locks)', async () => {
     await twoTabs();
     expect(Object.keys(localStorage).filter((k) => k.startsWith('pys_send_'))).toEqual([]);
@@ -438,6 +463,24 @@ describe('who is signed in', () => {
 });
 
 describe('the connection', () => {
+  it('counts an answer whose body never ends as no answer', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockImplementation(async (_url, init: RequestInit) => {
+      const body = new ReadableStream({
+        start(controller) {
+          init.signal!.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    try {
+      const client = new ApiClient('http://localhost:5000');
+      await expect(client.post('/x', {}, { timeoutMs: 50 })).rejects.toMatchObject({ statusCode: 0 });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }, 2000);
+
   it('reports when the server does not answer, and when it does again', async () => {
     const realFetch = globalThis.fetch;
     const client = new ApiClient('http://localhost:5000');
@@ -547,6 +590,17 @@ describe('the report form', () => {
     await click('Yes, remove');
     expect(await loadDraft('tech-A', 'sched-101')).toBeNull();
     expect(container.textContent).not.toContain('Call the office');
+  });
+
+  it('"Send now" works also when the job could not be loaded', async () => {
+    await queue();
+    getJob.mockRejectedValueOnce(noNetwork());
+    await openForm();
+    await click('Send now');
+    await flush(200);
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalled();
   });
 
   it('"Discard Draft" also gives up the report waiting to send', async () => {
@@ -729,6 +783,56 @@ describe('the technician area', () => {
     await flush();
 
     expect(technicianApi.getToken()).not.toBeNull();
+  });
+
+  const alerts = () => container.querySelectorAll('[role="alert"]');
+  const times = (text: string) => container.textContent!.split(text).length - 1;
+
+  it('shows the open job\'s problem once, in the form, with its buttons', async () => {
+    await queue();
+    post.mockRejectedValue(new ApiError(400, 'BAD_REQUEST', 'Service date cannot be in the future.'));
+    await openPortal();
+    expect(times('Service date cannot be in the future.')).toBe(1);
+
+    await click('Open job');
+    await flush(200);
+    expect(times('Service date cannot be in the future.')).toBe(1);
+    expect(alerts()).toHaveLength(1);
+    expect(buttonNamed('Send now')).toBeDefined();
+    expect(buttonNamed('Remove from this phone')).toBeDefined();
+  });
+
+  it('has the "was sent" announcement in place before it has anything to say', async () => {
+    await openPortal();
+    const region = Array.from(container.querySelectorAll('[role="status"]')).find(
+      (e) => e.getAttribute('data-live') === 'sent',
+    );
+    expect(region).toBeDefined();
+    expect(region!.textContent).toBe('');
+
+    await act(async () => { await queue(); await send(); });
+    await flush(200);
+    expect(region!.textContent).toContain('Report REP-7 was sent');
+  });
+
+  it('does not say the work is saved when it is not', async () => {
+    let report: (ok: boolean) => void = () => {};
+    vi.spyOn(apiClient, 'onReachabilityChange').mockImplementation((listener) => {
+      report = listener;
+      return () => {};
+    });
+    await openPortal();
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await act(async () => { await saveDraft('tech-A', 'sched-101', { reportNumber: 'x' }).catch(() => {}); });
+    act(() => report(false));
+
+    expect(container.textContent).toContain('No internet.');
+    expect(container.textContent).not.toContain('Your work is saved on this phone');
+    full.mockRestore();
+    await act(async () => { await saveDraft('tech-A', 'sched-101', { reportNumber: 'x' }); });
+    expect(container.textContent).toContain('Your work is saved on this phone');
   });
 
   it('shows the no-internet notice until the server answers', async () => {

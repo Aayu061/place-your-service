@@ -1,4 +1,4 @@
-export function ConnectionNotice({ connected }: { connected: boolean }) {
+export function ConnectionNotice({ connected, saved }: { connected: boolean; saved: boolean }) {
   return (
     <div role="status">
       {!connected && (
@@ -14,7 +14,8 @@ export function ConnectionNotice({ connected }: { connected: boolean }) {
             textAlign: 'center',
           }}
         >
-          No internet. Your work is saved on this phone.
+          No internet.{' '}
+          {saved ? 'Your work is saved on this phone.' : 'Not all your work is saved on this phone. Keep this page open.'}
         </div>
       )}
     </div>

@@ -36,6 +36,7 @@ import {
   settleWaitingReport,
 } from '@/utils/reportOutbox';
 import { RemoveReportModal } from './RemoveReportModal';
+import { WaitingReportCard } from './WaitingReportCard';
 
 export interface TechnicianServiceReportFormProps {
   scheduleId: string;
@@ -61,6 +62,8 @@ export function TechnicianServiceReportForm({
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   /** The submitted report, while it is not sent. */
   const [unsent, setUnsent] = useState<WaitingReport | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const [givingUp, setGivingUp] = useState(false);
   /** The server has a report for this job and what is on the phone was not sent. */
   const [officeNotice, setOfficeNotice] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -253,21 +256,20 @@ export function TechnicianServiceReportForm({
     onSuccessRef.current();
   }, [finish]);
 
-  // A waiting report may be sent, or refused, while this form is open.
-  useEffect(
-    () =>
-      onOutboxChange((event) => {
-        if (event.type === 'sent') {
-          if (event.scheduleId === scheduleId) void leave();
-          return;
-        }
-        if (event.type !== 'changed') return;
-        if (ownerId) {
-          void getWaitingReport(ownerId, scheduleId).then((report) => setUnsent((shown) => shown && report));
-        }
-      }),
-    [scheduleId, leave, ownerId],
-  );
+  // This job's report waiting to send is shown here (the portal leaves it out of its list), and it may be sent,
+  // or refused, while this form is open.
+  useEffect(() => {
+    const show = () => {
+      if (ownerId) void getWaitingReport(ownerId, scheduleId).then(setUnsent);
+    };
+    show();
+    return onOutboxChange((event) => {
+      if (event.type === 'changed') show();
+      else if (event.scheduleId !== scheduleId) return;
+      else if (event.type === 'sending') setIsSending(event.active);
+      else void leave();
+    });
+  }, [scheduleId, leave, ownerId]);
 
   /**
    * The server already has a report for this job. What is on the phone goes only when its number is the same;
@@ -423,8 +425,8 @@ export function TechnicianServiceReportForm({
     };
   }, [scheduleId, load, begin, meetServerReport, applyDraft]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!job) return;
 
     if (!reportNumber.trim()) {
@@ -566,14 +568,6 @@ export function TechnicianServiceReportForm({
       setIsSubmitting(false);
     }
   };
-
-  const problem =
-    error ||
-    (unsent &&
-      (unsent.state === 'waiting'
-        ? `Waiting to send. ${unsent.reason} It is tried again while this app is open.` +
-          (unsent.onlyInMemory ? ' This phone could not keep it: do not close this page.' : '')
-        : unsent.reason));
 
   if (isLoading) {
     return (
@@ -891,8 +885,9 @@ export function TechnicianServiceReportForm({
       </div>
 
       {/* Error Alert Banner */}
-      {problem && (
+      {error && (
         <div
+          role="alert"
           style={{
             padding: 'var(--space-3)',
             borderRadius: 'var(--radius-md)',
@@ -906,9 +901,32 @@ export function TechnicianServiceReportForm({
           }}
         >
           <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
-          <span>{problem}</span>
+          <span>{error}</span>
         </div>
       )}
+
+      {unsent && (
+        <WaitingReportCard
+          report={unsent}
+          sending={isSending}
+          alert={!error}
+          // What is on the screen is what gets sent, so that nothing just typed is left behind.
+          onSendNow={() => {
+            if (job) void handleSubmit();
+            // The job did not open, so there is no form to send: the report as it was submitted goes.
+            else if (ownerId) void sendReport(ownerId, scheduleId, { manual: true }).catch(() => {});
+          }}
+          onRemove={() => setGivingUp(true)}
+        />
+      )}
+      <RemoveReportModal
+        isOpen={givingUp}
+        onKeep={() => setGivingUp(false)}
+        onRemove={() => {
+          setGivingUp(false);
+          handleDiscardDraft();
+        }}
+      />
 
       <DraftNotice
         status={draftStatus}
@@ -1894,7 +1912,7 @@ export function TechnicianServiceReportForm({
 
             {/* Final Submit Button */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px' }}>
-              {problem && (
+              {error && (
                 <div
                   style={{
                     padding: 'var(--space-3)',
@@ -1909,7 +1927,7 @@ export function TechnicianServiceReportForm({
                   }}
                 >
                   <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                  <span>{problem}</span>
+                  <span>{error}</span>
                 </div>
               )}
 
