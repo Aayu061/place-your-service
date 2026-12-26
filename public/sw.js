@@ -1,13 +1,35 @@
-// Place Your Service â€” Minimal Static App-Shell Service Worker
-// Intentionally never caches /api/*, Supabase, or authenticated dynamic JSON responses.
-const SHELL_CACHE = 'pys-app-shell-v2';
-const SHELL_ASSETS = ['/', '/favicon.svg', '/manifest.webmanifest'];
+// Place Your Service — service worker: the app opens with no internet.
+// Never caches /api/*, /auth/*, Supabase, other origins, or anything that was not asked with GET.
+const RELEASE = { id: 'dev', precache: ['/', '/favicon.svg', '/manifest.webmanifest'], assets: [] }; // filled in by the build
+// One cache for each release: the page in it and its files always belong together.
+const SHELL_CACHE = `pys-app-shell-v3-${RELEASE.id}`;
+const MATCH = { ignoreVary: true };
+
+const isPage = (response) => (response.headers.get('content-type') || '').includes('text/html');
+// The host answers a file it does not have with the page, so a file must not be HTML.
+const isFile = (response) => response.ok && !isPage(response);
+
+async function fetchForKeeping(url) {
+  const response = await fetch(url, url === '/' ? { cache: 'no-cache' } : undefined);
+  let good = url === '/' ? response.ok && isPage(response) : isFile(response);
+  if (good && url === '/') {
+    // A page of another release would be kept without its files.
+    const html = await response.clone().text();
+    good = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].every((m) => RELEASE.assets.includes(m[1]));
+  }
+  if (!good) throw new Error(`Not kept: ${url}`);
+  return response;
+}
+
+// All or nothing. When it fails the earlier worker and its copy stay, and the next visit tries again.
+async function keepRelease() {
+  const cache = await caches.open(SHELL_CACHE);
+  await Promise.all(RELEASE.precache.map(async (url) => cache.put(url, await fetchForKeeping(url))));
+  await self.skipWaiting();
+}
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => undefined)
-  );
-  self.skipWaiting();
+  event.waitUntil(keepRelease());
 });
 
 self.addEventListener('activate', (event) => {
@@ -21,6 +43,35 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// A built file never changes under its name, so the kept one is as good as the server's.
+async function builtFile(request, path) {
+  const cache = await caches.open(SHELL_CACHE);
+  const kept = await cache.match(path, MATCH);
+  if (kept) return kept;
+  try {
+    const response = await fetch(request);
+    if (RELEASE.assets.includes(path) && isFile(response)) {
+      cache.put(path, response.clone()).catch(() => undefined);
+    }
+    return response;
+  } catch {
+    return Response.error();
+  }
+}
+
+// The page and the rest: network first, so a new release shows at once.
+async function fromNetwork(request) {
+  try {
+    return await fetch(request);
+  } catch {
+    const cache = await caches.open(SHELL_CACHE);
+    const kept = (await cache.match(request, MATCH))
+      || (request.mode === 'navigate' && (await cache.match('/', MATCH)));
+    // Never undefined, which throws "Failed to convert value to 'Response'".
+    return kept || Response.error();
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -30,18 +81,6 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/')) return;
 
   event.respondWith(
-    fetch(request).catch(async () => {
-      // Offline or network failure: serve a cached copy, fall back to the app shell for
-      // page navigations, and otherwise return a proper network error (never undefined,
-      // which throws "Failed to convert value to 'Response'").
-      const cached = await caches.match(request);
-      if (cached) return cached;
-      if (request.mode === 'navigate') {
-        const shell = await caches.match('/');
-        if (shell) return shell;
-      }
-      return Response.error();
-    })
+    url.pathname.startsWith('/assets/') ? builtFile(request, url.pathname) : fromNetwork(request)
   );
 });
-
