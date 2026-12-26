@@ -210,18 +210,23 @@ export class ApiClient {
       }
     }
 
-    const timer = setTimeout(() => {
+    const expire = () => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    };
+    let timer = setTimeout(expire, timeoutMs);
 
     try {
       const response = await fetch(url, {
         ...init,
         signal: controller.signal,
       });
-      // An answer can stop half-way: the time limit covers the body too.
-      if (wholeBody && typeof response.clone === 'function') await response.clone().arrayBuffer();
+      // An answer can stop half-way: the body has a limit too, counted afresh so that a slow start leaves it time.
+      if (wholeBody && typeof response.clone === 'function') {
+        clearTimeout(timer);
+        timer = setTimeout(expire, timeoutMs);
+        await response.clone().arrayBuffer();
+      }
       return response;
     } catch (error) {
       if (timedOut) {
