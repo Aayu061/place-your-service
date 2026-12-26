@@ -5,6 +5,7 @@ import { requireEssRole } from '../../middleware/essActor.js';
 import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { essAdminService } from '../../services/essAdmin.service.js';
+import { essInsightsService } from '../../services/essInsights.service.js';
 import { intakeService } from '../../services/intake.service.js';
 import { enquiriesService } from '../../services/marketplace/enquiries.service.js';
 import { staffListingActor } from '../../services/marketplace/listings.service.js';
@@ -81,6 +82,7 @@ essAdminRouter.use('/sign-in', requireIntegrationClient('admin:access'), signInV
 essAdminRouter.get('/me', ...staff, wrap(async (req, res) => sendSuccess(res, essAdminService.me(req.essActor!))));
 
 essAdminRouter.get('/overview', ...staff, wrap(async (_req, res) => sendSuccess(res, await essAdminService.overview())));
+essAdminRouter.get('/insights', ...staff, wrap(async (_req, res) => sendSuccess(res, await essInsightsService.adminInsights())));
 
 /** Read-only view of website requests; approving happens in the PYS Approval Inbox. */
 essAdminRouter.get(

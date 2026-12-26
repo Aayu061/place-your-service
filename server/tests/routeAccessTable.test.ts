@@ -23,6 +23,7 @@ vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 const ACCESS: Record<string, 'staff' | 'admin'> = {
   'GET /me': 'staff',
   'GET /overview': 'staff',
+  'GET /insights': 'staff',
   'GET /leads': 'staff',
   'GET /products': 'staff',
   'GET /product-photos': 'staff',
