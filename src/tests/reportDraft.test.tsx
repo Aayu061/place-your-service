@@ -17,6 +17,7 @@ import {
   ReportDraft,
 } from '@/utils/reportDraftStore';
 import { freshPhoneStorage } from './draftTestEnv';
+import { ApiError } from '@/services/api/client';
 
 // @ts-expect-error global React flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -376,10 +377,14 @@ describe('the report form', () => {
   });
 
   it('removes the draft of a report that is already on the server', async () => {
-    await saveDraft('tech-A', 'sched-101', draft());
-    localStorage.setItem(LEGACY_KEY, JSON.stringify(draft()));
+    await saveDraft('tech-A', 'sched-101', complete);
+    localStorage.setItem(LEGACY_KEY, JSON.stringify(complete));
     vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue({
-      schedule: job, existingReport: { id: 'r1', report_number: 'REP-7' },
+      schedule: job,
+      existingReport: {
+        id: 'r1', report_number: 'REP-7', primary_outcome: 'COMPLETED', customer_representative: 'Meera',
+        assets: [{ asset_id: 'a', diagnosis_findings: 'Dirty coil', work_performed: 'Jet washed' }],
+      },
     } as never);
     await openForm();
     await settle();
@@ -776,7 +781,7 @@ describe('signing out', () => {
   it('an expired session deletes no draft', async () => {
     await saveDraft('tech-A', 'sched-101', draft());
     signIn(techA);
-    vi.spyOn(technicianApi, 'getProfile').mockRejectedValue(new Error('401'));
+    vi.spyOn(technicianApi, 'getProfile').mockRejectedValue(new ApiError(401, 'UNAUTHORIZED', 'expired'));
     await mount(<TechnicianPortal onSwitchToAdmin={vi.fn()} />);
     await flush();
 

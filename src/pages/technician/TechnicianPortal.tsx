@@ -74,9 +74,8 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
         setTech(profile);
       })
       .catch((error: unknown) => {
-        // No answer, or a server that is busy or broken, says nothing about the sign-in: keep it.
-        const status = error instanceof ApiError ? error.statusCode : null;
-        if (status !== null && (status === 0 || status === 408 || status === 429 || status >= 500)) return;
+        // Only the server refusing the sign-in ends it. No answer, half an answer or a broken server say nothing.
+        if (!(error instanceof ApiError) || (error.statusCode !== 401 && error.statusCode !== 403)) return;
         technicianApi.clearSession();
         setToken(null);
         setTech(null);

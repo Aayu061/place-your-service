@@ -20,6 +20,8 @@ export interface WaitingReport {
   unsure: boolean;
   /** Changed after such a post, so the server may hold an earlier copy. */
   edited: boolean;
+  /** The last try got as far as posting it, and failed. */
+  postFailed?: boolean;
   /** The phone could not store it: it lives only as long as the open page. */
   onlyInMemory?: boolean;
 }
@@ -74,6 +76,33 @@ async function write(report: WaitingReport): Promise<void> {
   tell({ type: 'changed' });
 }
 
+/**
+ * Changes a report as it is now, not as it was read before a wait: it may have been corrected or given up since.
+ * `next` returns undefined to leave it as it is.
+ */
+async function change(
+  technicianId: string,
+  scheduleId: string,
+  next: (now: WaitingReport | null) => WaitingReport | null | undefined,
+): Promise<WaitingReport | null> {
+  const key = keyOf(technicianId, scheduleId);
+  if (!memory.has(key)) {
+    try {
+      const after = await store().update(technicianId, scheduleId, next);
+      tell({ type: 'changed' });
+      return after;
+    } catch {
+      /* The phone cannot store it: it is changed in the page. */
+    }
+  }
+  const before = await read(technicianId, scheduleId);
+  const value = next(before);
+  if (value === undefined) return before;
+  if (value) await write(value);
+  else await removeWaitingReport(technicianId, scheduleId);
+  return value;
+}
+
 export async function listWaitingReports(technicianId: string): Promise<WaitingReport[]> {
   const stored = await store().list(technicianId).catch(() => []);
   const all = new Map(stored.map((r) => [keyOf(technicianId, r.id), r.value]));
@@ -99,31 +128,44 @@ export async function queueReport(
   payload: TechFieldReportPayload,
   customerName: string,
 ): Promise<void> {
-  const before = await getWaitingReport(technicianId, payload.scheduleId);
-  const unsure = before?.unsure ?? false;
-  await write({
-    technicianId,
-    scheduleId: payload.scheduleId,
-    payload,
-    customerName,
-    state: 'waiting',
-    reason: '',
-    unsure,
-    edited: unsure && (before!.edited || !samePayload(before!.payload, payload)),
-  });
+  const next = (before: WaitingReport | null): WaitingReport => {
+    const unsure = before?.unsure ?? false;
+    return {
+      technicianId,
+      scheduleId: payload.scheduleId,
+      payload,
+      customerName,
+      state: 'waiting',
+      reason: '',
+      unsure,
+      edited: unsure && (before!.edited || !samePayload(before!.payload, payload)),
+    };
+  };
+  try {
+    await change(technicianId, payload.scheduleId, next);
+  } catch {
+    // The phone cannot even be read: the report must be kept all the same.
+    await write(next(null));
+  }
 }
 
 /** After a new sign-in, what stopped for the lack of one is tried again. */
 export async function resumeAfterSignIn(technicianId: string): Promise<void> {
   for (const report of await listWaitingReports(technicianId)) {
-    if (report.state === 'signedOut') await write({ ...report, state: 'waiting', reason: '' });
+    if (report.state !== 'signedOut') continue;
+    await change(technicianId, report.scheduleId, (now) =>
+      now?.state === 'signedOut' ? { ...now, state: 'waiting', reason: '' } : undefined,
+    );
   }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // One sender at a time for each report, also across tabs.
 
-/** Longer than a check and a send can take together, so that a closed tab cannot block for ever. */
+/**
+ * So that a closed tab cannot block for ever. In a bad case a check and a send take longer (about 7 minutes) and
+ * a second tab could then start too; the server refuses a second report of a job.
+ */
 const LEASE_MS = 5 * 60 * 1000;
 const leases = new Set<string>();
 
@@ -143,7 +185,9 @@ async function withLease<R>(name: string, work: () => Promise<R>, busy: R): Prom
   const owner = `${Date.now()}-${Math.random()}`;
   const held = (): { owner: string; until: number } | null => JSON.parse(localStorage.getItem(key) || 'null');
   try {
-    if ((held()?.until ?? 0) > Date.now()) return busy;
+    const until = held()?.until ?? 0;
+    // A lease ending later than one taken now would was written with a wrong clock: it is ignored.
+    if (until > Date.now() && until <= Date.now() + LEASE_MS) return busy;
     localStorage.setItem(key, JSON.stringify({ owner, until: Date.now() + LEASE_MS }));
     // Another tab may have written at the same moment: the later write wins.
     await new Promise((resolve) => setTimeout(resolve, 30 + Math.random() * 50));
@@ -178,29 +222,47 @@ const signedIn = (technicianId: string) => technicianApi.getStoredTech()?.id ===
 /** The server has confirmed the report: nothing of it is kept. */
 async function confirmed(sent: WaitingReport): Promise<SendResult> {
   const { technicianId, scheduleId } = sent;
+  const done = (): SendResult => {
+    tell({ type: 'sent', scheduleId, reportNumber: sent.payload.manualReportNumber });
+    return { kind: 'sent' };
+  };
   const now = await read(technicianId, scheduleId);
+  // Given up while it was on its way. Whatever is on the phone now was written afterwards.
+  if (!now) return done();
   // Submitted again while this one was on its way: that one is not on the server.
-  if (now && !samePayload(now.payload, sent.payload)) return keep(now, 'conflict', earlierCopy(sent));
+  if (!samePayload(now.payload, sent.payload)) return keep(now, 'conflict', earlierCopy(sent));
   // The draft goes first: if the page closes in between, the record left behind finishes the job next time.
   const draftGone = await deleteDraft(technicianId, scheduleId).then(
     () => true,
     () => !globalThis.indexedDB,
   );
   removeLegacyDraft(scheduleId);
-  if (draftGone) await removeWaitingReport(technicianId, scheduleId);
-  tell({ type: 'sent', scheduleId, reportNumber: sent.payload.manualReportNumber });
-  return { kind: 'sent' };
+  if (draftGone) {
+    const left = await change(technicianId, scheduleId, (latest) =>
+      latest && samePayload(latest.payload, sent.payload) ? null : undefined,
+    );
+    if (left && !samePayload(left.payload, sent.payload)) return keep(left, 'conflict', earlierCopy(sent));
+  }
+  return done();
 }
 
+/**
+ * Notes how a try on `tried` ended, on the report as it is now. Given up meanwhile: nothing is written.
+ * Corrected meanwhile: the correction is kept, and a refusal of the old copy says nothing about it.
+ */
 async function keep(
-  report: WaitingReport,
+  tried: WaitingReport,
   state: WaitingReport['state'],
   reason: string,
-  changes: Partial<WaitingReport> = {},
+  { postFailed = false, ...changes }: Partial<WaitingReport> = {},
 ): Promise<SendResult> {
-  const kept = { ...report, ...changes, state, reason };
-  await write(kept);
-  return { kind: 'kept', report: kept };
+  const kept = await change(tried.technicianId, tried.scheduleId, (now) => {
+    if (!now) return null;
+    if (samePayload(now.payload, tried.payload)) return { ...now, ...changes, state, reason, postFailed };
+    const stale = state === 'refused';
+    return { ...now, state: stale ? 'waiting' : state, reason: stale ? '' : reason, postFailed };
+  });
+  return kept ? { kind: 'kept', report: kept } : { kind: 'none' };
 }
 
 const earlierCopy = (report: WaitingReport) =>
@@ -214,14 +276,65 @@ export const otherNumberReason = (theirs: string, mine?: string) =>
   `The office already has report ${theirs} for this job${mine ? `, not your report ${mine}` : ''}. ` +
   'Call the office. What you wrote is still on this phone.';
 
+export const NOT_THE_SAME_REPORT =
+  'The office already has a report with this number, but it is not the same as yours. Call the office.';
+
+const HALF_SAVED_MS = 10 * 60 * 1000;
+/** A report the server has not finished saving. It may still take it back. */
+export function halfSavedReason(report: TechExistingReportRef): string {
+  const since = Date.parse(report.created_at ?? '');
+  return Date.now() - since > HALF_SAVED_MS
+    ? 'The office has had this report only half saved for a long time. Call the office.'
+    : 'The server is still saving this report.';
+}
+
+export interface ReportContent {
+  primaryOutcome: string;
+  customerRepresentative: string;
+  assetId?: string;
+  findings: string;
+  work: string;
+}
+
+const clean = (value: unknown) => String(value ?? '').replace(/\r\n/g, '\n').trim();
+
+/**
+ * The number is not enough: the office form suggests the same one. The server stores these as they were sent
+ * (empty as null).
+ */
+export function sameContent(theirs: TechExistingReportRef, mine: ReportContent): boolean {
+  const assets = theirs.assets ?? [];
+  const asset = assets.find((a) => (a.asset_id || a.assetId) === mine.assetId) ?? assets[0];
+  return (
+    clean(theirs.primary_outcome || theirs.primaryOutcome) === clean(mine.primaryOutcome) &&
+    clean(theirs.customer_representative || theirs.customerRepresentative) === clean(mine.customerRepresentative) &&
+    clean(asset?.diagnosis_findings || asset?.diagnosisFindings) === clean(mine.findings) &&
+    clean(asset?.work_performed || asset?.workPerformed) === clean(mine.work)
+  );
+}
+
+function contentOf(payload: TechFieldReportPayload): ReportContent {
+  const asset = payload.assets[0] as
+    | { assetId?: string; diagnosisFindings?: string; workPerformed?: string }
+    | undefined;
+  return {
+    primaryOutcome: payload.primaryOutcome,
+    customerRepresentative: payload.customerRepresentative,
+    assetId: asset?.assetId,
+    findings: asset?.diagnosisFindings ?? '',
+    work: asset?.workPerformed ?? '',
+  };
+}
+
 /** What to do when the server says it has a report for this job. */
 function settle(report: WaitingReport, existing: TechExistingReportRef): Promise<SendResult> {
   const theirs = serverNumber(existing);
   const mine = report.payload.manualReportNumber.trim();
   if (theirs !== mine) return keep(report, 'conflict', otherNumberReason(theirs, mine));
   // The server may still take such a report back, so it does not count yet.
-  if (existing.status === 'DRAFT') return keep(report, 'waiting', 'The server is still saving this report.');
+  if (existing.status === 'DRAFT') return keep(report, 'waiting', halfSavedReason(existing));
   if (report.edited) return keep(report, 'conflict', earlierCopy(report));
+  if (!sameContent(existing, contentOf(report.payload))) return keep(report, 'conflict', NOT_THE_SAME_REPORT);
   return confirmed(report);
 }
 
@@ -239,21 +352,30 @@ const statusOf = (error: unknown) => (error instanceof ApiError ? error.statusCo
 /** The server's own answer that this request will not work as it is. 408 and 429 only mean "not now". */
 const isRefusal = (status: number) => status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 
-async function failed(report: WaitingReport, error: unknown): Promise<SendResult> {
+/** The server's "Request validation failed" says nothing by itself: the first thing it found wrong does. */
+function refusalReason(error: ApiError): string {
+  const details = error.details as { message?: string }[] | undefined;
+  return (Array.isArray(details) && details[0]?.message) || error.message;
+}
+
+/** `posted`: the error is the answer to the post itself. Only that says the server did not take the report. */
+async function failed(report: WaitingReport, error: unknown, posted: boolean): Promise<SendResult> {
   const status = statusOf(error);
+  const notTaken = posted ? { unsure: false, edited: false } : {};
+  const tried = { postFailed: posted };
   if (status === 401) {
-    return keep(report, 'signedOut', 'You are signed out. Sign in again, then this report can be sent.');
+    return keep(report, 'signedOut', 'You are signed out. Sign in again, then this report can be sent.', tried);
   }
   if (status === 413) {
     const reason = 'The report is too large to send. Open the job, add smaller photos or remove one, then send again.';
-    return keep(report, 'refused', reason, { unsure: false, edited: false });
+    return keep(report, 'refused', reason, { ...tried, ...notTaken });
   }
   if (isRefusal(status)) {
-    return keep(report, 'refused', (error as ApiError).message, { unsure: false, edited: false });
+    return keep(report, 'refused', refusalReason(error as ApiError), { ...tried, ...notTaken });
   }
-  if (status === 429) return keep(report, 'waiting', 'The server is busy.');
-  if (status >= 500) return keep(report, 'waiting', 'The server had a problem.');
-  return keep(report, 'waiting', 'No answer from the server.');
+  if (status === 429) return keep(report, 'waiting', 'The server is busy.', tried);
+  if (status >= 500) return keep(report, 'waiting', 'The server had a problem.', tried);
+  return keep(report, 'waiting', 'No answer from the server.', tried);
 }
 
 async function attempt(technicianId: string, scheduleId: string, manual: boolean): Promise<SendResult> {
@@ -264,13 +386,18 @@ async function attempt(technicianId: string, scheduleId: string, manual: boolean
   try {
     // Always ask first: an earlier try, another tab or the office may have filed it.
     const { existingReport } = await technicianApi.getJobDetail(scheduleId);
-    report = await read(technicianId, scheduleId);
-    if (!report) return { kind: 'none' };
-    if (existingReport) return await settle(report, existingReport);
-    await write({ ...report, state: 'waiting', reason: '', unsure: true });
+    if (existingReport) {
+      const latest = await read(technicianId, scheduleId);
+      return latest ? await settle(latest, existingReport) : { kind: 'none' };
+    }
+    // The wait was long: what is posted is the report as it is now, if it is still wanted.
+    const marked = await change(technicianId, scheduleId, (now) =>
+      now ? { ...now, state: 'waiting', reason: '', unsure: true, postFailed: false } : null,
+    );
+    if (!marked) return { kind: 'none' };
+    report = marked;
     // Nothing may come between this check and the post: the post takes whoever is signed in now.
     if (!signedIn(technicianId)) return { kind: 'kept', report };
-    report = { ...report, unsure: true };
     posted = true;
     await technicianApi.submitFieldReport(report.payload);
     return await confirmed(report);
@@ -281,12 +408,13 @@ async function attempt(technicianId: string, scheduleId: string, manual: boolean
       // "Already recorded" may be our own earlier try.
       try {
         const { existingReport } = await technicianApi.getJobDetail(scheduleId);
-        if (existingReport) return await settle(report!, existingReport);
+        const latest = existingReport && (await read(technicianId, scheduleId));
+        if (latest) return await settle(latest, existingReport!);
       } catch (checkError) {
-        return failed(report!, checkError);
+        return failed(report!, checkError, false);
       }
     }
-    return failed(report!, error);
+    return failed(report!, error, posted);
   }
 }
 

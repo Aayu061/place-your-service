@@ -121,6 +121,27 @@ export function techStore<T>(store: TechStoreName) {
       inOrder(async () => {
         await removeRecord(store, technicianId, id);
       }),
+    /**
+     * Reads and writes in one transaction, so that nothing gets in between, from this tab or another. `next`
+     * gets the value or null and returns the new one; undefined leaves it, null removes it. Resolves with what
+     * is there afterwards.
+     */
+    update: (technicianId: string, id: string, next: (value: T | null) => T | null | undefined): Promise<T | null> =>
+      inOrder(async () => {
+        let after: T | null = null;
+        await transact<TechRecord<T> | undefined>(store, 'readwrite', (s) => {
+          const request = s.get([technicianId, id]);
+          request.onsuccess = () => {
+            const before = (request.result as TechRecord<T> | undefined)?.value ?? null;
+            const value = next(before);
+            after = value === undefined ? before : value;
+            if (value) s.put({ technicianId, id, savedAt: Date.now(), value });
+            else if (value === null) s.delete([technicianId, id]);
+          };
+          return request;
+        });
+        return after;
+      }),
     list: (technicianId: string): Promise<TechRecord<T>[]> =>
       inOrder(() =>
         transact<TechRecord<T>[]>(store, 'readonly', (s) =>
@@ -204,6 +225,21 @@ function toStored(draft: ReportDraft): StoredDraft {
 
 const isExpired = (record: TechRecord<unknown>) => Date.now() - record.savedAt > DRAFT_LIFETIME_MS;
 
+let saveFailed = false;
+const saveListeners = new Set<() => void>();
+export function noteSaved(ok: boolean): void {
+  if (saveFailed === !ok) return;
+  saveFailed = !ok;
+  saveListeners.forEach((listener) => listener());
+}
+export const hasSaveFailed = () => saveFailed;
+export function onSaveHealth(listener: () => void): () => void {
+  saveListeners.add(listener);
+  return () => {
+    saveListeners.delete(listener);
+  };
+}
+
 /**
  * Resolves with the time of the save, only once it is really on the phone. When it cannot be saved, it rejects,
  * after trying to keep the typed text: a picture that changed is left out (not recorded as removed), and one that
@@ -219,8 +255,10 @@ export function saveDraft(technicianId: string, scheduleId: string, draft: Repor
     };
     try {
       await writeRecord('drafts', record);
+      noteSaved(true);
       return record.savedAt;
     } catch (error) {
+      noteSaved(false);
       try {
         const old = await readRecord<StoredDraft>('drafts', technicianId, scheduleId);
         const before = old && (await fromStored(old.value));

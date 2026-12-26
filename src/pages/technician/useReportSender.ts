@@ -23,7 +23,7 @@ export function useReportSender(technicianId: string | null, connected: boolean)
   const running = useRef(false);
   const tries = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const run = useRef<() => Promise<void>>(async () => {});
+  const run = useRef<(onReconnect?: boolean) => Promise<void>>(async () => {});
   const wasConnected = useRef(connected);
 
   useEffect(() => {
@@ -47,14 +47,19 @@ export function useReportSender(technicianId: string | null, connected: boolean)
       if (!stopped) setReports(all);
       return all;
     };
-    run.current = async () => {
+    run.current = async (onReconnect = false) => {
       if (stopped || running.current) return;
       running.current = true;
-      clearTimeout(timer.current);
-      timer.current = undefined;
+      // A reconnect leaves a wait that is running: with a poor connection it comes every few seconds.
+      if (!onReconnect) {
+        clearTimeout(timer.current);
+        timer.current = undefined;
+      }
       try {
         for (const report of await listWaitingReports(technicianId)) {
           if (stopped || report.state !== 'waiting') continue;
+          // The server answering a small request does not show that the report now gets through.
+          if (onReconnect && report.postFailed) continue;
           const result = await sendReport(technicianId, report.scheduleId);
           if (result.kind === 'kept' && result.report.state === 'signedOut') break;
         }
@@ -105,7 +110,7 @@ export function useReportSender(technicianId: string | null, connected: boolean)
   }, [technicianId]);
 
   useEffect(() => {
-    if (connected && !wasConnected.current) void run.current();
+    if (connected && !wasConnected.current) void run.current(true);
     wasConnected.current = connected;
   }, [connected]);
 

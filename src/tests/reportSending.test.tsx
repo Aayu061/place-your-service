@@ -8,7 +8,7 @@ import { technicianApi, TechFieldReportPayload, TechJob, TechUser } from '@/serv
 import { healthApi } from '@/services/api/health';
 import { ApiClient, ApiError, apiClient } from '@/services/api/client';
 import { countUnsentDrafts, loadDraft, saveDraft, ReportDraft } from '@/utils/reportDraftStore';
-import { listWaitingReports, queueReport, sendReport } from '@/utils/reportOutbox';
+import { listWaitingReports, queueReport, removeWaitingReport, sendReport } from '@/utils/reportOutbox';
 import { freshPhoneStorage } from './draftTestEnv';
 
 // @ts-expect-error global React flag
@@ -35,9 +35,19 @@ const payload = (over: Partial<TechFieldReportPayload> = {}): TechFieldReportPay
   customerRepresentative: 'Meera', customerAcknowledgement: 'ok', assets: [], items: [], ...over,
 });
 
-const onServer = (reportNumber: string, status = 'SUBMITTED') => ({
-  schedule: job, existingReport: { id: 'r1', report_number: reportNumber, status },
+/** The report as the server returns it: by default the same as what `payload()` sends. */
+const onServer = (reportNumber: string, status = 'SUBMITTED', over: Record<string, unknown> = {}) => ({
+  schedule: job,
+  existingReport: {
+    id: 'r1', report_number: reportNumber, status, primary_outcome: 'COMPLETED', customer_representative: 'Meera',
+    created_at: new Date().toISOString(), assets: [], ...over,
+  },
 });
+/** The same for what the form sends from the `complete` draft. */
+const formReportOnServer = (reportNumber: string, over: Record<string, unknown> = {}) =>
+  onServer(reportNumber, 'SUBMITTED', {
+    assets: [{ asset_id: 'a', diagnosis_findings: 'Dirty coil', work_performed: 'Jet washed' }], ...over,
+  });
 const notOnServer = { schedule: job, existingReport: null, suggestedReportNumber: 'REP-1' };
 
 const noNetwork = () => new ApiError(0, 'NETWORK_ERROR', 'Failed to fetch');
@@ -298,6 +308,135 @@ describe('sending a queued report', () => {
   });
 });
 
+describe('changed or given up while a try runs', () => {
+  const newer = { technicianRemarks: 'Gas added later' };
+
+  it('corrected during the check: the correction is kept when the check fails', async () => {
+    await queue();
+    getJob.mockImplementationOnce(async () => {
+      await queue(newer);
+      throw noNetwork();
+    });
+    await send();
+    expect((await waiting())!.payload.technicianRemarks).toBe('Gas added later');
+    expect((await waiting())!.state).toBe('waiting');
+
+    await send();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0].technicianRemarks).toBe('Gas added later');
+  });
+
+  it('given up during the check: it does not come back', async () => {
+    await queue();
+    getJob.mockImplementationOnce(async () => {
+      await removeWaitingReport('tech-A', 'sched-101');
+      throw noNetwork();
+    });
+    expect((await send()).kind).toBe('none');
+    expect(await waiting()).toBeNull();
+    await send();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('given up during the post: it does not come back', async () => {
+    await queue();
+    post.mockImplementationOnce(async () => {
+      await removeWaitingReport('tech-A', 'sched-101');
+      throw timedOut();
+    });
+    expect((await send()).kind).toBe('none');
+    expect(await waiting()).toBeNull();
+    await send();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('corrected during the post: the correction is kept and marked as changed', async () => {
+    await queue();
+    post.mockImplementationOnce(async () => {
+      await queue(newer);
+      throw timedOut();
+    });
+    await send();
+    expect((await waiting())!.payload.technicianRemarks).toBe('Gas added later');
+    expect(await waiting()).toMatchObject({ state: 'waiting', unsure: true, edited: true });
+  });
+
+  it('a refusal of the old copy leaves the correction waiting to be sent', async () => {
+    await queue();
+    post.mockImplementationOnce(async () => {
+      await queue(newer);
+      throw new ApiError(400, 'BAD_REQUEST', 'No.');
+    });
+    await send();
+    expect((await waiting())!.payload.technicianRemarks).toBe('Gas added later');
+    expect((await waiting())!.state).toBe('waiting');
+  });
+});
+
+describe('the same number is not enough', () => {
+  const NOT_SAME = 'The office already has a report with this number, but it is not the same as yours. Call the office.';
+  const asset = { assetId: 'a', diagnosisFindings: 'Dirty coil', workPerformed: 'Jet washed' };
+  const theirAsset = { asset_id: 'a', diagnosis_findings: 'Dirty coil', work_performed: 'Jet washed' };
+
+  it.each([
+    ['outcome', { primary_outcome: 'PENDING_PARTS', assets: [theirAsset] }],
+    ['customer', { customer_representative: 'Someone else', assets: [theirAsset] }],
+    ['findings', { assets: [{ ...theirAsset, diagnosis_findings: 'Gas leak' }] }],
+    ['work', { assets: [{ ...theirAsset, work_performed: 'Office entry' }] }],
+    ['asset rows', { assets: [] }],
+  ])('another %s is a conflict, and the draft stays', async (_what, over) => {
+    await saveDraft('tech-A', 'sched-101', { reportNumber: 'REP-7' });
+    await queue({ assets: [asset] });
+    getJob.mockResolvedValue(onServer('REP-7', 'SUBMITTED', over));
+
+    await send();
+    expect(await waiting()).toMatchObject({ state: 'conflict', reason: NOT_SAME });
+    expect(await loadDraft('tech-A', 'sched-101')).not.toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('what the server stores for the same report counts as sent', async () => {
+    await queue({ assets: [asset] });
+    getJob.mockResolvedValue(onServer('REP-7', 'SUBMITTED', { assets: [theirAsset] }));
+    expect((await send()).kind).toBe('sent');
+  });
+
+  it('a report half saved for over 10 minutes says to call the office', async () => {
+    await queue();
+    getJob.mockResolvedValue(
+      onServer('REP-7', 'DRAFT', { created_at: new Date(Date.now() - 11 * 60 * 1000).toISOString() }),
+    );
+    await send();
+    expect((await waiting())!.reason).toContain('Call the office');
+    expect((await waiting())!.state).toBe('waiting');
+  });
+
+  it('the form keeps a draft with the same number and other findings', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    getJob.mockResolvedValue(formReportOnServer('REP-7', {
+      assets: [{ asset_id: 'a', diagnosis_findings: 'Office entry', work_performed: 'Jet washed' }],
+    }));
+    await openForm();
+
+    expect(container.textContent).toContain(NOT_SAME);
+    expect(await loadDraft('tech-A', 'sched-101')).not.toBeNull();
+  });
+});
+
+describe('who is signed in', () => {
+  it('another sign-in while the form is open: nothing is stored or sent under it', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await openForm();
+    signIn(techB);
+    await submitForm();
+
+    expect(post).not.toHaveBeenCalled();
+    expect(await listWaitingReports('tech-B')).toEqual([]);
+    expect(await listWaitingReports('tech-A')).toEqual([]);
+    expect(container.textContent).toContain('Someone else is signed in');
+  });
+});
+
 describe('the connection', () => {
   it('reports when the server does not answer, and when it does again', async () => {
     const realFetch = globalThis.fetch;
@@ -387,7 +526,7 @@ describe('the report form', () => {
     await openForm();
     post.mockRejectedValueOnce(timedOut());
     await submitForm();
-    getJob.mockResolvedValue(onServer('REP-7'));
+    getJob.mockResolvedValue(formReportOnServer('REP-7'));
     await submitForm();
 
     expect(post).toHaveBeenCalledTimes(1);
@@ -422,9 +561,9 @@ describe('the report form', () => {
     expect(container.textContent).not.toContain('Waiting to send');
   });
 
-  it('removes a draft whose number the server has', async () => {
+  it('removes a draft that the server has, number and content', async () => {
     await saveDraft('tech-A', 'sched-101', complete);
-    getJob.mockResolvedValue(onServer('REP-7'));
+    getJob.mockResolvedValue(formReportOnServer('REP-7'));
     await openForm();
     await flush();
 
@@ -542,6 +681,54 @@ describe('the technician area', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('the server answering again does not post at once what failed at the post', async () => {
+    let report: (ok: boolean) => void = () => {};
+    vi.spyOn(apiClient, 'onReachabilityChange').mockImplementation((listener) => {
+      report = listener;
+      return () => {};
+    });
+    post.mockRejectedValue(timedOut());
+    await openPortal();
+    await queue();
+    // The clock is ours before the first wait is started.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const turn = async (ms: number) => act(async () => {
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(ms / 20);
+    });
+    const back = async () => {
+      act(() => report(false));
+      act(() => report(true));
+      await turn(1000);
+    };
+    try {
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      await turn(1000);
+      expect(post).toHaveBeenCalledTimes(1);
+      await back();
+      expect(post).toHaveBeenCalledTimes(1);
+      // The wait grows: 15, then 30 seconds, whatever the health check says.
+      await turn(16000);
+      await back();
+      expect(post).toHaveBeenCalledTimes(2);
+      await turn(15000);
+      await back();
+      expect(post).toHaveBeenCalledTimes(2);
+      await turn(20000);
+      expect(post).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an answer cut off half-way does not sign the technician out', async () => {
+    vi.spyOn(technicianApi, 'getProfile').mockRejectedValue(new SyntaxError('Unexpected end of JSON input'));
+    vi.spyOn(technicianApi, 'getJobs').mockResolvedValue([job]);
+    await mount(<TechnicianPortal onSwitchToAdmin={vi.fn()} />);
+    await flush();
+
+    expect(technicianApi.getToken()).not.toBeNull();
   });
 
   it('shows the no-internet notice until the server answers', async () => {

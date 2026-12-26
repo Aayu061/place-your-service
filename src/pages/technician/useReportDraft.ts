@@ -5,6 +5,7 @@ import {
   deleteDraft,
   draftFailureReason,
   loadDraft,
+  noteSaved,
   readLegacyDraft,
   registerOpenDraft,
   removeLegacyDraft,
@@ -137,6 +138,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
     const unreadable = (error as { name?: string }).name !== 'NotSupportedError';
     // With no phone storage at all there is no record to protect.
     readFailed.current = unreadable;
+    noteSaved(false);
     failed.current = typed.current.size > 0;
     handled.current = null;
     setStatus({

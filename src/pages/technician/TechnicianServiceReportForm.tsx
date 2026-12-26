@@ -26,6 +26,9 @@ import {
   getWaitingReport,
   onOutboxChange,
   otherNumberReason,
+  NOT_THE_SAME_REPORT,
+  halfSavedReason,
+  sameContent,
   queueReport,
   removeWaitingReport,
   sendReport,
@@ -53,6 +56,8 @@ export function TechnicianServiceReportForm({
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Whose report this is: the technician signed in when the form opened, whatever another tab does later. */
+  const [ownerId] = useState(() => technicianApi.getStoredTech()?.id ?? null);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   /** The submitted report, while it is not sent. */
   const [unsent, setUnsent] = useState<WaitingReport | null>(null);
@@ -257,12 +262,11 @@ export function TechnicianServiceReportForm({
           return;
         }
         if (event.type !== 'changed') return;
-        const techId = technicianApi.getStoredTech()?.id;
-        if (techId) {
-          void getWaitingReport(techId, scheduleId).then((report) => setUnsent((shown) => shown && report));
+        if (ownerId) {
+          void getWaitingReport(ownerId, scheduleId).then((report) => setUnsent((shown) => shown && report));
         }
       }),
-    [scheduleId, leave],
+    [scheduleId, leave, ownerId],
   );
 
   /**
@@ -270,11 +274,10 @@ export function TechnicianServiceReportForm({
    * otherwise it stays and the technician is told.
    */
   const meetServerReport = useCallback(
-    async (existing: TechExistingReportRef) => {
-      const techId = technicianApi.getStoredTech()?.id;
-      if (!techId) return;
-      if (await getWaitingReport(techId, scheduleId)) {
-        const result = await settleWaitingReport(techId, scheduleId, existing);
+    async (existing: TechExistingReportRef, customerName: string) => {
+      if (!ownerId) return;
+      if (await getWaitingReport(ownerId, scheduleId)) {
+        const result = await settleWaitingReport(ownerId, scheduleId, existing);
         if (result.kind === 'kept') setOfficeNotice(result.report.reason);
         return;
       }
@@ -282,16 +285,27 @@ export function TechnicianServiceReportForm({
       if (!stored) return;
       const mine = stored.draft.reportNumber?.trim();
       const theirs = serverNumber(existing);
-      if (mine === theirs && existing.status !== 'DRAFT') void finish();
-      else setOfficeNotice(otherNumberReason(theirs, mine !== theirs ? mine : undefined));
+      const { draft } = stored;
+      if (mine !== theirs) setOfficeNotice(otherNumberReason(theirs, mine));
+      else if (existing.status === 'DRAFT') setOfficeNotice(halfSavedReason(existing));
+      else if (
+        // What the draft does not hold is as the form starts it.
+        sameContent(existing, {
+          primaryOutcome: draft.primaryOutcome ?? 'COMPLETED',
+          customerRepresentative: draft.customerRep ?? customerName,
+          assetId: draft.selectedAssetId,
+          findings: draft.diagnosisFindings ?? '',
+          work: draft.workPerformed ?? '',
+        })
+      ) void finish();
+      else setOfficeNotice(NOT_THE_SAME_REPORT);
     },
-    [scheduleId, load, finish],
+    [scheduleId, load, finish, ownerId],
   );
 
   const removeMyCopy = async () => {
     setRemoving(false);
-    const techId = technicianApi.getStoredTech()?.id;
-    if (techId) await removeWaitingReport(techId, scheduleId);
+    if (ownerId) await removeWaitingReport(ownerId, scheduleId);
     await finish();
     setOfficeNotice(null);
   };
@@ -301,9 +315,8 @@ export function TechnicianServiceReportForm({
 
   const handleDiscardDraft = () => {
     discards.current += 1;
-    const techId = technicianApi.getStoredTech()?.id;
     // A report given up must not be sent later.
-    if (techId) void removeWaitingReport(techId, scheduleId);
+    if (ownerId) void removeWaitingReport(ownerId, scheduleId);
     setUnsent(null);
     applyDraft(discard());
     setStep(1);
@@ -321,7 +334,7 @@ export function TechnicianServiceReportForm({
         setJob(schedule);
 
         if (loadedReport) {
-          await meetServerReport(loadedReport);
+          await meetServerReport(loadedReport, schedule.customers?.name || '');
           if (cancelled) return;
           setExistingReport(loadedReport);
           setIsReadOnly(true);
@@ -452,9 +465,14 @@ export function TechnicianServiceReportForm({
       return;
     }
 
-    const techId = technicianApi.getStoredTech()?.id;
-    if (!techId) {
-      setError('You are signed out. Sign in again to send this report.');
+    const signedInId = technicianApi.getStoredTech()?.id;
+    if (!ownerId || signedInId !== ownerId) {
+      setError(
+        signedInId
+          ? 'Someone else is signed in on this phone now. This report was not sent. Sign in again as yourself.'
+          : 'You are signed out. Sign in again to send this report.',
+      );
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -523,10 +541,17 @@ export function TechnicianServiceReportForm({
       };
 
       // Kept on the phone before anything is sent; the sender asks the server first and never sends twice.
-      await queueReport(techId, payload, job.customers?.name || '');
-      const result = await sendReport(techId, scheduleId, { manual: true });
-      if (result.kind === 'sent' || result.kind === 'none') {
+      const discarded = discards.current;
+      await queueReport(ownerId, payload, job.customers?.name || '');
+      const result = await sendReport(ownerId, scheduleId, { manual: true });
+      if (result.kind === 'sent') {
         await leave();
+      } else if (result.kind === 'none') {
+        // Nothing left to send. Unless it was discarded here, only the server can say what became of it.
+        if (discarded !== discards.current) return;
+        const { existingReport } = await technicianApi.getJobDetail(scheduleId);
+        if (existingReport) await leave();
+        else setError('This report was not sent. It was removed from this phone in another window.');
       } else if (result.kind === 'busy') {
         setError('This report is being sent already. Wait a moment.');
       } else {
