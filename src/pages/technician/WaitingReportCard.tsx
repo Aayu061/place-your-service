@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AlertTriangle, Clock } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { WaitingReport, photosToUpload } from '@/utils/reportOutbox';
 import { onPhotoChange } from '@/utils/photoUploads';
@@ -56,9 +57,15 @@ export function WaitingReportCard({
   const photos = usePhotosWaiting(r);
   return (
     <div style={reportBox}>
-      <div style={{ fontWeight: 800, overflowWrap: 'anywhere' }}>
-        Report {r.payload.manualReportNumber}
-        {r.customerName && ` for ${r.customerName}`}
+      <div style={{ display: 'flex', gap: '8px', fontWeight: 800, overflowWrap: 'anywhere' }}>
+        {/* Not sent looks unlike sent, in shape and in words, not only in colour. */}
+        <span data-state-icon={r.state} aria-hidden="true" style={{ flexShrink: 0, display: 'flex', paddingTop: '2px' }}>
+          {r.state === 'waiting' ? <Clock size={18} /> : <AlertTriangle size={18} />}
+        </span>
+        <span style={{ minWidth: 0 }}>
+          Report {r.payload.manualReportNumber}
+          {r.customerName && ` for ${r.customerName}`}
+        </span>
       </div>
       {/* Only this is read out, not the buttons. A report still waiting does not interrupt. */}
       <div

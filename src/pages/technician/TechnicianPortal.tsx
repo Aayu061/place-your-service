@@ -190,6 +190,8 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
           onSuccess={() => {
             setActiveScheduleId(null);
             setCurrentTab('jobs');
+            // The tick is at the top.
+            window.scrollTo?.({ top: 0 });
           }}
         />
       ) : currentTab === 'profile' ? (

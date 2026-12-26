@@ -142,6 +142,9 @@ export function TechnicianServiceReportForm({
   /** Whose report this is: the technician signed in when the form opened, whatever another tab does later. */
   const [ownerId] = useState(() => technicianApi.getStoredTech()?.id ?? null);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  /** Which way the last change of step went. None until there is one. */
+  const [travel, setTravel] = useState({ step, way: '' });
+  if (travel.step !== step) setTravel({ step, way: step > travel.step ? 'tech-step-forward' : 'tech-step-back' });
   /** The steps on which the technician has asked to go on: their wrong fields are marked. */
   const [checked, setChecked] = useState<ReadonlySet<number>>(new Set());
   /** The submitted report, while it is not sent. */
@@ -889,7 +892,7 @@ export function TechnicianServiceReportForm({
           }}
         >
           <div>
-            <div style={{ fontSize: 'var(--text-sm)', fontWeight: 800, color: '#15703a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div style={{ fontSize: 'var(--text-sm)', fontWeight: 800, color: 'var(--tech-green)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <CheckCircle2 size={18} />
               <span>Service Report #{reportNumber} Filed &amp; Archived</span>
             </div>
@@ -947,7 +950,7 @@ export function TechnicianServiceReportForm({
             </div>
             <div>
               <span style={{ color: 'var(--text-muted)' }}>Primary Outcome:</span>
-              <div style={{ fontWeight: 800, color: primaryOutcome === 'COMPLETED' ? '#15703a' : '#d97706' }}>
+              <div style={{ fontWeight: 800, color: primaryOutcome === 'COMPLETED' ? 'var(--tech-green)' : '#d97706' }}>
                 {primaryOutcome}
               </div>
             </div>
@@ -1054,7 +1057,7 @@ export function TechnicianServiceReportForm({
           <div>
             <span style={{ color: 'var(--text-muted)' }}>Customer Sign-off:</span>
             <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{customerRep || 'Customer Representative'}</div>
-            <div style={{ color: '#15703a', fontWeight: 600, marginTop: '2px' }}>
+            <div style={{ color: 'var(--tech-green)', fontWeight: 600, marginTop: '2px' }}>
               {isDigitallySigned ? '✓ Digitally Signed on Field Device' : '✓ Verified On-Site'}
             </div>
           </div>
@@ -1190,7 +1193,7 @@ export function TechnicianServiceReportForm({
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(4, 1fr)',
-          gap: '6px',
+          gap: '2px',
           backgroundColor: 'var(--bg-surface)',
           padding: '6px',
           borderRadius: 'var(--radius-md)',
@@ -1239,546 +1242,72 @@ export function TechnicianServiceReportForm({
           gap: 'var(--space-4)',
         }}
       >
-        {/* STEP 1: Context & Serial */}
-        {step === 1 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-            <div
-              style={{
-                padding: '12px',
-                backgroundColor: 'var(--bg-surface-subtle)',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--border-default)',
-              }}
-            >
-              <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
-                Customer &amp; Site
-              </span>
-              <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
-                {job?.customers?.name}
-              </p>
-              <p style={{ fontSize: '14px', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
-                {job?.sites?.site_name} · {job?.sites?.address}
-              </p>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label htmlFor="rf-reportNumber" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
-                Report Number *
-              </label>
-              <input
-                type="text"
-                {...fieldProps('reportNumber')}
-                value={reportNumber}
-                onChange={(e) => setReportNumber(e.target.value)}
-                placeholder="Auto-generated or enter paper slip no."
-                required
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  fontSize: 'var(--text-xs)',
-                  fontFamily: 'var(--font-mono)',
-                  fontWeight: 700,
-                  color: 'var(--text-primary)',
-                  boxSizing: 'border-box',
-                  textTransform: 'uppercase',
-                }}
-              />
-              {fieldError('reportNumber')}
-              <p style={{ fontSize: '14px', color: 'var(--text-muted)', margin: 0 }}>
-                {copy && !reportNumber
-                  ? 'Type the number from your paper slip, or open this job again when there is internet.'
-                  : 'Auto-generated serial report number (editable if overriding with a paper slip)'}
-              </p>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
-                Assistant / Helper Name (Optional)
-              </label>
-              <input
-                type="text"
-                value={assistantName}
-                onChange={(e) => setAssistantName(e.target.value)}
-                placeholder="Helper / Assistant Full Name"
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--text-primary)',
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label htmlFor="rf-reportedDate" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>Service Date</label>
-                <input
-                  type="date"
-                  {...fieldProps('reportedDate')}
-                  value={reportedDate}
-                  onChange={(e) => setReportedDate(e.target.value)}
-                  style={{
-                    padding: '8px 10px',
-                    backgroundColor: 'var(--bg-surface-subtle)',
-                    border: '1px solid var(--border-default)',
-                    borderRadius: 'var(--radius-md)',
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--text-primary)',
-                    boxSizing: 'border-box',
-                  }}
-                />
-                {fieldError('reportedDate')}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label htmlFor="rf-startTime" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>Start Time</label>
-                <input
-                  type="time"
-                  {...fieldProps('startTime')}
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  style={{
-                    padding: '8px 10px',
-                    backgroundColor: 'var(--bg-surface-subtle)',
-                    border: '1px solid var(--border-default)',
-                    borderRadius: 'var(--radius-md)',
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--text-primary)',
-                    boxSizing: 'border-box',
-                  }}
-                />
-                {fieldError('startTime')}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label htmlFor="rf-endTime" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>End Time</label>
-                <input
-                  type="time"
-                  {...fieldProps('endTime')}
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  style={{
-                    padding: '8px 10px',
-                    backgroundColor: 'var(--bg-surface-subtle)',
-                    border: '1px solid var(--border-default)',
-                    borderRadius: 'var(--radius-md)',
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--text-primary)',
-                    boxSizing: 'border-box',
-                  }}
-                />
-                {fieldError('endTime')}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 2: AC Inspection Diagnostics */}
-        {step === 2 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-            {(() => {
-              const activeAsset = siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets || null;
-              return (
-                <div
-                  style={{
-                    padding: '12px',
-                    backgroundColor: 'var(--bg-surface-subtle)',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--border-default)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                  }}
-                >
-                  <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
-                    Inspected AC Equipment
-                  </span>
-                  {siteAssets.length > 1 && (
-                    <select
-                      value={selectedAssetId}
-                      onChange={(e) => setSelectedAssetId(e.target.value)}
-                      style={{
-                        width: '100%',
-                        padding: '8px 10px',
-                        backgroundColor: 'var(--bg-surface)',
-                        border: '1px solid var(--border-default)',
-                        borderRadius: 'var(--radius-md)',
-                        fontSize: 'var(--text-xs)',
-                        color: 'var(--text-primary)',
-                        fontWeight: 600,
-                        boxSizing: 'border-box',
-                      }}
-                    >
-                      {siteAssets.map((asset) => (
-                        <option key={asset.id} value={asset.id}>
-                          {asset.asset_tag || 'Unit'} — {asset.brand} {asset.model_number} ({asset.room_location || 'Site'})
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {activeAsset ? (
-                    <>
-                      <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
-                        {[activeAsset.brand, activeAsset.model_number].filter(Boolean).join(' ') || 'AC Unit'}{' '}
-                        {activeAsset.room_location ? `(${activeAsset.room_location})` : ''}
-                      </p>
-                      <p style={{ fontSize: '14px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', margin: '2px 0 0 0' }}>
-                        Tag: {activeAsset.asset_tag || 'Unassigned'}
-                        {activeAsset.tonnage ? ` · ${activeAsset.tonnage} Ton` : ''}
-                      </p>
-                    </>
-                  ) : (
-                    <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
-                      Site-level service visit (no individual AC unit linked)
-                    </p>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Reported Customer Issue */}
-            {job?.service_requests && (
+        {/* Keyed by the step, so that each one slides in as it comes. */}
+        <div key={step} data-step className={travel.way}>
+          {/* STEP 1: Context & Serial */}
+          {step === 1 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
               <div
                 style={{
-                  padding: '10px 12px',
-                  backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                  padding: '12px',
+                  backgroundColor: 'var(--bg-surface-subtle)',
                   borderRadius: 'var(--radius-md)',
-                  border: '1px solid rgba(245, 158, 11, 0.25)',
+                  border: '1px solid var(--border-default)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                  <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: '#b45309' }}>
-                    Reported Breakdown Symptom
-                  </span>
-                  {job.service_requests.issue_category && (
-                    <span style={{ fontSize: '14px', fontWeight: 700, color: '#b45309', backgroundColor: 'rgba(245, 158, 11, 0.2)', padding: '2px 6px', borderRadius: '4px' }}>
-                      {getBreakdownCategoryLabel(job.service_requests.issue_category)}
-                    </span>
-                  )}
-                </div>
-                <p style={{ fontSize: '14px', color: 'var(--text-primary)', margin: '4px 0 0 0', lineHeight: 1.4 }}>
-                  <strong>Client Complaint:</strong> {job.service_requests.description}
+                <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                  Customer &amp; Site
+                </span>
+                <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
+                  {job?.customers?.name}
+                </p>
+                <p style={{ fontSize: '14px', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
+                  {job?.sites?.site_name} · {job?.sites?.address}
                 </p>
               </div>
-            )}
 
-            {/* Quick Presets */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>
-                ⚡ Quick Presets
-              </span>
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={() => applyPreset('PM_STANDARD')}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: 'var(--radius-sm)',
-                    fontSize: '14px',
-                    fontWeight: 600,
-                    backgroundColor: 'rgba(34, 197, 94, 0.1)',
-                    border: '1px solid rgba(34, 197, 94, 0.3)',
-                    color: '#15703a',
-                    cursor: 'pointer',
-                  }}
-                >
-                  ⚡ Standard PM Clean
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPreset('GAS_LEAK')}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: 'var(--radius-sm)',
-                    fontSize: '14px',
-                    fontWeight: 600,
-                    backgroundColor: 'rgba(59, 130, 246, 0.1)',
-                    border: '1px solid rgba(59, 130, 246, 0.3)',
-                    color: '#2563eb',
-                    cursor: 'pointer',
-                  }}
-                >
-                  ❄️ Gas Leak Check
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyPreset('BREAKDOWN_CHECK')}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: 'var(--radius-sm)',
-                    fontSize: '14px',
-                    fontWeight: 600,
-                    backgroundColor: 'rgba(245, 158, 11, 0.1)',
-                    border: '1px solid rgba(245, 158, 11, 0.3)',
-                    color: '#d97706',
-                    cursor: 'pointer',
-                  }}
-                >
-                  🔧 Breakdown Diagnostic
-                </button>
-              </div>
-            </div>
-
-            {/* Checklist */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Service Checklist</label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', fontSize: 'var(--text-xs)' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={filterCleaned}
-                    onChange={(e) => setFilterCleaned(e.target.checked)}
-                  />
-                  <span>Filter Cleaned</span>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={coilJetWashed}
-                    onChange={(e) => setCoilJetWashed(e.target.checked)}
-                  />
-                  <span>Coil Jet Washed</span>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={drainCleared}
-                    onChange={(e) => setDrainCleared(e.target.checked)}
-                  />
-                  <span>Drain Cleared</span>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={electricalTightened}
-                    onChange={(e) => setElectricalTightened(e.target.checked)}
-                  />
-                  <span>Wiring Checked</span>
-                </label>
-              </div>
-            </div>
-
-            {/* Photo Proof Evidence */}
-            <div
-              style={{
-                padding: '12px',
-                backgroundColor: 'var(--bg-surface-subtle)',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--border-default)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-              }}
-            >
-              <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                📸 On-Site Photo Proof (Before & After)
-              </span>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                {(['before', 'after'] as const).map((slot) => (
-                  <PhotoTile
-                    key={slot}
-                    slot={slot}
-                    photo={slot === 'before' ? beforePhoto : afterPhoto}
-                    state={uploads[slot].state}
-                    onOpen={() => cameraOpened(slot)}
-                    onCancel={() => cameraCancelled(slot)}
-                    onPick={(file) => void choosePhoto(slot, file)}
-                    onRemove={() => {
-                      chosen.current[slot] += 1;
-                      uploads[slot].stop();
-                      if (ownerId) unmarkPhoto(ownerId, scheduleId, slot);
-                      setLost((now) => ({ ...now, [slot]: false }));
-                      if (slot === 'before') setBeforePhoto(null);
-                      else setAfterPhoto(null);
-                    }}
-                    onRetry={uploads[slot].retry}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Gas Top-up Toggle */}
-            <div
-              style={{
-                padding: '12px',
-                borderRadius: 'var(--radius-md)',
-                backgroundColor: 'var(--bg-surface-subtle)',
-                border: '1px solid var(--border-default)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
-              }}
-            >
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
-                <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  Refrigerant (Gas) Charged?
-                </span>
-                <input
-                  type="checkbox"
-                  checked={gasAdded}
-                  onChange={(e) => setGasAdded(e.target.checked)}
-                />
-              </label>
-
-              {gasAdded && (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', paddingTop: '4px' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    <span style={{ fontSize: '14px', color: 'var(--text-muted)', fontWeight: 600 }}>Gas Type</span>
-                    <select
-                      value={gasType}
-                      onChange={(e) => setGasType(e.target.value)}
-                      style={{
-                        padding: '6px 8px',
-                        backgroundColor: 'var(--bg-surface)',
-                        border: '1px solid var(--border-default)',
-                        borderRadius: 'var(--radius-md)',
-                        fontSize: 'var(--text-xs)',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <option value="R32">R32</option>
-                      <option value="R410A">R410A</option>
-                      <option value="R22">R22</option>
-                    </select>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    <span style={{ fontSize: '14px', color: 'var(--text-muted)', fontWeight: 600 }}>Qty Added (kg)</span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      value={gasQty}
-                      onChange={(e) => setGasQty(e.target.value)}
-                      placeholder="Qty in kg"
-                      style={{
-                        padding: '6px 8px',
-                        backgroundColor: 'var(--bg-surface)',
-                        border: '1px solid var(--border-default)',
-                        borderRadius: 'var(--radius-md)',
-                        fontSize: 'var(--text-xs)',
-                        color: 'var(--text-primary)',
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* STEP 3: Outcome & Observations */}
-        {step === 3 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-            {/* Performed Service Action */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
-                Service Action Performed *
-              </label>
-              <select
-                value={performedServiceType}
-                onChange={(e) => setPerformedServiceType(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--text-primary)',
-                  fontWeight: 600,
-                  boxSizing: 'border-box',
-                }}
-                required
-              >
-                {job?.amc_id ? (
-                  <optgroup label="Preventive Maintenance Routine">
-                    {PM_SERVICE_TYPES.map((t) => (
-                      <option key={t.key} value={t.key}>{t.label}</option>
-                    ))}
-                  </optgroup>
-                ) : (
-                  <optgroup label="Breakdown Diagnosis &amp; Repairs">
-                    {BREAKDOWN_REPAIR_TYPES.map((t) => (
-                      <option key={t.key} value={t.key}>{t.label}</option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Visit Outcome *</label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', textAlign: 'center' }}>
-                <button
-                  type="button"
-                  onClick={() => setPrimaryOutcome('COMPLETED')}
-                  style={{
-                    padding: '10px 6px',
-                    borderRadius: 'var(--radius-md)',
-                    border: primaryOutcome === 'COMPLETED' ? '1px solid #15703a' : '1px solid var(--border-default)',
-                    backgroundColor: primaryOutcome === 'COMPLETED' ? 'rgba(34, 197, 94, 0.12)' : 'var(--bg-surface-subtle)',
-                    color: primaryOutcome === 'COMPLETED' ? '#15703a' : 'var(--text-secondary)',
-                    fontWeight: 700,
-                    fontSize: '14px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Completed
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPrimaryOutcome('PENDING_PARTS')}
-                  style={{
-                    padding: '10px 6px',
-                    borderRadius: 'var(--radius-md)',
-                    border: primaryOutcome === 'PENDING_PARTS' ? '1px solid #d97706' : '1px solid var(--border-default)',
-                    backgroundColor: primaryOutcome === 'PENDING_PARTS' ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-surface-subtle)',
-                    color: primaryOutcome === 'PENDING_PARTS' ? '#d97706' : 'var(--text-secondary)',
-                    fontWeight: 700,
-                    fontSize: '14px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Pending Parts
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPrimaryOutcome('PENDING_REPAIRS')}
-                  style={{
-                    padding: '10px 6px',
-                    borderRadius: 'var(--radius-md)',
-                    border: primaryOutcome === 'PENDING_REPAIRS' ? '1px solid #dc2626' : '1px solid var(--border-default)',
-                    backgroundColor: primaryOutcome === 'PENDING_REPAIRS' ? 'rgba(239, 68, 68, 0.12)' : 'var(--bg-surface-subtle)',
-                    color: primaryOutcome === 'PENDING_REPAIRS' ? '#dc2626' : 'var(--text-secondary)',
-                    fontWeight: 700,
-                    fontSize: '14px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Needs Revisit
-                </button>
-              </div>
-            </div>
-
-            {primaryOutcome !== 'COMPLETED' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
-                  {primaryOutcome === 'PENDING_PARTS' ? 'Required Spare Parts *' : 'Follow-up Repair Scope *'}
+                <label htmlFor="rf-reportNumber" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Report Number *
                 </label>
                 <input
                   type="text"
-                  {...fieldProps('pendingItemDesc')}
-                  value={pendingItemDesc}
-                  onChange={(e) => setPendingItemDesc(e.target.value)}
-                  placeholder={
-                    primaryOutcome === 'PENDING_PARTS'
-                      ? 'Describe required spare parts and qty'
-                      : 'Describe follow-up repair scope needed'
-                  }
+                  {...fieldProps('reportNumber')}
+                  value={reportNumber}
+                  onChange={(e) => setReportNumber(e.target.value)}
+                  placeholder="Auto-generated or enter paper slip no."
+                  required
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: 'var(--text-xs)',
+                    fontFamily: 'var(--font-mono)',
+                    fontWeight: 700,
+                    color: 'var(--text-primary)',
+                    boxSizing: 'border-box',
+                    textTransform: 'uppercase',
+                  }}
+                />
+                {fieldError('reportNumber')}
+                <p style={{ fontSize: '14px', color: 'var(--text-muted)', margin: 0 }}>
+                  {copy && !reportNumber
+                    ? 'Type the number from your paper slip, or open this job again when there is internet.'
+                    : 'Auto-generated serial report number (editable if overriding with a paper slip)'}
+                </p>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Assistant / Helper Name (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={assistantName}
+                  onChange={(e) => setAssistantName(e.target.value)}
+                  placeholder="Helper / Assistant Full Name"
                   style={{
                     width: '100%',
                     padding: '10px 12px',
@@ -1790,199 +1319,676 @@ export function TechnicianServiceReportForm({
                     boxSizing: 'border-box',
                   }}
                 />
-                {fieldError('pendingItemDesc')}
               </div>
-            )}
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label htmlFor="rf-diagnosisFindings" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Inspection Findings &amp; Diagnosis</label>
-              <textarea
-                {...fieldProps('diagnosisFindings')}
-                value={diagnosisFindings}
-                onChange={(e) => setDiagnosisFindings(e.target.value)}
-                rows={2}
-                placeholder="Enter inspection findings and fault diagnosis"
-                style={{
-                  width: '100%',
-                  padding: '10px',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--text-primary)',
-                  boxSizing: 'border-box',
-                  fontFamily: 'inherit',
-                }}
-              />
-              {fieldError('diagnosisFindings')}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label htmlFor="rf-workPerformed" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Work Performed Description *</label>
-              <textarea
-                {...fieldProps('workPerformed')}
-                value={workPerformed}
-                onChange={(e) => setWorkPerformed(e.target.value)}
-                rows={2}
-                placeholder="Describe the service or repair work performed"
-                style={{
-                  width: '100%',
-                  padding: '10px',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--text-primary)',
-                  boxSizing: 'border-box',
-                  fontFamily: 'inherit',
-                }}
-              />
-              {fieldError('workPerformed')}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label htmlFor="rf-technicianRemarks" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Technician Observations *</label>
-              <textarea
-                {...fieldProps('technicianRemarks')}
-                value={technicianRemarks}
-                onChange={(e) => setTechnicianRemarks(e.target.value)}
-                rows={2}
-                placeholder="Additional technician observations or notes (min 3 characters)"
-                style={{
-                  width: '100%',
-                  padding: '10px',
-                  backgroundColor: 'var(--bg-surface-subtle)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--text-primary)',
-                  boxSizing: 'border-box',
-                  fontFamily: 'inherit',
-                }}
-              />
-              {fieldError('technicianRemarks')}
-            </div>
-          </div>
-        )}
-
-        {/* STEP 4: Customer Sign-off */}
-        {step === 4 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-            {/* Spot Billing & Payment Collection */}
-            <div
-              style={{
-                padding: '12px',
-                backgroundColor: 'var(--bg-surface-subtle)',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--border-default)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
-                  💰 Spot Payment Collection
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', cursor: 'pointer' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '8px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="rf-reportedDate" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>Service Date</label>
                   <input
-                    type="checkbox"
-                    checked={paymentCollected}
-                    onChange={(e) => setPaymentCollected(e.target.checked)}
-                    style={{ accentColor: 'var(--color-brand)' }}
+                    type="date"
+                    {...fieldProps('reportedDate')}
+                    value={reportedDate}
+                    onChange={(e) => setReportedDate(e.target.value)}
+                    style={{
+                      padding: '8px 10px',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      border: '1px solid var(--border-default)',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: 'var(--text-xs)',
+                      color: 'var(--text-primary)',
+                      boxSizing: 'border-box',
+                    }}
                   />
-                  <span style={{ fontWeight: 600 }}>Payment Received</span>
-                </label>
+                  {fieldError('reportedDate')}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="rf-startTime" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>Start Time</label>
+                  <input
+                    type="time"
+                    {...fieldProps('startTime')}
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                    style={{
+                      padding: '8px 10px',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      border: '1px solid var(--border-default)',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: 'var(--text-xs)',
+                      color: 'var(--text-primary)',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  {fieldError('startTime')}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="rf-endTime" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>End Time</label>
+                  <input
+                    type="time"
+                    {...fieldProps('endTime')}
+                    value={endTime}
+                    onChange={(e) => setEndTime(e.target.value)}
+                    style={{
+                      padding: '8px 10px',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      border: '1px solid var(--border-default)',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: 'var(--text-xs)',
+                      color: 'var(--text-primary)',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  {fieldError('endTime')}
+                </div>
               </div>
+            </div>
+          )}
 
-              {paymentCollected && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px dashed var(--border-default)' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                    <div>
-                      <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Amount (₹) *</label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={paymentAmount}
-                        onChange={(e) => setPaymentAmount(e.target.value)}
-                        placeholder="Amount received"
-                        style={{ width: '100%', padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface)', fontSize: 'var(--text-xs)', color: 'var(--text-primary)', boxSizing: 'border-box' }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Mode</label>
+          {/* STEP 2: AC Inspection Diagnostics */}
+          {step === 2 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+              {(() => {
+                const activeAsset = siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets || null;
+                return (
+                  <div
+                    style={{
+                      padding: '12px',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--border-default)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+                      Inspected AC Equipment
+                    </span>
+                    {siteAssets.length > 1 && (
                       <select
-                        value={paymentMethod}
-                        onChange={(e) => setPaymentMethod(e.target.value as 'UPI' | 'CASH' | 'CHEQUE' | 'NEFT')}
-                        style={{ width: '100%', padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface)', fontSize: 'var(--text-xs)', color: 'var(--text-primary)', boxSizing: 'border-box' }}
+                        value={selectedAssetId}
+                        onChange={(e) => setSelectedAssetId(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '8px 10px',
+                          backgroundColor: 'var(--bg-surface)',
+                          border: '1px solid var(--border-default)',
+                          borderRadius: 'var(--radius-md)',
+                          fontSize: 'var(--text-xs)',
+                          color: 'var(--text-primary)',
+                          fontWeight: 600,
+                          boxSizing: 'border-box',
+                        }}
                       >
-                        <option value="UPI">UPI / QR Code</option>
-                        <option value="CASH">Cash</option>
-                        <option value="CHEQUE">Cheque</option>
-                        <option value="NEFT">Bank Transfer (NEFT/IMPS)</option>
+                        {siteAssets.map((asset) => (
+                          <option key={asset.id} value={asset.id}>
+                            {asset.asset_tag || 'Unit'} — {asset.brand} {asset.model_number} ({asset.room_location || 'Site'})
+                          </option>
+                        ))}
                       </select>
-                    </div>
+                    )}
+                    {activeAsset ? (
+                      <>
+                        <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
+                          {[activeAsset.brand, activeAsset.model_number].filter(Boolean).join(' ') || 'AC Unit'}{' '}
+                          {activeAsset.room_location ? `(${activeAsset.room_location})` : ''}
+                        </p>
+                        <p style={{ fontSize: '14px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', margin: '2px 0 0 0' }}>
+                          Tag: {activeAsset.asset_tag || 'Unassigned'}
+                          {activeAsset.tonnage ? ` · ${activeAsset.tonnage} Ton` : ''}
+                        </p>
+                      </>
+                    ) : (
+                      <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
+                        Site-level service visit (no individual AC unit linked)
+                      </p>
+                    )}
                   </div>
+                );
+              })()}
 
-                  {paymentMethod === 'UPI' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '10px', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', gap: '6px' }}>
-                      <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>Customer Scans to Pay Instantly</span>
-                      <UpiQrCode
-                        amount={Number(paymentAmount) || 0}
-                        note={`Rep_${reportNumber || 'PYS'}`}
-                        size={120}
-                        showDetails={false}
-                      />
-                      <span style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
-                        UPI ID: {COMPANY_BANK_DETAILS.upiId}
+              {/* Reported Customer Issue */}
+              {job?.service_requests && (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    backgroundColor: 'rgba(245, 158, 11, 0.08)',
+                    borderRadius: 'var(--radius-md)',
+                    border: '1px solid rgba(245, 158, 11, 0.25)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: '#b45309' }}>
+                      Reported Breakdown Symptom
+                    </span>
+                    {job.service_requests.issue_category && (
+                      <span style={{ fontSize: '14px', fontWeight: 700, color: '#b45309', backgroundColor: 'rgba(245, 158, 11, 0.2)', padding: '2px 6px', borderRadius: '4px' }}>
+                        {getBreakdownCategoryLabel(job.service_requests.issue_category)}
                       </span>
-                    </div>
-                  )}
-
-                  <div>
-                    <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>
-                      {paymentMethod === 'UPI' ? 'UPI UTR / Transaction ID' : 'Receipt / Cheque / Ref Number'}
-                    </label>
-                    <input
-                      type="text"
-                      value={paymentReference}
-                      onChange={(e) => setPaymentReference(e.target.value)}
-                      placeholder={paymentMethod === 'UPI' ? 'Enter 12-digit UPI UTR / Transaction ID' : 'Receipt / Cheque / Reference Number'}
-                      style={{ width: '100%', padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface)', fontSize: 'var(--text-xs)', color: 'var(--text-primary)', boxSizing: 'border-box' }}
-                    />
+                    )}
                   </div>
+                  <p style={{ fontSize: '14px', color: 'var(--text-primary)', margin: '4px 0 0 0', lineHeight: 1.4 }}>
+                    <strong>Client Complaint:</strong> {job.service_requests.description}
+                  </p>
                 </div>
               )}
-            </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label htmlFor="rf-customerRep" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Customer Representative Name *</label>
-              <input
-                type="text"
-                {...fieldProps('customerRep')}
-                value={customerRep}
-                onChange={(e) => setCustomerRep(e.target.value)}
-                placeholder="Name of person acknowledging visit"
-                required
+              {/* Quick Presets */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  ⚡ Quick Presets
+                </span>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('PM_STANDARD')}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      fontSize: '14px',
+                      fontWeight: 600,
+                      backgroundColor: 'rgba(34, 197, 94, 0.1)',
+                      border: '1px solid rgba(34, 197, 94, 0.3)',
+                      color: 'var(--tech-green)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ⚡ Standard PM Clean
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('GAS_LEAK')}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      fontSize: '14px',
+                      fontWeight: 600,
+                      backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                      border: '1px solid rgba(59, 130, 246, 0.3)',
+                      color: '#2563eb',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ❄️ Gas Leak Check
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('BREAKDOWN_CHECK')}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: 'var(--radius-sm)',
+                      fontSize: '14px',
+                      fontWeight: 600,
+                      backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                      border: '1px solid rgba(245, 158, 11, 0.3)',
+                      color: '#d97706',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    🔧 Breakdown Diagnostic
+                  </button>
+                </div>
+              </div>
+
+              {/* Checklist */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Service Checklist</label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', fontSize: 'var(--text-xs)' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={filterCleaned}
+                      onChange={(e) => setFilterCleaned(e.target.checked)}
+                    />
+                    <span>Filter Cleaned</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={coilJetWashed}
+                      onChange={(e) => setCoilJetWashed(e.target.checked)}
+                    />
+                    <span>Coil Jet Washed</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={drainCleared}
+                      onChange={(e) => setDrainCleared(e.target.checked)}
+                    />
+                    <span>Drain Cleared</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-surface-subtle)', border: '1px solid var(--border-default)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={electricalTightened}
+                      onChange={(e) => setElectricalTightened(e.target.checked)}
+                    />
+                    <span>Wiring Checked</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Photo Proof Evidence */}
+              <div
                 style={{
-                  width: '100%',
-                  padding: '10px 12px',
+                  padding: '12px',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--border-default)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  📸 On-Site Photo Proof (Before & After)
+                </span>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                  {(['before', 'after'] as const).map((slot) => (
+                    <PhotoTile
+                      key={slot}
+                      slot={slot}
+                      photo={slot === 'before' ? beforePhoto : afterPhoto}
+                      state={uploads[slot].state}
+                      onOpen={() => cameraOpened(slot)}
+                      onCancel={() => cameraCancelled(slot)}
+                      onPick={(file) => void choosePhoto(slot, file)}
+                      onRemove={() => {
+                        chosen.current[slot] += 1;
+                        uploads[slot].stop();
+                        if (ownerId) unmarkPhoto(ownerId, scheduleId, slot);
+                        setLost((now) => ({ ...now, [slot]: false }));
+                        if (slot === 'before') setBeforePhoto(null);
+                        else setAfterPhoto(null);
+                      }}
+                      onRetry={uploads[slot].retry}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {/* Gas Top-up Toggle */}
+              <div
+                style={{
+                  padding: '12px',
+                  borderRadius: 'var(--radius-md)',
                   backgroundColor: 'var(--bg-surface-subtle)',
                   border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  fontSize: 'var(--text-xs)',
-                  fontWeight: 700,
-                  color: 'var(--text-primary)',
-                  boxSizing: 'border-box',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
                 }}
-              />
-              {fieldError('customerRep')}
-            </div>
+              >
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}>
+                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
+                    Refrigerant (Gas) Charged?
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={gasAdded}
+                    onChange={(e) => setGasAdded(e.target.checked)}
+                  />
+                </label>
 
-            {/* Signature Box */}
-            <SignaturePad value={signature} onChange={setSignature} />
-          </div>
-        )}
+                {gasAdded && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', paddingTop: '4px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      <span style={{ fontSize: '14px', color: 'var(--text-muted)', fontWeight: 600 }}>Gas Type</span>
+                      <select
+                        value={gasType}
+                        onChange={(e) => setGasType(e.target.value)}
+                        style={{
+                          padding: '6px 8px',
+                          backgroundColor: 'var(--bg-surface)',
+                          border: '1px solid var(--border-default)',
+                          borderRadius: 'var(--radius-md)',
+                          fontSize: 'var(--text-xs)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <option value="R32">R32</option>
+                        <option value="R410A">R410A</option>
+                        <option value="R22">R22</option>
+                      </select>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      <span style={{ fontSize: '14px', color: 'var(--text-muted)', fontWeight: 600 }}>Qty Added (kg)</span>
+                      <input
+                        type="number"
+                        step="0.05"
+                        value={gasQty}
+                        onChange={(e) => setGasQty(e.target.value)}
+                        placeholder="Qty in kg"
+                        style={{
+                          padding: '6px 8px',
+                          backgroundColor: 'var(--bg-surface)',
+                          border: '1px solid var(--border-default)',
+                          borderRadius: 'var(--radius-md)',
+                          fontSize: 'var(--text-xs)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* STEP 3: Outcome & Observations */}
+          {step === 3 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+              {/* Performed Service Action */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Service Action Performed *
+                </label>
+                <select
+                  value={performedServiceType}
+                  onChange={(e) => setPerformedServiceType(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: 'var(--text-xs)',
+                    color: 'var(--text-primary)',
+                    fontWeight: 600,
+                    boxSizing: 'border-box',
+                  }}
+                  required
+                >
+                  {job?.amc_id ? (
+                    <optgroup label="Preventive Maintenance Routine">
+                      {PM_SERVICE_TYPES.map((t) => (
+                        <option key={t.key} value={t.key}>{t.label}</option>
+                      ))}
+                    </optgroup>
+                  ) : (
+                    <optgroup label="Breakdown Diagnosis &amp; Repairs">
+                      {BREAKDOWN_REPAIR_TYPES.map((t) => (
+                        <option key={t.key} value={t.key}>{t.label}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Visit Outcome *</label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', textAlign: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => setPrimaryOutcome('COMPLETED')}
+                    style={{
+                      padding: '10px 6px',
+                      borderRadius: 'var(--radius-md)',
+                      border: primaryOutcome === 'COMPLETED' ? '1px solid var(--tech-green)' : '1px solid var(--border-default)',
+                      backgroundColor: primaryOutcome === 'COMPLETED' ? 'rgba(34, 197, 94, 0.12)' : 'var(--bg-surface-subtle)',
+                      color: primaryOutcome === 'COMPLETED' ? 'var(--tech-green)' : 'var(--text-secondary)',
+                      fontWeight: 700,
+                      fontSize: '14px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Completed
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrimaryOutcome('PENDING_PARTS')}
+                    style={{
+                      padding: '10px 6px',
+                      borderRadius: 'var(--radius-md)',
+                      border: primaryOutcome === 'PENDING_PARTS' ? '1px solid #d97706' : '1px solid var(--border-default)',
+                      backgroundColor: primaryOutcome === 'PENDING_PARTS' ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-surface-subtle)',
+                      color: primaryOutcome === 'PENDING_PARTS' ? '#d97706' : 'var(--text-secondary)',
+                      fontWeight: 700,
+                      fontSize: '14px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Pending Parts
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrimaryOutcome('PENDING_REPAIRS')}
+                    style={{
+                      padding: '10px 6px',
+                      borderRadius: 'var(--radius-md)',
+                      border: primaryOutcome === 'PENDING_REPAIRS' ? '1px solid #dc2626' : '1px solid var(--border-default)',
+                      backgroundColor: primaryOutcome === 'PENDING_REPAIRS' ? 'rgba(239, 68, 68, 0.12)' : 'var(--bg-surface-subtle)',
+                      color: primaryOutcome === 'PENDING_REPAIRS' ? '#dc2626' : 'var(--text-secondary)',
+                      fontWeight: 700,
+                      fontSize: '14px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Needs Revisit
+                  </button>
+                </div>
+              </div>
+
+              {primaryOutcome !== 'COMPLETED' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>
+                    {primaryOutcome === 'PENDING_PARTS' ? 'Required Spare Parts *' : 'Follow-up Repair Scope *'}
+                  </label>
+                  <input
+                    type="text"
+                    {...fieldProps('pendingItemDesc')}
+                    value={pendingItemDesc}
+                    onChange={(e) => setPendingItemDesc(e.target.value)}
+                    placeholder={
+                      primaryOutcome === 'PENDING_PARTS'
+                        ? 'Describe required spare parts and qty'
+                        : 'Describe follow-up repair scope needed'
+                    }
+                    style={{
+                      width: '100%',
+                      padding: '10px 12px',
+                      backgroundColor: 'var(--bg-surface-subtle)',
+                      border: '1px solid var(--border-default)',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: 'var(--text-xs)',
+                      color: 'var(--text-primary)',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  {fieldError('pendingItemDesc')}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label htmlFor="rf-diagnosisFindings" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Inspection Findings &amp; Diagnosis</label>
+                <textarea
+                  {...fieldProps('diagnosisFindings')}
+                  value={diagnosisFindings}
+                  onChange={(e) => setDiagnosisFindings(e.target.value)}
+                  rows={2}
+                  placeholder="Enter inspection findings and fault diagnosis"
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: 'var(--text-xs)',
+                    color: 'var(--text-primary)',
+                    boxSizing: 'border-box',
+                    fontFamily: 'inherit',
+                  }}
+                />
+                {fieldError('diagnosisFindings')}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label htmlFor="rf-workPerformed" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Work Performed Description *</label>
+                <textarea
+                  {...fieldProps('workPerformed')}
+                  value={workPerformed}
+                  onChange={(e) => setWorkPerformed(e.target.value)}
+                  rows={2}
+                  placeholder="Describe the service or repair work performed"
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: 'var(--text-xs)',
+                    color: 'var(--text-primary)',
+                    boxSizing: 'border-box',
+                    fontFamily: 'inherit',
+                  }}
+                />
+                {fieldError('workPerformed')}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label htmlFor="rf-technicianRemarks" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Technician Observations *</label>
+                <textarea
+                  {...fieldProps('technicianRemarks')}
+                  value={technicianRemarks}
+                  onChange={(e) => setTechnicianRemarks(e.target.value)}
+                  rows={2}
+                  placeholder="Additional technician observations or notes (min 3 characters)"
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: 'var(--text-xs)',
+                    color: 'var(--text-primary)',
+                    boxSizing: 'border-box',
+                    fontFamily: 'inherit',
+                  }}
+                />
+                {fieldError('technicianRemarks')}
+              </div>
+            </div>
+          )}
+
+          {/* STEP 4: Customer Sign-off */}
+          {step === 4 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
+              {/* Spot Billing & Payment Collection */}
+              <div
+                style={{
+                  padding: '12px',
+                  backgroundColor: 'var(--bg-surface-subtle)',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--border-default)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
+                    💰 Spot Payment Collection
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={paymentCollected}
+                      onChange={(e) => setPaymentCollected(e.target.checked)}
+                      style={{ accentColor: 'var(--color-brand)' }}
+                    />
+                    <span style={{ fontWeight: 600 }}>Payment Received</span>
+                  </label>
+                </div>
+
+                {paymentCollected && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '8px', borderTop: '1px dashed var(--border-default)' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                      <div>
+                        <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Amount (₹) *</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={paymentAmount}
+                          onChange={(e) => setPaymentAmount(e.target.value)}
+                          placeholder="Amount received"
+                          style={{ width: '100%', padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface)', fontSize: 'var(--text-xs)', color: 'var(--text-primary)', boxSizing: 'border-box' }}
+                        />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>Mode</label>
+                        <select
+                          value={paymentMethod}
+                          onChange={(e) => setPaymentMethod(e.target.value as 'UPI' | 'CASH' | 'CHEQUE' | 'NEFT')}
+                          style={{ width: '100%', padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface)', fontSize: 'var(--text-xs)', color: 'var(--text-primary)', boxSizing: 'border-box' }}
+                        >
+                          <option value="UPI">UPI / QR Code</option>
+                          <option value="CASH">Cash</option>
+                          <option value="CHEQUE">Cheque</option>
+                          <option value="NEFT">Bank Transfer (NEFT/IMPS)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {paymentMethod === 'UPI' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '10px', backgroundColor: 'var(--bg-surface)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', gap: '6px' }}>
+                        <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>Customer Scans to Pay Instantly</span>
+                        <UpiQrCode
+                          amount={Number(paymentAmount) || 0}
+                          note={`Rep_${reportNumber || 'PYS'}`}
+                          size={120}
+                          showDetails={false}
+                        />
+                        <span style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                          UPI ID: {COMPANY_BANK_DETAILS.upiId}
+                        </span>
+                      </div>
+                    )}
+
+                    <div>
+                      <label style={{ fontSize: '14px', color: 'var(--text-secondary)', display: 'block', marginBottom: '2px' }}>
+                        {paymentMethod === 'UPI' ? 'UPI UTR / Transaction ID' : 'Receipt / Cheque / Ref Number'}
+                      </label>
+                      <input
+                        type="text"
+                        value={paymentReference}
+                        onChange={(e) => setPaymentReference(e.target.value)}
+                        placeholder={paymentMethod === 'UPI' ? 'Enter 12-digit UPI UTR / Transaction ID' : 'Receipt / Cheque / Reference Number'}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface)', fontSize: 'var(--text-xs)', color: 'var(--text-primary)', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label htmlFor="rf-customerRep" style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)' }}>Customer Representative Name *</label>
+                <input
+                  type="text"
+                  {...fieldProps('customerRep')}
+                  value={customerRep}
+                  onChange={(e) => setCustomerRep(e.target.value)}
+                  placeholder="Name of person acknowledging visit"
+                  required
+                  style={{
+                    width: '100%',
+                    padding: '10px 12px',
+                    backgroundColor: 'var(--bg-surface-subtle)',
+                    border: '1px solid var(--border-default)',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: 'var(--text-xs)',
+                    fontWeight: 700,
+                    color: 'var(--text-primary)',
+                    boxSizing: 'border-box',
+                  }}
+                />
+                {fieldError('customerRep')}
+              </div>
+
+              {/* Signature Box */}
+              <SignaturePad value={signature} onChange={setSignature} />
+            </div>
+          )}
+        </div>
 
         {/* Always in sight: what is not saved, and the way on. */}
         <div className="tech-action-bar" data-action-bar>

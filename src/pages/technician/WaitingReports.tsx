@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import type { WaitingReport } from '@/utils/reportOutbox';
 import { WaitingReportCard } from './WaitingReportCard';
@@ -38,9 +39,15 @@ export function WaitingReports({
       <div role="status" data-live="sent">
         {sent.length > 0 && (
           <div
-            style={{ ...reportBox, border: '1px solid rgba(34, 197, 94, 0.4)', backgroundColor: 'rgba(34, 197, 94, 0.1)', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
+            style={{ ...reportBox, border: '1px solid rgba(34, 197, 94, 0.4)', backgroundColor: 'rgba(34, 197, 94, 0.1)', flexDirection: 'row', alignItems: 'center' }}
           >
-            <span>{sent.map((n) => `Report ${n} was sent.`).join(' ')}</span>
+            {/* Only here: this box is filled when the server has accepted the report. */}
+            <span data-sent-tick className="tech-sent-tick" aria-hidden="true">
+              <CheckCircle2 size={40} color="var(--color-success-text)" />
+            </span>
+            <span style={{ flex: 1, minWidth: 0, fontWeight: 800, overflowWrap: 'anywhere' }}>
+              {sent.map((n) => `Report ${n} was sent.`).join(' ')}
+            </span>
             <Button type="button" variant="outline" style={touchTarget} onClick={onDismissSent}>
               OK
             </Button>

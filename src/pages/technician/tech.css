@@ -3,9 +3,15 @@
   --text-xs: 14px;
   --text-sm: 15px;
   --tech-nav-height: 64px;
+  --tech-green: #15703a;
 }
 
-/* Stronger grey on light screens; the dark theme has its own. */
+/* Stronger grey and green text, in each theme. */
+[data-theme="dark"] .tech-area {
+  --text-secondary: #b7d4c1;
+  --text-muted: #9cc2a8;
+  --tech-green: #6ee7a0;
+}
 :root:not([data-theme="dark"]) .tech-area {
   --text-secondary: #3f4e45;
   --text-muted: #4a5950;
@@ -50,4 +56,44 @@
   background: var(--bg-surface);
   border-top: 1px solid var(--border-default);
   padding: 8px 16px;
+}
+
+/* A report step comes in from the side the technician is going to. */
+@keyframes tech-from-right {
+  from { transform: translateX(24px); opacity: 0.4; }
+}
+
+@keyframes tech-from-left {
+  from { transform: translateX(-24px); opacity: 0.4; }
+}
+
+@keyframes tech-tick {
+  from { transform: scale(0.3); opacity: 0; }
+}
+
+.tech-step-forward {
+  animation: tech-from-right 200ms ease-out;
+}
+
+.tech-step-back {
+  animation: tech-from-left 200ms ease-out;
+}
+
+.tech-sent-tick {
+  display: flex;
+  flex-shrink: 0;
+  animation: tech-tick 300ms ease-out;
+}
+
+/* The step that is sliding in must not let the page scroll sideways. */
+.tech-area form {
+  overflow-x: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tech-step-forward,
+  .tech-step-back,
+  .tech-sent-tick {
+    animation: none;
+  }
 }
