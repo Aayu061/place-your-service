@@ -11,6 +11,7 @@ import {
   removeLegacyDraft,
   saveDraft,
 } from '@/utils/reportDraftStore';
+import { markChanged } from '@/utils/reportOutbox';
 
 const SAVE_DELAY_MS = 400;
 
@@ -81,6 +82,8 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
   const touched = useRef(new Set<string>());
   /** The fields changed on screen since the form opened. */
   const typed = useRef(new Set<string>());
+  /** The technician has changed something since the last Submit. */
+  const unsubmitted = useRef(false);
   /** The stored draft could not be read: nothing may be written over it. */
   const readFailed = useRef(false);
   const opened = useRef(false);
@@ -96,7 +99,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
       handled.current = draft;
       const asked = removals.current;
       const saved = technicianId
-        ? saveDraft(technicianId, scheduleId, pick(draft, touched.current))
+        ? saveDraft(technicianId, scheduleId, pick(draft, touched.current), { unsubmitted: unsubmitted.current })
         : Promise.reject(new DOMException('Signed out', 'NotSupportedError'));
       return saved.then(
         (savedAt) => {
@@ -125,6 +128,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
     readFailed.current = false;
     touched.current.clear();
     typed.current.clear();
+    unsubmitted.current = false;
     // An old draft that was never taken into the form (the job did not open) stays.
     if (opened.current) removeLegacyDraft(scheduleId);
     setStatus(null);
@@ -138,14 +142,14 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
     const unreadable = (error as { name?: string }).name !== 'NotSupportedError';
     // With no phone storage at all there is no record to protect.
     readFailed.current = unreadable;
-    noteSaved(false);
+    noteSaved(false, technicianId, scheduleId);
     failed.current = typed.current.size > 0;
     handled.current = null;
     setStatus({
       failed: unreadable ? 'the draft already saved here could not be read' : draftFailureReason(error),
       unreadable,
     });
-  }, []);
+  }, [technicianId, scheduleId]);
 
   /** Reads the draft again. What was typed meanwhile wins over it. */
   const retry = useCallback((): Promise<void> => {
@@ -209,17 +213,25 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
   useEffect(() => {
     // Values set by `begin`, `discard` or `apply` are already in `latest`: a difference is the technician's.
     if (active.current) {
+      let changed = false;
       for (const key of Object.keys(fields) as Field[]) {
         if (fields[key] === latest.current[key]) continue;
         touched.current.add(key);
         typed.current.add(key);
+        changed = true;
+      }
+      // The first change since Submit is marked at once, not with the draft's delay: a try may be about to
+      // post the report as it was submitted.
+      if (changed && !unsubmitted.current) {
+        unsubmitted.current = true;
+        if (technicianId) void markChanged(technicianId, scheduleId).catch(() => {});
       }
     }
     latest.current = fields;
     clearTimeout(timer.current);
     if (!ready || !active.current || (handled.current && same(fields, handled.current))) return;
     timer.current = setTimeout(() => void flush(), SAVE_DELAY_MS);
-  }, [fields, ready, flush]);
+  }, [fields, ready, flush, technicianId, scheduleId]);
 
   // The phone may close the page or the technician may leave the form before the wait is over.
   useEffect(() => {
@@ -266,6 +278,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
       handled.current = values;
       active.current = true;
       typed.current.clear();
+      unsubmitted.current = false;
       touched.current = new Set(stored?.kept);
       if (stored?.savedAt) {
         setStatus({ savedAt: stored.savedAt });
@@ -303,5 +316,13 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
     return remove();
   }, [scheduleId, remove]);
 
-  return { status, recovered, load, begin, discard, finish, retry, startOver };
+  /** What is on the screen is being submitted. */
+  const submitted = useCallback(() => {
+    unsubmitted.current = false;
+  }, []);
+
+  /** Something was typed that is in no submitted report. */
+  const hasUnsubmitted = useCallback(() => unsubmitted.current, []);
+
+  return { status, recovered, load, begin, discard, finish, retry, startOver, submitted, hasUnsubmitted };
 }

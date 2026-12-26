@@ -2,6 +2,7 @@
  * What a technician has not sent yet, kept on the phone in IndexedDB. Records hold customer data: never log them.
  * Every record belongs to one technician; nothing here reads across technicians except the expiry sweep.
  */
+import type { WaitingReport } from './reportOutbox';
 
 const DB_NAME = 'pys_tech';
 const DB_VERSION = 2;
@@ -71,26 +72,41 @@ function openDb(): Promise<IDBDatabase> {
   return db;
 }
 
-async function transact<R>(
-  store: TechStoreName,
+async function transactOver<R>(
+  stores: TechStoreName[],
   mode: IDBTransactionMode,
-  work: (objects: IDBObjectStore) => IDBRequest<R>,
+  work: (tx: IDBTransaction, guard: (step: () => void) => void) => IDBRequest<R>,
 ): Promise<R> {
   const db = await openDb();
   return new Promise<R>((resolve, reject) => {
-    const tx = db.transaction(store, mode);
+    const tx = db.transaction(stores, mode);
     let request: IDBRequest<R> | undefined;
+    let thrown: unknown;
     // Only a completed transaction counts as saved.
     tx.oncomplete = () => resolve(request!.result);
-    tx.onabort = () => reject(tx.error ?? new DOMException('Aborted', 'AbortError'));
+    tx.onabort = () => reject(thrown ?? tx.error ?? new DOMException('Aborted', 'AbortError'));
     try {
-      request = work(tx.objectStore(store));
+      // What is written after a read must not lose the reason it failed ("storage is full").
+      request = work(tx, (step) => {
+        try {
+          step();
+        } catch (error) {
+          thrown = error;
+          tx.abort();
+        }
+      });
     } catch (error) {
       reject(error);
       tx.abort();
     }
   });
 }
+
+const transact = <R>(
+  store: TechStoreName,
+  mode: IDBTransactionMode,
+  work: (objects: IDBObjectStore) => IDBRequest<R>,
+) => transactOver([store], mode, (tx) => work(tx.objectStore(store)));
 
 // One operation at a time, in the order asked, so an older save never lands after a newer one.
 let queue: Promise<unknown> = Promise.resolve();
@@ -225,14 +241,17 @@ function toStored(draft: ReportDraft): StoredDraft {
 
 const isExpired = (record: TechRecord<unknown>) => Date.now() - record.savedAt > DRAFT_LIFETIME_MS;
 
-let saveFailed = false;
+/** The drafts whose last save or read failed. */
+const failing = new Set<string>();
 const saveListeners = new Set<() => void>();
-export function noteSaved(ok: boolean): void {
-  if (saveFailed === !ok) return;
-  saveFailed = !ok;
-  saveListeners.forEach((listener) => listener());
+export function noteSaved(ok: boolean, technicianId: string | null, scheduleId: string): void {
+  const before = failing.size > 0;
+  const key = `${technicianId}|${scheduleId}`;
+  if (ok) failing.delete(key);
+  else failing.add(key);
+  if (before !== failing.size > 0) saveListeners.forEach((listener) => listener());
 }
-export const hasSaveFailed = () => saveFailed;
+export const hasSaveFailed = () => failing.size > 0;
 export function onSaveHealth(listener: () => void): () => void {
   saveListeners.add(listener);
   return () => {
@@ -245,7 +264,12 @@ export function onSaveHealth(listener: () => void): () => void {
  * after trying to keep the typed text: a picture that changed is left out (not recorded as removed), and one that
  * was removed or replaced does not stay behind.
  */
-export function saveDraft(technicianId: string, scheduleId: string, draft: ReportDraft): Promise<number> {
+export function saveDraft(
+  technicianId: string,
+  scheduleId: string,
+  draft: ReportDraft,
+  { unsubmitted = false } = {},
+): Promise<number> {
   return inOrder(async () => {
     const record = {
       technicianId,
@@ -253,12 +277,14 @@ export function saveDraft(technicianId: string, scheduleId: string, draft: Repor
       savedAt: Date.now(),
       value: toStored(draft),
     };
+    const write = (next: TechRecord<StoredDraft>) =>
+      unsubmitted ? writeAhead(next) : writeRecord('drafts', next);
     try {
-      await writeRecord('drafts', record);
-      noteSaved(true);
+      await write(record);
+      noteSaved(true, technicianId, scheduleId);
       return record.savedAt;
     } catch (error) {
-      noteSaved(false);
+      noteSaved(false, technicianId, scheduleId);
       try {
         const old = await readRecord<StoredDraft>('drafts', technicianId, scheduleId);
         const before = old && (await fromStored(old.value));
@@ -270,12 +296,69 @@ export function saveDraft(technicianId: string, scheduleId: string, draft: Repor
           if (legacy?.[key] && legacy[key] !== draft[key]) value[key] = null;
           else delete value[key];
         }
-        await writeRecord('drafts', { ...record, value });
+        await write({ ...record, value });
       } catch {
         /* The first failure is the one to report. */
       }
       throw error;
     }
+  });
+}
+
+/**
+ * What becomes of a waiting report once the draft holds something that was not submitted: it is not sent by
+ * itself, and the server having it does not delete the draft. A conflict already says so.
+ */
+export function asChanged(report: WaitingReport): WaitingReport {
+  if (report.state === 'changed' || report.state === 'conflict') return { ...report, draftAhead: true };
+  const reason = report.state === 'refused' ? `The earlier try was not accepted: ${report.reason}` : '';
+  return { ...report, state: 'changed', reason, draftAhead: true };
+}
+
+/** The draft and that mark in one step: there is no moment with the edit saved and the report still to be sent. */
+const writeAhead = (record: TechRecord<StoredDraft>) =>
+  transactOver(['drafts', 'outbox'], 'readwrite', (tx, guard) => {
+    const outbox = tx.objectStore('outbox');
+    const request = outbox.get([record.technicianId, record.id]);
+    request.onsuccess = () =>
+      guard(() => {
+        const waiting = request.result as TechRecord<WaitingReport> | undefined;
+        if (waiting && !waiting.value.draftAhead) outbox.put({ ...waiting, value: asChanged(waiting.value) });
+        tx.objectStore('drafts').put(record);
+      });
+    return request;
+  });
+
+/**
+ * The server has the report: its draft and its waiting record go in one step. Resolves with the record when it
+ * has to stay, because `isSent` says it is not (only) what the server has; then the draft stays too.
+ */
+export function removeSent(
+  technicianId: string,
+  scheduleId: string,
+  isSent: (report: WaitingReport) => boolean,
+): Promise<WaitingReport | null> {
+  return inOrder(async () => {
+    let kept: WaitingReport | null = null;
+    await transactOver(['drafts', 'outbox'], 'readwrite', (tx, guard) => {
+      const outbox = tx.objectStore('outbox');
+      const request = outbox.get([technicianId, scheduleId]);
+      request.onsuccess = () =>
+        guard(() => {
+          const waiting = (request.result as TechRecord<WaitingReport> | undefined)?.value;
+          // Given up while it was on its way: whatever is on the phone now was written afterwards.
+          if (!waiting) return;
+          if (!isSent(waiting)) {
+            kept = waiting;
+            return;
+          }
+          tx.objectStore('drafts').delete([technicianId, scheduleId]);
+          outbox.delete([technicianId, scheduleId]);
+        });
+      return request;
+    });
+    if (!kept) noteSaved(true, technicianId, scheduleId);
+    return kept;
   });
 }
 
@@ -288,8 +371,10 @@ export async function loadDraft(
   return { draft: await fromStored(record.value), savedAt: record.savedAt };
 }
 
-export const deleteDraft = (technicianId: string, scheduleId: string) =>
-  techStore('drafts').delete(technicianId, scheduleId);
+export async function deleteDraft(technicianId: string, scheduleId: string): Promise<void> {
+  await techStore('drafts').delete(technicianId, scheduleId);
+  noteSaved(true, technicianId, scheduleId);
+}
 
 /** Jobs with a report that is not sent: a draft, or one waiting to send. Waiting reports never expire. */
 export async function countUnsentDrafts(technicianId: string): Promise<number> {
@@ -306,6 +391,7 @@ export function deleteExpiredDrafts(): Promise<void> {
       // The draft of a report still waiting to send stays, so that it can be opened and corrected.
       if (await readRecord('outbox', record.technicianId, record.id)) continue;
       await removeRecord('drafts', record.technicianId, record.id);
+      noteSaved(true, record.technicianId, record.id);
     }
   });
 }

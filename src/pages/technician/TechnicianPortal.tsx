@@ -158,6 +158,7 @@ export function TechnicianPortal({ onSwitchToAdmin }: TechnicianPortalProps) {
         <TechnicianServiceReportForm
           key={activeScheduleId}
           scheduleId={activeScheduleId}
+          onSignIn={signOut}
           onBack={() => {
             setActiveScheduleId(null);
             setCurrentTab('jobs');

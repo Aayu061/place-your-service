@@ -7,7 +7,9 @@ import { TechnicianPortal } from '@/pages/technician/TechnicianPortal';
 import { technicianApi, TechFieldReportPayload, TechJob, TechUser } from '@/services/technicianApi';
 import { healthApi } from '@/services/api/health';
 import { ApiClient, ApiError, apiClient } from '@/services/api/client';
-import { countUnsentDrafts, loadDraft, saveDraft, ReportDraft } from '@/utils/reportDraftStore';
+import {
+  countUnsentDrafts, deleteDraft, hasSaveFailed, loadDraft, saveDraft, ReportDraft,
+} from '@/utils/reportDraftStore';
 import { listWaitingReports, queueReport, removeWaitingReport, sendReport } from '@/utils/reportOutbox';
 import { freshPhoneStorage } from './draftTestEnv';
 
@@ -855,5 +857,248 @@ describe('the technician area', () => {
 
     act(() => report(true));
     expect(container.textContent).not.toContain(NOTICE);
+  });
+});
+
+const openArea = async () => {
+  vi.spyOn(technicianApi, 'getProfile').mockResolvedValue({
+    ...techA, metrics: { assignedToday: 0, completedToday: 0, pendingToday: 0 },
+  });
+  vi.spyOn(technicianApi, 'getJobs').mockResolvedValue([job]);
+  await mount(<TechnicianPortal onSwitchToAdmin={vi.fn()} />);
+  await flush(200);
+};
+/** The technician types another report number. */
+const edit = async (value = 'REP-8') => {
+  const input = Array.from(container.querySelectorAll('input')).find((i) => i.value === 'REP-7')!;
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  await act(async () => {
+    set.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await flush();
+};
+/** The form is open with a report that was submitted and got no answer. */
+const openWaitingForm = async () => {
+  await saveDraft('tech-A', 'sched-101', complete);
+  await openForm();
+  post.mockRejectedValueOnce(noNetwork());
+  await submitForm();
+  expect((await waiting())!.state).toBe('waiting');
+};
+const CHANGED = 'You changed this report.';
+const draftNumber = async () => (await loadDraft('tech-A', 'sched-101'))?.draft.reportNumber;
+
+describe('edited after Submit: nothing is sent or deleted by itself', () => {
+  it('change with the form open', async () => {
+    await openWaitingForm();
+    await edit();
+
+    expect((await waiting())!.state).toBe('changed');
+    expect(container.textContent).toContain(CHANGED);
+    expect(buttonNamed('Send now')).toBeUndefined();
+    expect((await send()).kind).toBe('kept');
+    await flush(500);
+    expect(post).toHaveBeenCalledTimes(1);
+    await flush(500);
+    expect(await draftNumber()).toBe('REP-8');
+  });
+
+  it('change, then the app is closed and opened again', async () => {
+    await openWaitingForm();
+    await edit();
+    await unmount();
+    await openArea();
+
+    expect(post).toHaveBeenCalledTimes(1);
+    await flush(500);
+    expect(await draftNumber()).toBe('REP-8');
+    expect(container.textContent).toContain(CHANGED + ' Open the job and press Submit to send it.');
+    expect(buttonNamed('Open job')).toBeDefined();
+    expect(buttonNamed('Send now')).toBeUndefined();
+    expect(buttonNamed('Remove from this phone')).toBeUndefined();
+  });
+
+  it('change while the server is being asked: no post', async () => {
+    await openWaitingForm();
+    let answer!: () => void;
+    getJob.mockReturnValueOnce(new Promise((resolve) => { answer = () => resolve(notOnServer); }));
+    const trying = send();
+    await flush(200);
+    await edit();
+    await act(async () => { answer(); await trying; });
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect((await waiting())!.state).toBe('changed');
+    await flush(500);
+    expect(await draftNumber()).toBe('REP-8');
+  });
+
+  it('change while the post is on its way: the draft stays, with "earlier copy"', async () => {
+    await openWaitingForm();
+    let answer!: () => void;
+    post.mockReturnValueOnce(new Promise((resolve) => { answer = () => resolve({ id: 'r1', reportNumber: 'REP-7' }); }));
+    let trying!: ReturnType<typeof send>;
+    await act(async () => { trying = send(); });
+    await flush(200);
+    expect(post).toHaveBeenCalledTimes(2);
+    await edit();
+    await act(async () => { answer(); await trying; });
+    await flush(500);
+
+    expect((await waiting())!.state).toBe('conflict');
+    expect((await waiting())!.reason).toContain('earlier copy');
+    await flush(500);
+    expect(await draftNumber()).toBe('REP-8');
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('change, and the old copy did reach the server: the draft stays, also the next time', async () => {
+    await openWaitingForm();
+    await edit();
+    getJob.mockResolvedValue(formReportOnServer('REP-7'));
+    for (let i = 0; i < 2; i++) await act(async () => { await send(true); });
+
+    expect((await waiting())!.state).toBe('conflict');
+    expect((await waiting())!.reason).toContain('earlier copy');
+    await flush(500);
+    expect(await draftNumber()).toBe('REP-8');
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('a half-saved copy on the server does not turn it back to "waiting"', async () => {
+    await openWaitingForm();
+    await edit();
+    getJob.mockResolvedValue(onServer('REP-7', 'DRAFT'));
+    await act(async () => { await send(true); });
+    expect((await waiting())!.state).toBe('changed');
+  });
+
+  it('refused, then edited: the reason stays and the draft outlives a matching server report', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await openForm();
+    post.mockRejectedValueOnce(new ApiError(400, 'BAD_REQUEST', 'Service date cannot be in the future.'));
+    await submitForm();
+    await edit();
+    expect((await waiting())!.state).toBe('changed');
+    expect(container.textContent).toContain('Service date cannot be in the future.');
+
+    getJob.mockResolvedValue(formReportOnServer('REP-7'));
+    await act(async () => { await send(true); });
+    await flush(500);
+    expect(await draftNumber()).toBe('REP-8');
+  });
+
+  it('signed out, then edited: a new sign-in does not send it', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await openForm();
+    post.mockRejectedValueOnce(new ApiError(401, 'UNAUTHORIZED', 'x'));
+    await submitForm();
+    await edit();
+    expect((await waiting())!.state).toBe('changed');
+  });
+
+  it('the draft that holds an edit is written together with the mark', async () => {
+    await queue();
+    await saveDraft('tech-A', 'sched-101', { reportNumber: 'REP-8' }, { unsubmitted: true });
+    expect((await waiting())!.state).toBe('changed');
+  });
+
+  it('Submit sends what was changed', async () => {
+    await openWaitingForm();
+    await edit();
+    await submitForm();
+
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1][0].manualReportNumber).toBe('REP-8');
+    expect(await waiting()).toBeNull();
+    expect(await loadDraft('tech-A', 'sched-101')).toBeNull();
+  });
+
+  it('opening without changing anything still sends by itself', async () => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await queue();
+    await openForm();
+    await flush(500);
+    expect((await waiting())!.state).toBe('waiting');
+    await act(async () => { await send(); });
+    await flush();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalled();
+  });
+});
+
+describe('smaller points', () => {
+  it('the open job offers "Sign in again" after a 401', async () => {
+    await queue();
+    post.mockRejectedValue(new ApiError(401, 'UNAUTHORIZED', 'x'));
+    await openArea();
+    await click('Open job');
+    await flush(200);
+    await click('Sign in again');
+    expect(technicianApi.getToken()).toBeNull();
+  });
+
+  const fail = async (id: string) => {
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    await saveDraft('tech-A', id, { reportNumber: 'x' }).catch(() => {});
+    full.mockRestore();
+  };
+
+  it('a removed draft no longer counts as not saved, others still do', async () => {
+    await fail('sched-101');
+    await fail('sched-102');
+    await deleteDraft('tech-A', 'sched-101');
+    expect(hasSaveFailed()).toBe(true);
+    await deleteDraft('tech-A', 'sched-102');
+    expect(hasSaveFailed()).toBe(false);
+  });
+
+  it('a sent report no longer counts as not saved', async () => {
+    await queue();
+    await fail('sched-101');
+    await send();
+    expect(hasSaveFailed()).toBe(false);
+  });
+
+  it('only says the office may have an earlier copy', async () => {
+    await queue();
+    post.mockRejectedValueOnce(timedOut());
+    await send();
+    await queue({ technicianRemarks: 'changed' });
+    getJob.mockResolvedValue(onServer('REP-7'));
+    await send(true);
+    expect((await waiting())!.reason).toContain('The office may have an earlier copy of report REP-7.');
+  });
+
+  it.each([
+    ['another number', onServer('REP-9'), 'REP-9'],
+    ['other content', formReportOnServer('REP-7', { customer_representative: 'Someone' }), 'not the same as yours'],
+  ])('removed in another window, and the server has %s: the form stays', async (_name, theirs, words) => {
+    await saveDraft('tech-A', 'sched-101', complete);
+    await openForm();
+    getJob
+      .mockImplementationOnce(async () => {
+        await removeWaitingReport('tech-A', 'sched-101');
+        return notOnServer;
+      })
+      .mockResolvedValue(theirs);
+    await submitForm();
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(words);
+    expect(await loadDraft('tech-A', 'sched-101')).not.toBeNull();
+  });
+
+  it('reads out only the status text, and "waiting" without interrupting', async () => {
+    await openWaitingForm();
+    const live = Array.from(container.querySelectorAll('[role="status"]')).find((e) =>
+      e.textContent?.includes('Waiting to send'),
+    )!;
+    expect(live).toBeDefined();
+    expect(live.querySelector('button')).toBeNull();
+    expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
   });
 });

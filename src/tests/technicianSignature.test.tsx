@@ -104,9 +104,11 @@ describe('Technician report: customer signature', () => {
     vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue({ schedule: job, existingReport: null });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     act(() => root.unmount());
     container.remove();
+    // Leaving the form saves: let that land before the next test takes fresh phone storage.
+    await flush();
     vi.unstubAllGlobals();
   });
 

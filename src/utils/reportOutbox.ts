@@ -5,21 +5,23 @@
  */
 import { technicianApi, TechExistingReportRef, TechFieldReportPayload } from '@/services/technicianApi';
 import { ApiError } from '@/services/api/client';
-import { deleteDraft, removeLegacyDraft, techStore } from './reportDraftStore';
+import { asChanged, deleteDraft, removeLegacyDraft, removeSent, techStore } from './reportDraftStore';
 
 export interface WaitingReport {
   technicianId: string;
   scheduleId: string;
   payload: TechFieldReportPayload;
   customerName: string;
-  /** Only 'waiting' is sent without the technician asking. */
-  state: 'waiting' | 'signedOut' | 'refused' | 'conflict';
+  /** Only 'waiting' is sent without the technician asking. 'changed': edited after Submit. */
+  state: 'waiting' | 'changed' | 'signedOut' | 'refused' | 'conflict';
   /** Shown to the technician. */
   reason: string;
   /** It was posted and the answer is not known. */
   unsure: boolean;
   /** Changed after such a post, so the server may hold an earlier copy. */
   edited: boolean;
+  /** The draft holds edits that were not submitted: it is not deleted until Submit or the technician says so. */
+  draftAhead?: boolean;
   /** The last try got as far as posting it, and failed. */
   postFailed?: boolean;
   /** The phone could not store it: it lives only as long as the open page. */
@@ -88,8 +90,13 @@ async function change(
   const key = keyOf(technicianId, scheduleId);
   if (!memory.has(key)) {
     try {
-      const after = await store().update(technicianId, scheduleId, next);
-      tell({ type: 'changed' });
+      let written = false;
+      const after = await store().update(technicianId, scheduleId, (now) => {
+        const value = next(now);
+        written = value !== undefined;
+        return value;
+      });
+      if (written) tell({ type: 'changed' });
       return after;
     } catch {
       /* The phone cannot store it: it is changed in the page. */
@@ -149,6 +156,11 @@ export async function queueReport(
   }
 }
 
+/** The technician changed the form. */
+export async function markChanged(technicianId: string, scheduleId: string): Promise<void> {
+  await change(technicianId, scheduleId, (now) => (now && !now.draftAhead ? asChanged(now) : undefined));
+}
+
 /** After a new sign-in, what stopped for the lack of one is tried again. */
 export async function resumeAfterSignIn(technicianId: string): Promise<void> {
   for (const report of await listWaitingReports(technicianId)) {
@@ -186,7 +198,7 @@ async function withLease<R>(name: string, work: () => Promise<R>, busy: R): Prom
   const held = (): { owner: string; until: number } | null => JSON.parse(localStorage.getItem(key) || 'null');
   try {
     const until = held()?.until ?? 0;
-    // A lease ending later than one taken now would was written with a wrong clock: it is ignored.
+    // A lease that ends later than a new one would has been written with a wrong clock: it is ignored.
     if (until > Date.now() && until <= Date.now() + LEASE_MS) return busy;
     localStorage.setItem(key, JSON.stringify({ owner, until: Date.now() + LEASE_MS }));
     // Another tab may have written at the same moment: the later write wins.
@@ -222,27 +234,32 @@ const signedIn = (technicianId: string) => technicianApi.getStoredTech()?.id ===
 /** The server has confirmed the report: nothing of it is kept. */
 async function confirmed(sent: WaitingReport): Promise<SendResult> {
   const { technicianId, scheduleId } = sent;
+  const isSent = (now: WaitingReport) => !now.draftAhead && samePayload(now.payload, sent.payload);
   const done = (): SendResult => {
     tell({ type: 'sent', scheduleId, reportNumber: sent.payload.manualReportNumber });
     return { kind: 'sent' };
   };
-  const now = await read(technicianId, scheduleId);
-  // Given up while it was on its way. Whatever is on the phone now was written afterwards.
-  if (!now) return done();
-  // Submitted again while this one was on its way: that one is not on the server.
-  if (!samePayload(now.payload, sent.payload)) return keep(now, 'conflict', earlierCopy(sent));
-  // The draft goes first: if the page closes in between, the record left behind finishes the job next time.
-  const draftGone = await deleteDraft(technicianId, scheduleId).then(
-    () => true,
-    () => !globalThis.indexedDB,
-  );
-  removeLegacyDraft(scheduleId);
-  if (draftGone) {
-    const left = await change(technicianId, scheduleId, (latest) =>
-      latest && samePayload(latest.payload, sent.payload) ? null : undefined,
-    );
-    if (left && !samePayload(left.payload, sent.payload)) return keep(left, 'conflict', earlierCopy(sent));
+  // Edited or submitted again while this one was on its way: that is not on the server.
+  const stays = (now: WaitingReport) => keep(now, 'conflict', earlierCopy(sent));
+  const held = memory.get(keyOf(technicianId, scheduleId));
+  if (held || !globalThis.indexedDB) {
+    if (held && !isSent(held)) return stays(held);
+    await deleteDraft(technicianId, scheduleId).catch(() => {});
+    await removeWaitingReport(technicianId, scheduleId);
+  } else {
+    try {
+      const left = await removeSent(technicianId, scheduleId, isSent);
+      if (left) return stays(left);
+    } catch {
+      // Nothing was removed: the record left behind finishes the job next time.
+      const now = await read(technicianId, scheduleId);
+      if (now && !isSent(now)) return stays(now);
+      removeLegacyDraft(scheduleId);
+      return done();
+    }
+    tell({ type: 'changed' });
   }
+  removeLegacyDraft(scheduleId);
   return done();
 }
 
@@ -258,15 +275,17 @@ async function keep(
 ): Promise<SendResult> {
   const kept = await change(tried.technicianId, tried.scheduleId, (now) => {
     if (!now) return null;
-    if (samePayload(now.payload, tried.payload)) return { ...now, ...changes, state, reason, postFailed };
-    const stale = state === 'refused';
-    return { ...now, state: stale ? 'waiting' : state, reason: stale ? '' : reason, postFailed };
+    const stale = state === 'refused' && !samePayload(now.payload, tried.payload);
+    const next: WaitingReport = samePayload(now.payload, tried.payload)
+      ? { ...now, ...changes, state, reason, postFailed }
+      : { ...now, state: stale ? 'waiting' : state, reason: stale ? '' : reason, postFailed };
+    return next.draftAhead ? asChanged(next) : next;
   });
   return kept ? { kind: 'kept', report: kept } : { kind: 'none' };
 }
 
 const earlierCopy = (report: WaitingReport) =>
-  `The office already has an earlier copy of report ${report.payload.manualReportNumber}. ` +
+  `The office may have an earlier copy of report ${report.payload.manualReportNumber}. ` +
   'Your later changes were not sent. Call the office. They are still on this phone.';
 
 export const serverNumber = (report: TechExistingReportRef) =>
@@ -313,7 +332,7 @@ export function sameContent(theirs: TechExistingReportRef, mine: ReportContent):
   );
 }
 
-function contentOf(payload: TechFieldReportPayload): ReportContent {
+export function contentOf(payload: TechFieldReportPayload): ReportContent {
   const asset = payload.assets[0] as
     | { assetId?: string; diagnosisFindings?: string; workPerformed?: string }
     | undefined;
@@ -333,7 +352,7 @@ function settle(report: WaitingReport, existing: TechExistingReportRef): Promise
   if (theirs !== mine) return keep(report, 'conflict', otherNumberReason(theirs, mine));
   // The server may still take such a report back, so it does not count yet.
   if (existing.status === 'DRAFT') return keep(report, 'waiting', halfSavedReason(existing));
-  if (report.edited) return keep(report, 'conflict', earlierCopy(report));
+  if (report.edited || report.draftAhead) return keep(report, 'conflict', earlierCopy(report));
   if (!sameContent(existing, contentOf(report.payload))) return keep(report, 'conflict', NOT_THE_SAME_REPORT);
   return confirmed(report);
 }
@@ -391,11 +410,13 @@ async function attempt(technicianId: string, scheduleId: string, manual: boolean
       return latest ? await settle(latest, existingReport) : { kind: 'none' };
     }
     // The wait was long: what is posted is the report as it is now, if it is still wanted.
-    const marked = await change(technicianId, scheduleId, (now) =>
-      now ? { ...now, state: 'waiting', reason: '', unsure: true, postFailed: false } : null,
-    );
+    const marked = await change(technicianId, scheduleId, (now) => {
+      if (!now) return null;
+      return now.draftAhead ? undefined : { ...now, state: 'waiting', reason: '', unsure: true, postFailed: false };
+    });
     if (!marked) return { kind: 'none' };
     report = marked;
+    if (marked.draftAhead) return { kind: 'kept', report };
     // Nothing may come between this check and the post: the post takes whoever is signed in now.
     if (!signedIn(technicianId)) return { kind: 'kept', report };
     posted = true;

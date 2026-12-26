@@ -29,6 +29,7 @@ import {
   NOT_THE_SAME_REPORT,
   halfSavedReason,
   sameContent,
+  contentOf,
   queueReport,
   removeWaitingReport,
   sendReport,
@@ -42,12 +43,15 @@ export interface TechnicianServiceReportFormProps {
   scheduleId: string;
   onBack: () => void;
   onSuccess: () => void;
+  /** The portal's sign-out, which leads to the sign-in screen. */
+  onSignIn?: () => void;
 }
 
 export function TechnicianServiceReportForm({
   scheduleId,
   onBack,
   onSuccess,
+  onSignIn,
 }: TechnicianServiceReportFormProps) {
   const [job, setJob] = useState<TechJob | null>(null);
   const [siteAssets, setSiteAssets] = useState<NonNullable<TechJob['ac_assets']>[]>([]);
@@ -241,7 +245,7 @@ export function TechnicianServiceReportForm({
     setSignature(d.signature!);
   }, []);
   const {
-    status: draftStatus, recovered, load, begin, discard, finish, retry, startOver,
+    status: draftStatus, recovered, load, begin, discard, finish, retry, startOver, submitted, hasUnsubmitted,
   } = useReportDraft(scheduleId, draftFields, applyDraft);
 
   const leftRef = useRef(false);
@@ -544,6 +548,7 @@ export function TechnicianServiceReportForm({
 
       // Kept on the phone before anything is sent; the sender asks the server first and never sends twice.
       const discarded = discards.current;
+      submitted();
       await queueReport(ownerId, payload, job.customers?.name || '');
       const result = await sendReport(ownerId, scheduleId, { manual: true });
       if (result.kind === 'sent') {
@@ -552,8 +557,16 @@ export function TechnicianServiceReportForm({
         // Nothing left to send. Unless it was discarded here, only the server can say what became of it.
         if (discarded !== discards.current) return;
         const { existingReport } = await technicianApi.getJobDetail(scheduleId);
-        if (existingReport) await leave();
-        else setError('This report was not sent. It was removed from this phone in another window.');
+        if (!existingReport) {
+          setError('This report was not sent. It was removed from this phone in another window.');
+          return;
+        }
+        // The server's report may be someone else's: what is here goes only when it is the same.
+        const theirs = serverNumber(existingReport);
+        if (theirs !== payload.manualReportNumber) setError(otherNumberReason(theirs, payload.manualReportNumber));
+        else if (existingReport.status === 'DRAFT') setError(halfSavedReason(existingReport));
+        else if (!sameContent(existingReport, contentOf(payload)) || hasUnsubmitted()) setError(NOT_THE_SAME_REPORT);
+        else await leave();
       } else if (result.kind === 'busy') {
         setError('This report is being sent already. Wait a moment.');
       } else {
@@ -910,6 +923,7 @@ export function TechnicianServiceReportForm({
           report={unsent}
           sending={isSending}
           alert={!error}
+          onSignIn={onSignIn}
           // What is on the screen is what gets sent, so that nothing just typed is left behind.
           onSendNow={() => {
             if (job) void handleSubmit();

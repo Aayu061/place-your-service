@@ -4,6 +4,7 @@ import { reportBox, touchTarget } from './reportStyles';
 
 const heading: Record<WaitingReport['state'], string> = {
   waiting: 'Waiting to send.',
+  changed: 'You changed this report.',
   signedOut: 'Not sent.',
   refused: 'Not accepted.',
   conflict: 'Not sent.',
@@ -29,17 +30,25 @@ export function WaitingReportCard({
   onSignIn?: () => void;
 }) {
   return (
-    <div role={alert ? 'alert' : undefined} style={reportBox}>
+    <div style={reportBox}>
       <div style={{ fontWeight: 800, overflowWrap: 'anywhere' }}>
         Report {r.payload.manualReportNumber}
         {r.customerName && ` for ${r.customerName}`}
       </div>
-      <div style={{ overflowWrap: 'anywhere' }}>
+      {/* Only this is read out, not the buttons. A report still waiting does not interrupt. */}
+      <div
+        role={alert ? (r.state === 'waiting' ? 'status' : 'alert') : undefined}
+        style={{ overflowWrap: 'anywhere' }}
+      >
         {sending ? (
           <strong>Sending now. Keep the app open.</strong>
         ) : (
           <>
-            <strong>{heading[r.state]}</strong> {r.reason}
+            <strong>{heading[r.state]}</strong>
+            {/* Without "Open job" this is the open job. */}
+            {r.state === 'changed' && (onOpen ? ' Open the job and press Submit to send it.' : ' Press Submit to send it.')}
+            {' '}
+            {r.reason}
             {r.state === 'waiting' && ' It is tried again while this app is open.'}
           </>
         )}
