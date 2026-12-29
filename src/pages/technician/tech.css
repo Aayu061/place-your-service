@@ -12,6 +12,13 @@
   --text-muted: #9cc2a8;
   --tech-green: #6ee7a0;
 }
+/* Dark look: the brand orange is too dark for text on green, and dark text is too dark on the orange. */
+[data-theme="dark"] .tech-area .btn-primary {
+  color: #ffffff;
+}
+[data-theme="dark"] .tech-area .btn-outline {
+  color: #f4b293;
+}
 :root:not([data-theme="dark"]) .tech-area {
   --text-secondary: #3f4e45;
   --text-muted: #4a5950;
