@@ -58,6 +58,8 @@ function startServer(): void {
         void customerAccountService.purgeOldSignInData().catch(() => logger.warn('Website sign-in housekeeping failed'));
         // S12 / E2: internet-address fingerprints are kept only as long as they are needed.
         void privacyHousekeepingService.purgeOldIpFingerprints().catch(() => logger.warn('Fingerprint housekeeping failed'));
+        // Rejected website requests are deleted 30 days after the rejection.
+        void privacyHousekeepingService.purgeRejectedRequests().catch(() => logger.warn('Rejected request housekeeping failed'));
       }
     }, 30 * 1000);
     outboundEventWorker.unref();
