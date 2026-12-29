@@ -296,6 +296,8 @@ export const leadsQuerySchema = z.object({
     blankToUndefined,
     z.enum(['SERVICE_BOOKING', 'AMC_REQUEST', 'PRODUCT_ENQUIRY', 'CONTACT', 'BASKET', 'SELLER_INTEREST']).optional()
   ),
+  /** '1' leaves rejected requests out. A status filter wins. */
+  hideRejected: z.preprocess(blankToUndefined, z.enum(['1']).optional()),
   search: z.preprocess(blankToUndefined, z.string().trim().max(100).optional()),
   page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
   pageSize: z.preprocess((v) => (v === undefined || v === '' ? 25 : Number(v)), z.number().int().min(1).max(100)),

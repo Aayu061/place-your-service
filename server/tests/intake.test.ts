@@ -10,6 +10,8 @@ import { customerAccountService } from '../src/services/customerAccount.service.
 import { outboxService } from '../src/services/outbox.service.js';
 import { logger } from '../src/utils/logger.js';
 import { todayIst } from '../src/validators/intake.validator.js';
+import { intakeService } from '../src/services/intake.service.js';
+import { leadsQuerySchema } from '../src/validators/ess.validator.js';
 import { submitWebIntake } from './helpers/fakeSubmitWebIntake.js';
 
 vi.mock('../src/lib/supabase.js', () => ({
@@ -532,5 +534,32 @@ describe('website request intake (M5)', () => {
         if (original !== undefined) process.env.MARKETPLACE_ENABLED = original;
       }
     });
+  });
+});
+
+describe('ESS admin list of requests: rejected ones are left out on request', () => {
+  beforeEach(() => {
+    installDb();
+    db.web_intakes = ['PENDING_REVIEW', 'REJECTED', 'APPROVED', 'SPAM', 'REJECTED'].map((status, i) =>
+      pendingIntakeRow({ id: `row-${i}`, status, created_at: '2026-12-01T00:00:00Z' })
+    );
+  });
+  const list = async (query: Record<string, string>) => {
+    const r = await intakeService.list(leadsQuerySchema.parse(query));
+    return { total: r.total, statuses: r.items.map((i) => i.status) };
+  };
+
+  it('hideRejected leaves only rejected requests out, of the count too', async () => {
+    expect(await list({ hideRejected: '1' })).toEqual({ total: 3, statuses: ['PENDING_REVIEW', 'APPROVED', 'SPAM'] });
+  });
+
+  it('a status filter wins, and without hideRejected everything is listed as before', async () => {
+    expect(await list({ hideRejected: '1', status: 'REJECTED' })).toEqual({ total: 2, statuses: ['REJECTED', 'REJECTED'] });
+    expect((await list({})).total).toBe(5);
+    expect((await list({ hideRejected: '' })).total).toBe(5);
+  });
+
+  it('refuses any other value', () => {
+    expect(leadsQuerySchema.safeParse({ hideRejected: 'yes' }).success).toBe(false);
   });
 });
