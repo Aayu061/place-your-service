@@ -26,7 +26,7 @@ let fake: SellerFake;
 /** Tables whose reads answer with an error. */
 let failing: Set<string>;
 /** Every select of the call: the table and the columns. */
-let selects: Array<{ table: string; columns: string; filters: string[] }>;
+let selects: Array<{ table: string; columns: string; filters: string[]; orders: string[] }>;
 
 beforeEach(() => {
   vi.stubEnv('SELLER_PORTAL_ENABLED', 'true');
@@ -42,15 +42,20 @@ beforeEach(() => {
     const q = from(table);
     const select = q.select;
     const eq = q.eq;
-    let seen: { table: string; columns: string; filters: string[] } | undefined;
+    const order = q.order;
+    let seen: (typeof selects)[number] | undefined;
     q.select = (columns: string) => {
-      seen = { table, columns, filters: [] };
+      seen = { table, columns, filters: [], orders: [] };
       selects.push(seen);
       return select(columns);
     };
     q.eq = (c: string, v: unknown) => {
       seen?.filters.push(`${c}=${v}`);
       return eq(c, v);
+    };
+    q.order = (c: string, o?: unknown) => {
+      seen?.orders.push(c);
+      return order(c, o);
     };
     const then = q.then;
     q.then = (res: any, rej: any) => (failing.has(table) ? Promise.resolve({ data: null, error: { message: `${table} is down` } }).then(res, rej) : then(res, rej));
@@ -180,6 +185,19 @@ describe('answered in time', () => {
     expect((await data()).answered).toEqual({ onTime: 1, total: 1 });
   });
 
+  it('no first-price row (its email could not be queued): the oldest new-price row counts', async () => {
+    const line = quoted(AFTER_DUE);
+    logRow(line.id, BEFORE_DUE, { action: 'ESS_ENQUIRY_REQUOTED' });
+    logRow(line.id, AFTER_DUE, { action: 'ESS_ENQUIRY_REQUOTED' });
+    expect((await data()).answered).toEqual({ onTime: 1, total: 1 });
+  });
+
+  it('a line of 25 days ago: its first price is still read from the log', async () => {
+    const line = quoted(AFTER_DUE, { seller_notified_at: '2026-11-26T06:00:00+00:00' });
+    logRow(line.id, '2026-11-27T06:00:00+00:00');
+    expect((await data()).answered).toEqual({ onTime: 1, total: 1 });
+  });
+
   it('only a late queued-again row: the price was saved before it, so quoted_at counts', async () => {
     const line = quoted(BEFORE_DUE);
     logRow(line.id, AFTER_DUE, { details: { lineId: line.id, requeued: true } });
@@ -293,6 +311,14 @@ describe('only this seller, only what was sent', () => {
     expect([...new Set(selects.map((s) => s.table))].sort()).toEqual(['activity_logs', 'ess_products', 'web_intake_items']);
     for (const s of selects) expect(s.filters, s.table).toContain('seller_id=sel-1');
     for (const s of selects.filter((x) => x.table === 'web_intake_items')) expect(s.columns).toContain('web_intakes!inner(');
+  });
+
+  it('reads in pages in a fixed order: rows with the same time are ordered by id', async () => {
+    quoted(BEFORE_DUE);
+    await data();
+    const orders = (table: string) => [...new Set(selects.filter((x) => x.table === table).map((x) => x.orders.join()))];
+    expect(orders('web_intake_items')).toEqual(['seller_notified_at,id']);
+    expect(orders('activity_logs')).toEqual(['created_at,id']);
   });
 
   it('refuses a staff scope before reading anything', async () => {

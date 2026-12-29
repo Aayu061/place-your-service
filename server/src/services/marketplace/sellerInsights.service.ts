@@ -127,7 +127,8 @@ class SellerInsightsService {
           .from('activity_logs')
           .select('details, created_at')
           .eq('seller_id', sellerId)
-          .eq('action', 'ESS_ENQUIRY_QUOTED')
+          // a new price too: the first one has no row when its email could not be queued
+          .in('action', ['ESS_ENQUIRY_QUOTED', 'ESS_ENQUIRY_REQUOTED'])
           // a price is never older than the hand-over, so the window of the lines is enough
           .gte('created_at', since)
           .order('created_at', { ascending: true })
