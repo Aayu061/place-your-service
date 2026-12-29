@@ -123,6 +123,38 @@ describe('I1: the service worker', () => {
     expect(await (await page()).text()).toContain('index-2');
   });
 
+  it('connected, but no data comes: the kept page after 5 seconds; the server page while it is quicker', async () => {
+    server = (p) => (p === '/' ? html() : script());
+    start();
+    await lifecycle('install');
+    vi.useFakeTimers();
+    try {
+      server = () => new Promise<Response>(() => {});
+      let shown: string | undefined;
+      void ask('/?portal=tech', { mode: 'navigate' })!.then(async (r) => (shown = await r.text()));
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(shown).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(shown).toContain('/assets/index-2.js');
+
+      server = () => new Promise<Response>((done) => setTimeout(() => done(html('NEW')), 3000));
+      const quick = ask('/?portal=tech', { mode: 'navigate' })!.then((r) => r.text());
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await quick).toBe('NEW');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks once more, past the phone\'s own cache, for a file that came back as a page', async () => {
+    let asked = 0;
+    server = (p) => (p === '/' ? html() : p === '/assets/Tech-2.js' && ++asked === 1 ? html() : script());
+    start();
+    await lifecycle('install');
+    expect(asked).toBe(2);
+    expect(fetch.mock.calls.filter((c) => (c as unknown[])[0] === '/assets/Tech-2.js').at(-1)).toEqual(['/assets/Tech-2.js', { cache: 'reload' }]);
+  });
+
   it('leaves the API, sign-in, other origins and sending alone', async () => {
     start();
     await lifecycle('install');

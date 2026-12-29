@@ -1,16 +1,21 @@
-// Place Your Service — service worker: the app opens with no internet.
+// Place Your Service: service worker: the app opens with no internet.
 // Never caches /api/*, /auth/*, Supabase, other origins, or anything that was not asked with GET.
 const RELEASE = { id: 'dev', precache: ['/', '/favicon.svg', '/manifest.webmanifest'], assets: [] }; // filled in by the build
 // One cache for each release: the page in it and its files always belong together.
 const SHELL_CACHE = `pys-app-shell-v3-${RELEASE.id}`;
 const MATCH = { ignoreVary: true };
+// Connected, but no data comes: the kept page is shown after this long.
+const PAGE_WAIT_MS = 5000;
 
 const isPage = (response) => (response.headers.get('content-type') || '').includes('text/html');
 // The host answers a file it does not have with the page, so a file must not be HTML.
 const isFile = (response) => response.ok && !isPage(response);
 
 async function fetchForKeeping(url) {
-  const response = await fetch(url, url === '/' ? { cache: 'no-cache' } : undefined);
+  // Only files under /assets/ get a new name when they change.
+  let response = await fetch(url, url.startsWith('/assets/') ? undefined : { cache: 'no-cache' });
+  // The phone's own cache can hold a page under a file's name: ask the server itself once.
+  if (url.startsWith('/assets/') && !isFile(response)) response = await fetch(url, { cache: 'reload' });
   let good = url === '/' ? response.ok && isPage(response) : isFile(response);
   if (good && url === '/') {
     // A page of another release would be kept without its files.
@@ -61,14 +66,26 @@ async function builtFile(request, path) {
 
 // The page and the rest: network first, so a new release shows at once.
 async function fromNetwork(request) {
-  try {
-    return await fetch(request);
-  } catch {
+  const isNavigation = request.mode === 'navigate';
+  const keptCopy = async () => {
     const cache = await caches.open(SHELL_CACHE);
-    const kept = (await cache.match(request, MATCH))
-      || (request.mode === 'navigate' && (await cache.match('/', MATCH)));
+    return (await cache.match(request, MATCH)) || (isNavigation && (await cache.match('/', MATCH))) || null;
+  };
+  const answer = fetch(request);
+  let timer;
+  try {
+    if (!isNavigation) return await answer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(keptCopy().catch(() => null)), PAGE_WAIT_MS);
+    });
+    // With nothing kept, the server's answer is waited for however long it takes.
+    return (await Promise.race([answer, late])) || (await answer);
+  } catch {
     // Never undefined, which throws "Failed to convert value to 'Response'".
-    return kept || Response.error();
+    return (await keptCopy()) || Response.error();
+  } finally {
+    clearTimeout(timer);
+    answer.catch(() => undefined);
   }
 }
 

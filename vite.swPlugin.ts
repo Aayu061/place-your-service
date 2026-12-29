@@ -73,7 +73,7 @@ export function swRelease(): Plugin {
       if (!files) return;
       const read = (name: string) => readFileSync(path.join(outDir, name), 'utf8');
       const id = createHash('sha256')
-        .update(read('index.html') + files.assets.join())
+        .update([read('index.html'), read('favicon.svg'), read('manifest.webmanifest'), files.assets.join()].join('\n'))
         .digest('hex')
         .slice(0, 12);
       writeFileSync(path.join(outDir, 'sw.js'), fillServiceWorker(read('sw.js'), { id, ...files }));
