@@ -1,0 +1,111 @@
+/* The technician area is used outdoors, on a phone held in one hand: larger text, larger targets. */
+.tech-area {
+  --text-xs: 14px;
+  --text-sm: 15px;
+  --tech-nav-height: 64px;
+  --tech-green: #15703a;
+}
+
+/* Stronger grey and green text, in each theme. */
+[data-theme="dark"] .tech-area {
+  --text-secondary: #b7d4c1;
+  --text-muted: #9cc2a8;
+  --tech-green: #6ee7a0;
+}
+/* Dark look: the brand orange is too dark for text on green, and dark text is too dark on the orange. */
+[data-theme="dark"] .tech-area .btn-primary {
+  color: #ffffff;
+}
+[data-theme="dark"] .tech-area .btn-outline {
+  color: #f4b293;
+}
+:root:not([data-theme="dark"]) .tech-area {
+  --text-secondary: #3f4e45;
+  --text-muted: #4a5950;
+  --color-success-solid: #23573d;
+  --color-success-text: #1e4d35;
+}
+
+.tech-area button,
+.tech-area a[href],
+.tech-area select,
+.tech-area input:not([type='checkbox']):not([type='radio']) {
+  min-height: 44px;
+}
+
+.tech-area button,
+.tech-area a[href] {
+  min-width: 44px;
+}
+
+.tech-area input[type='checkbox'],
+.tech-area input[type='radio'] {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+/* A field is as wide as its box, not as its browser default. */
+.tech-area input,
+.tech-area select,
+.tech-area textarea {
+  min-width: 0;
+}
+
+/* A field brought into view must not end up behind the fixed bars. */
+.tech-area input,
+.tech-area textarea,
+.tech-area select {
+  scroll-margin-bottom: 170px;
+}
+
+.tech-action-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--tech-nav-height);
+  z-index: 29;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border-default);
+  padding: 8px 16px;
+}
+
+/* A report step comes in from the side the technician is going to. */
+@keyframes tech-from-right {
+  from { transform: translateX(24px); opacity: 0.4; }
+}
+
+@keyframes tech-from-left {
+  from { transform: translateX(-24px); opacity: 0.4; }
+}
+
+@keyframes tech-tick {
+  from { transform: scale(0.3); opacity: 0; }
+}
+
+.tech-step-forward {
+  animation: tech-from-right 200ms ease-out;
+}
+
+.tech-step-back {
+  animation: tech-from-left 200ms ease-out;
+}
+
+.tech-sent-tick {
+  display: flex;
+  flex-shrink: 0;
+  animation: tech-tick 300ms ease-out;
+}
+
+/* The step that is sliding in must not let the page scroll sideways. */
+.tech-area form {
+  overflow-x: clip;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tech-step-forward,
+  .tech-step-back,
+  .tech-sent-tick {
+    animation: none;
+  }
+}

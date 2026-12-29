@@ -81,6 +81,26 @@ export class ApiClient {
     });
   }
 
+  private reachabilityListeners = new Set<(reachable: boolean) => void>();
+
+  /** Told false when a request gets no answer at all, and true when the server answers. */
+  public onReachabilityChange(listener: (reachable: boolean) => void): () => void {
+    this.reachabilityListeners.add(listener);
+    return () => {
+      this.reachabilityListeners.delete(listener);
+    };
+  }
+
+  private notifyReachability(reachable: boolean): void {
+    this.reachabilityListeners.forEach((listener) => {
+      try {
+        listener(reachable);
+      } catch {
+        // Ignore listener exceptions
+      }
+    });
+  }
+
   public setAuthToken(token: string | null): void {
     this.authToken = token;
   }
@@ -168,7 +188,8 @@ export class ApiClient {
   private async fetchWithTimeout(
     url: string,
     init: RequestInit,
-    timeoutMs: number
+    timeoutMs: number,
+    wholeBody = false
   ): Promise<Response> {
     if (timeoutMs <= 0 || typeof AbortController === 'undefined') {
       return fetch(url, init);
@@ -189,16 +210,24 @@ export class ApiClient {
       }
     }
 
-    const timer = setTimeout(() => {
+    const expire = () => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    };
+    let timer = setTimeout(expire, timeoutMs);
 
     try {
-      return await fetch(url, {
+      const response = await fetch(url, {
         ...init,
         signal: controller.signal,
       });
+      // An answer can stop half-way: the body has a limit too, counted afresh so that a slow start leaves it time.
+      if (wholeBody && typeof response.clone === 'function') {
+        clearTimeout(timer);
+        timer = setTimeout(expire, timeoutMs);
+        await response.clone().arrayBuffer();
+      }
+      return response;
     } catch (error) {
       if (timedOut) {
         throw new Error(`Request timed out after ${timeoutMs}ms`);
@@ -219,6 +248,8 @@ export class ApiClient {
       retryDelayMs?: number;
       timeoutMs: number;
       skipAuthRefresh: boolean;
+      /** Not for downloads, which may rightly take longer than the limit. */
+      wholeBody?: boolean;
     }
   ): Promise<Response> {
     let attemptsRemaining = options.retries;
@@ -231,8 +262,10 @@ export class ApiClient {
         const response = await this.fetchWithTimeout(
           url,
           { ...fetchOptions, headers },
-          options.timeoutMs
+          options.timeoutMs,
+          options.wholeBody
         );
+        this.notifyReachability(true);
 
         const isCustomAuthRoute = url.includes('/tech/') || url.includes('/portal/');
         if (
@@ -270,6 +303,7 @@ export class ApiClient {
         return response;
       } catch (error) {
         const externalAborted = Boolean(fetchOptions.signal?.aborted);
+        if (!externalAborted) this.notifyReachability(false);
         if (!externalAborted && attemptsRemaining > 0) {
           attemptsRemaining--;
           if (!notifiedWarming) {
@@ -336,6 +370,7 @@ export class ApiClient {
       retryDelayMs,
       timeoutMs,
       skipAuthRefresh,
+      wholeBody: true,
     });
 
     if (!response.ok) {

@@ -7,6 +7,8 @@
  *    INTAKE_IP_FINGERPRINT_DAYS. Nothing reads it later; the rest of the request is kept as before.
  *  - tracking_lookup_failures: failed-tracking counters keyed by a fingerprint. Rows that are no longer locked and
  *    were last touched more than TRACKING_FAILURE_DAYS ago are deleted.
+ *  - web_intakes with status REJECTED: the whole request is deleted REJECTED_REQUEST_DAYS after the rejection (owner,
+ *    27 Dec 2026). Waiting, approved, spam and duplicate requests are not touched.
  *  - customer_portal_visitor_limits (sign-in limiter) already deletes itself after 2 days (migration 20261127).
  *
  * PROPOSED periods (privacy notice v3, question Q5): to be confirmed by the owner and the legal reviewer before
@@ -17,6 +19,9 @@ import { logger } from '../utils/logger.js';
 
 export const INTAKE_IP_FINGERPRINT_DAYS = 30;
 export const TRACKING_FAILURE_DAYS = 2;
+export const REJECTED_REQUEST_DAYS = 30;
+/** At most this many in one run; the next run (ten minutes later) takes the rest. */
+const REJECTED_BATCH = 100;
 
 const daysAgo = (now: Date, days: number) => new Date(now.getTime() - days * 86_400_000).toISOString();
 
@@ -45,5 +50,50 @@ export const privacyHousekeepingService = {
       intakes: intakes.error ? null : (intakes.data?.length ?? 0),
       trackingFailures: tracking.error ? null : (tracking.data?.length ?? 0),
     };
+  },
+
+  /**
+   * Deletes rejected website requests for good, with their lines (web_intake_items goes with its request).
+   * Returns how many, or null when a step failed (then nothing was deleted; the next run tries again).
+   */
+  async purgeRejectedRequests(now = new Date()): Promise<number | null> {
+    const supabase = getSupabaseClient();
+    const before = daysAgo(now, REJECTED_REQUEST_DAYS);
+    const failed = (step: string) => {
+      logger.warn('Old rejected requests could not be deleted', { outcome: `rejected_purge_${step}_failed` });
+      return null;
+    };
+
+    // reviewed_at is the time of the rejection. Without one, "older than" is never true and the request stays.
+    const old = await supabase
+      .from('web_intakes')
+      .select('id')
+      .eq('status', 'REJECTED')
+      .lt('reviewed_at', before)
+      .order('reviewed_at', { ascending: true })
+      .limit(REJECTED_BATCH);
+    if (old.error) return failed('read');
+    const ids = ((old.data ?? []) as Array<{ id: string }>).map((r) => r.id);
+    if (!ids.length) return 0;
+
+    // A seller keeps the request it was made from; one such request would make the whole delete fail.
+    const sellers = await supabase.from('sellers').select('created_from_intake_id').in('created_from_intake_id', ids);
+    if (sellers.error) return failed('sellers');
+    const kept = new Set(((sellers.data ?? []) as Array<{ created_from_intake_id: string }>).map((r) => r.created_from_intake_id));
+    const free = ids.filter((id) => !kept.has(id));
+    if (!free.length) return 0;
+
+    // The conditions are said again, so that the delete itself never takes anything but an old rejected request.
+    const gone = await supabase
+      .from('web_intakes')
+      .delete()
+      .in('id', free)
+      .eq('status', 'REJECTED')
+      .lt('reviewed_at', before)
+      .select('id');
+    if (gone.error) return failed('delete');
+    const count = gone.data?.length ?? 0;
+    if (count) logger.info('Old rejected requests deleted', { count });
+    return count;
   },
 };

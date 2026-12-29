@@ -199,4 +199,24 @@ describe('Frontend API Client Foundation', () => {
     await expect(client.get('/api/v1/portal/my-tickets', { retries: 0 })).rejects.toThrow();
     expect(refresherMock).not.toHaveBeenCalled();
   });
+
+  it('gives the body its own time once the headers have arrived', async () => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    globalThis.fetch = vi.fn().mockImplementation(async (_url, init: RequestInit) => {
+      await wait(150);
+      const body = new ReadableStream({
+        start(controller) {
+          init.signal!.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
+          void wait(100).then(() => {
+            if (init.signal!.aborted) return;
+            controller.enqueue(new TextEncoder().encode('{"success":true,"data":1}'));
+            controller.close();
+          });
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const client = new ApiClient('http://localhost:5000');
+    await expect(client.post('/x', {}, { timeoutMs: 200 })).resolves.toBeDefined();
+  });
 });

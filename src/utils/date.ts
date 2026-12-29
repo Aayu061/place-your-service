@@ -10,6 +10,15 @@ const SHORT_WEEKDAY_FORMATTER = new Intl.DateTimeFormat('en', {
   timeZone: 'UTC',
 });
 
+/** "9:10" today, "27 Dec, 9:10" another day: when something on the phone was saved. */
+export function formatSavedTime(savedAt: number): string {
+  const at = new Date(savedAt);
+  const time = at.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23' });
+  return at.toDateString() === new Date().toDateString()
+    ? time
+    : `${at.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
 /**
  * Returns today's calendar date in Asia/Kolkata (IST) as YYYY-MM-DD.
  * Prevents off-by-one date shifts between 00:00 and 05:30 IST.

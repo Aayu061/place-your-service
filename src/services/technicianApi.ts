@@ -137,6 +137,7 @@ export interface TechExistingReportRef {
   reportNumber?: string;
   report_number?: string;
   status?: string;
+  created_at?: string;
   serviceDate?: string | null;
   service_date?: string | null;
   primaryOutcome?: string | null;
