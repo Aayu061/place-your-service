@@ -126,38 +126,81 @@ describe('I2: a job opened from the list only', () => {
     }
   });
 
-  it('with a linked unit, says the other units were not loaded', async () => {
+  it('with a linked unit, says nothing about other units: the server offers none', async () => {
     await saveJobList('tech-A', getIstTodayIso(), [job()]);
     getJob.mockRejectedValue(noNetwork());
     await openForm();
     await click('2. Check');
     expect(text()).toContain('Daikin');
-    expect(text()).toContain('Other AC units at this site were not loaded');
+    expect(text()).not.toContain('not loaded');
   });
 
-  it('a late answer fills in the unit list and leaves what was typed', async () => {
+  const unitB = { id: 'b', brand: 'Voltas', model_number: 'V', room_location: 'Hall' };
+  const choose = (id: string) => {
+    const select = container.querySelector('#rf-asset') as HTMLSelectElement;
+    expect(select, 'unit list').not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, id);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+
+  it.each([['one unit', [unit]], ['two units', [unit, unitB]]])(
+    'a late answer (%s) never picks the unit itself, and leaves what was typed',
+    async (_name, siteAssets) => {
+      await saveJobList('tech-A', getIstTodayIso(), [noUnit()]);
+      let answer!: (value: ReturnType<typeof detail>) => void;
+      getJob.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      await openForm();
+      await flush(4500);
+      type('#rf-reportNumber', 'SLIP-1');
+      await click('3. Outcome');
+      fillOutcome();
+
+      await act(async () => answer(detail({ schedule: noUnit(), siteAssets })));
+      await flush(100);
+      expect(value('#rf-workPerformed')).toBe('Capacitor changed');
+      expect(await sendFilled()).toBeUndefined();
+      // Back on the check step, where the unit is chosen.
+      expect(text()).toContain('Choose the AC unit you worked on');
+      expect(value('#rf-asset')).toBe('');
+      const id = siteAssets[siteAssets.length - 1].id;
+      choose(id);
+      await click('3. Outcome');
+      const sent = await sendFilled();
+      expect(sent!.assets).toHaveLength(1);
+      expect(sent!.assets[0]).toMatchObject({ assetId: id, diagnosisFindings: 'Compressor hums, capacitor weak' });
+      expect(sent!.manualReportNumber).toBe('SLIP-1');
+    },
+    20000,
+  );
+
+  it('a report started without the unit list asks for the unit when it is opened again', async () => {
     await saveJobList('tech-A', getIstTodayIso(), [noUnit()]);
-    let answer!: (value: ReturnType<typeof detail>) => void;
-    getJob.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    getJob.mockRejectedValue(noNetwork());
     await openForm();
-    await flush(4500);
     type('#rf-reportNumber', 'SLIP-1');
     await click('3. Outcome');
     fillOutcome();
+    await flush(1200);
+    await unmount();
 
-    await act(async () => answer(detail({ schedule: noUnit(), siteAssets: [unit] })));
-    await flush(100);
-    expect(value('#rf-workPerformed')).toBe('Capacitor changed');
-    await click('1. Serial');
-    expect(value('#rf-reportNumber')).toBe('SLIP-1');
-    await click('2. Check');
-    expect(text()).toContain('Daikin');
-    expect(text()).not.toContain('not loaded');
+    getJob.mockResolvedValue(detail({ schedule: noUnit(), siteAssets: [unit, unitB] }));
+    await openForm();
     await click('3. Outcome');
-    const sent = await sendFilled();
-    expect(sent!.assets[0]).toMatchObject({ assetId: 'a', diagnosisFindings: 'Compressor hums, capacitor weak' });
-    expect(sent!.workDescription).toBe('Capacitor changed');
+    expect(value('#rf-workPerformed')).toBe('Capacitor changed');
+    expect(await sendFilled()).toBeUndefined();
+    choose('b');
+    await click('3. Outcome');
+    expect((await sendFilled())!.assets[0].assetId).toBe('b');
   }, 20000);
+
+  it('a job opened with its unit list starts at the first unit, as before', async () => {
+    getJob.mockResolvedValue(detail({ schedule: noUnit(), siteAssets: [unit, unitB] }));
+    await openForm();
+    await click('2. Check');
+    expect(value('#rf-asset')).toBe('a');
+  });
 });
 
 describe('M1: a number another waiting report uses', () => {

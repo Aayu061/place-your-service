@@ -126,9 +126,9 @@ const barButton = {
 
 type Field =
   | 'reportNumber' | 'reportedDate' | 'startTime' | 'endTime' | 'diagnosisFindings' | 'workPerformed'
-  | 'technicianRemarks' | 'pendingItemDesc' | 'customerRep';
+  | 'technicianRemarks' | 'pendingItemDesc' | 'customerRep' | 'asset';
 interface Problem {
-  step: 1 | 3 | 4;
+  step: 1 | 2 | 3 | 4;
   field: Field;
   message: string;
   beside: string;
@@ -530,6 +530,8 @@ export function TechnicianServiceReportForm({
     };
     const stored = await load(true);
     if (cancelled) return;
+    // A draft that names no unit may have been written before the unit list was there: the technician says which.
+    if (stored && !schedule.ac_assets && resolvedAssets.length > 1) startValues.selectedAssetId = '';
     setSiteAssets(resolvedAssets);
     applyDraft(begin(startValues, stored));
     };
@@ -626,8 +628,8 @@ export function TechnicianServiceReportForm({
     };
   }, [scheduleId, load, begin, meetServerReport, applyDraft, ownerId]);
 
-  const activeAsset =
-    siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets || siteAssets[0] || null;
+  // Never the first of the list by itself: the list can arrive after the technician has written about another unit.
+  const activeAsset = siteAssets.find((a) => a.id === selectedAssetId) || job?.ac_assets || null;
 
   const unitsUnknown = Boolean(copy?.listOnly);
   const numberTaken = otherNumbers.includes(reportNumber.trim().toUpperCase());
@@ -645,6 +647,7 @@ export function TechnicianServiceReportForm({
     need(!endTime, 1, 'endTime', times, 'Choose the end time.');
     need(numberTaken, 1, 'reportNumber', 'Another report waiting on this phone already uses this number.',
       'Another report waiting on this phone already uses this number. Use a different one.');
+    need(!activeAsset && siteAssets.length > 0, 2, 'asset', 'Choose the AC unit you worked on.');
     need(Boolean(activeAsset) && diagnosisFindings.trim().length < 2, 3, 'diagnosisFindings',
       'Inspection findings & diagnosis are required (min 2 characters).');
     need(workPerformed.trim().length < 2, 3, 'workPerformed', 'Work performed description is required (min 2 characters).');
@@ -673,7 +676,7 @@ export function TechnicianServiceReportForm({
       </span>
     );
   /** "Next": stays on a step with something wrong on it. */
-  const next = (from: 1 | 3, to: 2 | 4) => {
+  const next = (from: 1 | 2 | 3, to: 2 | 3 | 4) => {
     const wrong = wrongNow.find((p) => p.step === from);
     setChecked((now) => new Set(now).add(from));
     setError(wrong?.message ?? null);
@@ -717,7 +720,7 @@ export function TechnicianServiceReportForm({
     // "Pending" details are asked for on their step only, as before.
     const wrong = problems().find((p) => p.field !== 'pendingItemDesc');
     if (wrong) {
-      setChecked(new Set([1, 3, 4]));
+      setChecked(new Set([1, 2, 3, 4]));
       setError(wrong.message);
       setStep(wrong.step);
       return;
@@ -1464,9 +1467,11 @@ export function TechnicianServiceReportForm({
                 <span style={{ fontSize: '14px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
                   Inspected AC Equipment
                 </span>
-                {siteAssets.length > 1 && (
+                {(siteAssets.length > 1 || (siteAssets.length === 1 && !activeAsset)) && (
                   <select
-                    value={selectedAssetId}
+                    {...fieldProps('asset')}
+                    aria-label="AC unit"
+                    value={activeAsset?.id ?? ''}
                     onChange={(e) => setSelectedAssetId(e.target.value)}
                     style={{
                       width: '100%',
@@ -1480,6 +1485,7 @@ export function TechnicianServiceReportForm({
                       boxSizing: 'border-box',
                     }}
                   >
+                    {!activeAsset && <option value="">Choose the AC unit</option>}
                     {siteAssets.map((asset) => (
                       <option key={asset.id} value={asset.id}>
                         {asset.asset_tag || 'Unit'} — {asset.brand} {asset.model_number} ({asset.room_location || 'Site'})
@@ -1487,6 +1493,7 @@ export function TechnicianServiceReportForm({
                     ))}
                   </select>
                 )}
+                {fieldError('asset')}
                 {activeAsset ? (
                   <>
                     <p style={{ fontSize: 'var(--text-xs)', fontWeight: 700, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
@@ -1502,12 +1509,9 @@ export function TechnicianServiceReportForm({
                   <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
                     {unitsUnknown
                       ? 'The AC unit list was not loaded. Open this job with internet to choose a unit. What you type is still sent in the report.'
-                      : 'Site-level service visit (no individual AC unit linked)'}
-                  </p>
-                )}
-                {unitsUnknown && activeAsset && (
-                  <p role="status" style={{ fontSize: '14px', color: 'var(--text-secondary)', margin: 0 }}>
-                    Other AC units at this site were not loaded.
+                      : siteAssets.length > 0
+                        ? 'Choose the AC unit you worked on.'
+                        : 'Site-level service visit (no individual AC unit linked)'}
                   </p>
                 )}
               </div>
@@ -2090,7 +2094,7 @@ export function TechnicianServiceReportForm({
                 <button
                   key={`next-${step}`}
                   type="button"
-                  onClick={() => (step === 1 ? next(1, 2) : step === 2 ? setStep(3) : next(3, 4))}
+                  onClick={() => (step === 1 ? next(1, 2) : step === 2 ? next(2, 3) : next(3, 4))}
                   style={{ ...barButton, flex: 2, backgroundColor: 'var(--color-brand)' }}
                 >
                   {step === 1 ? 'Continue to Inspection' : step === 2 ? 'Next: Outcome' : 'Next: Customer Sign'} &rarr;
