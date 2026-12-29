@@ -68,7 +68,13 @@ async function readStored(technicianId: string, scheduleId: string, serverOpened
  * changed is kept, so that the job's own values are never frozen in a draft, and a job that was only opened is
  * not saved. `apply` sets the form's fields when a draft is read late.
  */
-export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (values: ReportDraft) => void) {
+export function useReportDraft(
+  scheduleId: string,
+  fields: ReportDraft,
+  apply: (values: ReportDraft) => void,
+  /** The job has no unit of its own: the one on screen is kept with what is written about it. */
+  keepUnit = false,
+) {
   const [technicianId] = useState(() => technicianApi.getStoredTech()?.id ?? null);
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<DraftStatus>(null);
@@ -222,6 +228,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
         typed.current.add(key);
         changed = true;
       }
+      if (changed && keepUnit && fields.selectedAssetId) touched.current.add('selectedAssetId');
       // The first change since Submit is marked at once, not with the draft's delay: a try may be about to
       // post the report as it was submitted.
       if (changed && !unsubmitted.current) {
@@ -235,7 +242,7 @@ export function useReportDraft(scheduleId: string, fields: ReportDraft, apply: (
     clearTimeout(timer.current);
     if (!ready || !active.current || (handled.current && same(fields, handled.current))) return;
     timer.current = setTimeout(() => void flush(), photo ? 0 : SAVE_DELAY_MS);
-  }, [fields, ready, flush, technicianId, scheduleId]);
+  }, [fields, ready, flush, technicianId, scheduleId, keepUnit]);
 
   // The phone may close the page or the technician may leave the form before the wait is over.
   useEffect(() => {

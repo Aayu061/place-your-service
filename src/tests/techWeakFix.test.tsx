@@ -175,7 +175,7 @@ describe('I2: a job opened from the list only', () => {
     20000,
   );
 
-  it('a report started without the unit list asks for the unit when it is opened again', async () => {
+  it.each([['one unit', [unit]], ['two units', [unit, unitB]]])('a report started without the unit list asks for the unit when it is opened again (%s)', async (_name, siteAssets) => {
     await saveJobList('tech-A', getIstTodayIso(), [noUnit()]);
     getJob.mockRejectedValue(noNetwork());
     await openForm();
@@ -185,15 +185,28 @@ describe('I2: a job opened from the list only', () => {
     await flush(1200);
     await unmount();
 
-    getJob.mockResolvedValue(detail({ schedule: noUnit(), siteAssets: [unit, unitB] }));
+    getJob.mockResolvedValue(detail({ schedule: noUnit(), siteAssets }));
     await openForm();
     await click('3. Outcome');
     expect(value('#rf-workPerformed')).toBe('Capacitor changed');
     expect(await sendFilled()).toBeUndefined();
-    choose('b');
+    const id = siteAssets[siteAssets.length - 1].id;
+    choose(id);
     await click('3. Outcome');
-    expect((await sendFilled())!.assets[0].assetId).toBe('b');
+    expect((await sendFilled())!.assets[0].assetId).toBe(id);
   }, 20000);
+
+  it('the unit that was on screen while typing is still there when the report is opened again', async () => {
+    getJob.mockResolvedValue(detail({ schedule: noUnit(), siteAssets: [unit, unitB] }));
+    await openForm();
+    await click('3. Outcome');
+    fillOutcome();
+    await flush(1200);
+    await unmount();
+    await openForm();
+    await click('2. Check');
+    expect(value('#rf-asset')).toBe('a');
+  });
 
   it('a job opened with its unit list starts at the first unit, as before', async () => {
     getJob.mockResolvedValue(detail({ schedule: noUnit(), siteAssets: [unit, unitB] }));

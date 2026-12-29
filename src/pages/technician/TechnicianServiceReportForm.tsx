@@ -325,7 +325,7 @@ export function TechnicianServiceReportForm({
   }, []);
   const {
     status: draftStatus, recovered, load, begin, discard, finish, retry, startOver, submitted, touch, hasUnsubmitted,
-  } = useReportDraft(scheduleId, draftFields, applyDraft);
+  } = useReportDraft(scheduleId, draftFields, applyDraft, Boolean(job && !job.ac_assets));
 
   const leftRef = useRef(false);
   /** False once the form is closed: its late answer must not touch the draft of the one opened after it. */
@@ -531,7 +531,7 @@ export function TechnicianServiceReportForm({
     const stored = await load(true);
     if (cancelled) return;
     // A draft that names no unit may have been written before the unit list was there: the technician says which.
-    if (stored && !schedule.ac_assets && resolvedAssets.length > 1) startValues.selectedAssetId = '';
+    if (stored && !schedule.ac_assets && resolvedAssets.length > 0) startValues.selectedAssetId = '';
     setSiteAssets(resolvedAssets);
     applyDraft(begin(startValues, stored));
     };

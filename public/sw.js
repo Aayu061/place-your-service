@@ -4,7 +4,7 @@ const RELEASE = { id: 'dev', precache: ['/', '/favicon.svg', '/manifest.webmanif
 // One cache for each release: the page in it and its files always belong together.
 const SHELL_CACHE = `pys-app-shell-v3-${RELEASE.id}`;
 const MATCH = { ignoreVary: true };
-// Connected, but no data comes: the kept page is shown after this long.
+// Connected, but no data comes: a technician gets the kept page after this long. The office waits for the server.
 const PAGE_WAIT_MS = 5000;
 
 const isPage = (response) => (response.headers.get('content-type') || '').includes('text/html');
@@ -67,6 +67,8 @@ async function builtFile(request, path) {
 // The page and the rest: network first, so a new release shows at once.
 async function fromNetwork(request) {
   const isNavigation = request.mode === 'navigate';
+  const url = new URL(request.url);
+  const isTechnician = url.pathname.startsWith('/tech') || url.searchParams.get('portal') === 'tech';
   const keptCopy = async () => {
     const cache = await caches.open(SHELL_CACHE);
     return (await cache.match(request, MATCH)) || (isNavigation && (await cache.match('/', MATCH))) || null;
@@ -74,7 +76,7 @@ async function fromNetwork(request) {
   const answer = fetch(request);
   let timer;
   try {
-    if (!isNavigation) return await answer;
+    if (!isNavigation || !isTechnician) return await answer;
     const late = new Promise((resolve) => {
       timer = setTimeout(() => resolve(keptCopy().catch(() => null)), PAGE_WAIT_MS);
     });

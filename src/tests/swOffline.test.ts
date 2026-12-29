@@ -141,6 +141,12 @@ describe('I1: the service worker', () => {
       const quick = ask('/?portal=tech', { mode: 'navigate' })!.then((r) => r.text());
       await vi.advanceTimersByTimeAsync(3000);
       expect(await quick).toBe('NEW');
+
+      // An office page of an earlier release could want files that are gone, so the office waits.
+      server = () => new Promise<Response>((done) => setTimeout(() => done(html('OFFICE')), 9000));
+      const office = ask('/', { mode: 'navigate' })!.then((r) => r.text());
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(await office).toBe('OFFICE');
     } finally {
       vi.useRealTimers();
     }
