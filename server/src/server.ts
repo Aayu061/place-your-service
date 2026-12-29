@@ -12,6 +12,7 @@ import { privacyHousekeepingService } from './services/privacyHousekeeping.servi
 import { registerCustomerNotifier } from './services/notifications/customerNotifier.js';
 import { registerEssRevalidate } from './services/notifications/essRevalidate.js';
 import { registerEnquiryHandover } from './services/marketplace/enquiryHandover.js';
+import { sellerNotificationsService } from './services/marketplace/sellerNotifications.service.js';
 
 let server: Server | null = null;
 let reportEmailWorker: NodeJS.Timeout | null = null;
@@ -42,6 +43,8 @@ function startServer(): void {
       void emailOutboxService.runAmcExpiryReminders().catch((error) => logger.error('AMC expiry reminder worker failed', {
         error: error instanceof Error ? error.message : 'Unknown worker error',
       }));
+      // S14 R2.4: "your price is late" messages. Never throws; does nothing while the seller area is off.
+      void sellerNotificationsService.notifyLatePrices();
     }, 10 * 60 * 1000);
     notificationWorker.unref();
     registerCustomerNotifier();

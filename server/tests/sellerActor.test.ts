@@ -23,6 +23,8 @@ function probeApp() {
   a.get('/susp-ok', requireSellerUser({ allowSuspended: true }), (_req, res) => res.json({ ok: true }));
   // R2.2: a non-ACTIVE seller may read (GET) but never write
   a.all('/read-only', requireSellerUser({ readOnlyWhenNotActive: true }), (req, res) => res.json({ ok: true, method: req.method }));
+  // R2.4: the OWNER login only
+  a.post('/owner-only', requireSellerUser({ ownerOnly: true }), (_req, res) => res.json({ ok: true }));
   a.use(errorHandlerMiddleware);
   return a;
 }
@@ -265,6 +267,16 @@ describe('requireSellerUser', () => {
     it('without the option a suspended seller\'s GET is still refused', async () => {
       expect((await probe('/default', TOKENS.suspended)).status).toBe(403);
     });
+  });
+
+  it('ownerOnly: a MEMBER -> 403 OWNER_ONLY, an OWNER passes; checked after the status', async () => {
+    fake.db.seller_users.find((u) => u.id === 'su-2')!.must_change_password = false;
+    const member = await probe('/owner-only', TOKENS.fresh, 'post');
+    expect(member.status).toBe(403);
+    expect(member.body.error).toMatchObject({ code: 'OWNER_ONLY', message: 'Only the owner login can ask for this change.' });
+    expect((await probe('/owner-only', TOKENS.owner, 'post')).status).toBe(200);
+    fake.db.seller_users.find((u) => u.id === 'su-3')!.role = 'MEMBER';
+    expect((await probe('/owner-only', TOKENS.suspended, 'post')).body.error.message).toBe('Your seller account is suspended.');
   });
 
   it('a first-party membership -> 403 SELLER_IS_FIRST_PARTY on every kind of route', async () => {

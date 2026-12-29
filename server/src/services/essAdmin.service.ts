@@ -131,14 +131,16 @@ class EssAdminService {
       if (error) throw new Error(`Failed to count requests: ${error.message}`);
       return n ?? 0;
     };
-    const [pending, last24h, sellerInterest, products, content, enquiries] = await Promise.all([
+    const [pending, last24h, sellerInterest, products, content, enquiries, changes] = await Promise.all([
       count((q) => q.eq('status', 'PENDING_REVIEW')),
       count((q) => q.gte('created_at', since).neq('status', 'SPAM')),
       count((q) => q.eq('status', 'PENDING_REVIEW').eq('kind', 'SELLER_INTEREST')),
       supabase.from('ess_products').select('id, is_published'),
       supabase.from('site_content_blocks').select('key, draft_body, published_body'),
       enquiriesService.enquiryDueCounts(staffScope()),
+      supabase.from('seller_change_requests').select('id', { count: 'exact', head: true }).eq('status', 'PENDING'),
     ]);
+    if ((changes as any).error) throw new Error(`Failed to count change requests: ${(changes as any).error.message}`);
     if ((products as any).error) throw new Error(`Failed to count products: ${(products as any).error.message}`);
     if ((content as any).error) throw new Error(`Failed to read content: ${(content as any).error.message}`);
     const productRows = ((products as any).data ?? []) as Array<{ is_published: boolean }>;
@@ -150,6 +152,7 @@ class EssAdminService {
       products: { total: productRows.length, published: productRows.filter((p) => p.is_published !== false).length },
       content: { blocksWithUnpublishedChanges: unpublished },
       enquiries,
+      changeRequests: (changes as any).count ?? 0,
     };
   }
 

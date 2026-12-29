@@ -42,12 +42,15 @@ export interface RequireSellerUserOptions {
   readOnlyWhenNotActive?: boolean;
   /** R2.3: what a SUSPENDED seller is told on this route, in place of the usual sentence. */
   suspendedMessage?: string;
+  /** R2.4: only the OWNER login; a MEMBER is 403 OWNER_ONLY. Checked after the seller's status. */
+  ownerOnly?: boolean;
 }
 
 const EXPIRED = 'Your session has expired. Please sign in again.';
 const SUSPENDED = 'Your seller account is suspended.';
 const NOT_ACTIVE = 'Your seller account is not active.';
 const FIRST_PARTY = "ESS's own seller cannot have seller users.";
+const OWNER_ONLY = 'Only the owner login can ask for this change.';
 const READ_METHODS = new Set(['GET', 'HEAD']);
 
 /** The seller id for services always comes from the session, never from the body, query or path. */
@@ -153,6 +156,7 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
       if (seller.status !== 'ACTIVE' && !opts.allowSuspended && !readOnlyPass) {
         throw new ForbiddenError(seller.status === 'SUSPENDED' ? opts.suspendedMessage ?? SUSPENDED : NOT_ACTIVE);
       }
+      if (opts.ownerOnly && m.role !== 'OWNER') throw new AppError(403, 'OWNER_ONLY', OWNER_ONLY);
 
       req.sellerActor = {
         profileId,

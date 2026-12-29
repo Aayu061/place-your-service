@@ -246,15 +246,14 @@ describe('seller author and audit', () => {
     }
   });
 
-  it('staff writes are logged as before (no actor_kind, no seller_id)', async () => {
+  it('staff writes carry the staff actor_kind and the seller of the row written (R2.4)', async () => {
     const change = await changeDraft(asStaff);
     await listingsService.submit(asStaff, all, change.id);
     await listingsService.setStock(asStaff, all, 'a-voltas', 2);
     await listingsService.setPublished(asStaff, all, 'a-voltas', false);
     await listingsService.approve(ADMIN, change.id, revision(change.id).updated_at);
     for (const l of db.activity_logs) {
-      expect(l).not.toHaveProperty('actor_kind');
-      expect(l).not.toHaveProperty('seller_id');
+      expect(l, l.action).toMatchObject({ actor_kind: 'ESS_STAFF', seller_id: A_ID });
     }
     expect(db.activity_logs.map((l) => l.actor_profile_id)).toEqual(['ess-staff-user', 'ess-staff-user', 'ess-staff-user', 'ess-staff-user', 'admin-user']);
   });

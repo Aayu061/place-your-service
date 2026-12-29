@@ -265,6 +265,17 @@ export const sellerEnquiriesQuerySchema = z.object({
   tab: z.preprocess(blankToUndefined, z.enum(['waiting', 'sent', 'closed']).default('waiting')),
   page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
 });
+/** The seller area's activity page. Unknown keys (a sellerId) are dropped. */
+export const sellerActivityQuerySchema = z.object({
+  page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
+});
+/** The seller area's messages. Unknown keys (a sellerId) are dropped. */
+export const sellerNotificationsQuerySchema = z.object({
+  page: z.preprocess((v) => (v === undefined || v === '' ? 1 : Number(v)), z.number().int().min(1).max(10_000)),
+});
+export const notificationIdParamSchema = z.object({ id: z.string().uuid('Not a valid message id') });
+/** The messages on one page, by exact id. */
+export const sellerNotificationsReadSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(20) }).strict();
 export const enquiryLineParamSchema = z.object({ lineId: z.string().trim().min(1).max(100) });
 
 export const roleGrantSchema = z
