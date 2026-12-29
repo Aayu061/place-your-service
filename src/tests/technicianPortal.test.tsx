@@ -240,7 +240,7 @@ describe('Technician Mobile Field Portal Frontend Suite', () => {
       expect(container.textContent).toContain('Rajesh Sharma');
       expect(container.textContent).toContain('TECH-0001');
       expect(container.textContent).toContain('Extreme Sales & Services · Field Desk');
-      expect(container.textContent).toContain('On Duty · Available');
+      expect(container.textContent).toContain('Available');
       expect(container.textContent).toContain('Workspace Content');
 
       cleanup();
@@ -415,6 +415,8 @@ describe('Technician Mobile Field Portal Frontend Suite', () => {
         reportNumber: 'REP-2026-0042',
       });
 
+      // The form is only reachable signed in, and only a signed-in technician's report is sent.
+      technicianApi.setSession('token', mockTechUser);
       vi.spyOn(technicianApi, 'getJobDetail').mockResolvedValue({
         schedule: {
           ...mockJobs[0],
@@ -488,7 +490,7 @@ describe('Technician Mobile Field Portal Frontend Suite', () => {
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       });
 
-      expect(submitSpy).toHaveBeenCalledTimes(1);
+      await act(() => vi.waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1)));
       const submittedPayload = submitSpy.mock.calls[0][0];
       expect(submittedPayload.manualReportNumber).toBe('REP-2026-0042');
       expect(submittedPayload.reportedVisitDate).toBe('2026-11-15');

@@ -7,6 +7,7 @@ import {
   LogOut,
   ChevronDown,
 } from 'lucide-react';
+import '@/pages/technician/tech.css';
 import { technicianApi, TechUser } from '@/services/technicianApi';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 
@@ -17,6 +18,8 @@ export interface TechnicianLayoutProps {
   tech: TechUser | null;
   onTechChange?: (tech: TechUser) => void;
   children: React.ReactNode;
+  /** Shown in the top bar, which stays in sight. */
+  notice?: React.ReactNode;
 }
 
 export function TechnicianLayout({
@@ -26,6 +29,7 @@ export function TechnicianLayout({
   tech,
   onTechChange,
   children,
+  notice,
 }: TechnicianLayoutProps) {
   const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -51,10 +55,10 @@ export function TechnicianLayout({
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'AVAILABLE':
-        return { label: 'On Duty · Available', dotColor: '#22c55e', bgColor: 'rgba(34, 197, 94, 0.12)', textColor: '#16a34a' };
+        return { label: 'Available', dotColor: '#22c55e', bgColor: 'rgba(34, 197, 94, 0.12)', textColor: 'var(--tech-green)' };
       case 'BUSY':
       case 'ON_DUTY':
-        return { label: 'On Site · Busy', dotColor: '#f59e0b', bgColor: 'rgba(245, 158, 11, 0.12)', textColor: '#d97706' };
+        return { label: 'Busy', dotColor: '#f59e0b', bgColor: 'rgba(245, 158, 11, 0.12)', textColor: '#d97706' };
       case 'OFF_DUTY':
       default:
         return { label: 'Off Duty', dotColor: '#94a3b8', bgColor: 'rgba(148, 163, 184, 0.12)', textColor: '#64748b' };
@@ -65,6 +69,7 @@ export function TechnicianLayout({
 
   return (
     <div
+      className="tech-area"
       style={{
         minHeight: '100vh',
         backgroundColor: 'var(--bg-canvas)',
@@ -131,11 +136,14 @@ export function TechnicianLayout({
                 >
                   {tech?.name || 'Technician Desk'}
                 </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span
                   style={{
+                    whiteSpace: 'nowrap',
                     padding: '1px 6px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '10px',
+                    fontSize: '12px',
                     fontFamily: 'var(--font-mono)',
                     fontWeight: 700,
                     backgroundColor: 'rgba(168, 72, 28, 0.1)',
@@ -144,24 +152,25 @@ export function TechnicianLayout({
                 >
                   {tech?.technicianCode || 'TECH'}
                 </span>
+                <p
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--text-muted)',
+                    margin: 0,
+                    minWidth: 0,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  Extreme Sales &amp; Services · Field Desk
+                </p>
               </div>
-              <p
-                style={{
-                  fontSize: '10px',
-                  color: 'var(--text-muted)',
-                  margin: 0,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                Extreme Sales &amp; Services · Field Desk
-              </p>
             </div>
           </div>
 
           {/* Right Controls: Duty Status & Logout */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', position: 'relative', flexShrink: 0 }}>
             <button
               type="button"
               onClick={() => setIsStatusMenuOpen(!isStatusMenuOpen)}
@@ -172,7 +181,7 @@ export function TechnicianLayout({
                 gap: '6px',
                 padding: '6px 12px',
                 borderRadius: '9999px',
-                fontSize: '11px',
+                fontSize: '12px',
                 fontWeight: 600,
                 backgroundColor: statusInfo.bgColor,
                 border: `1px solid ${statusInfo.dotColor}`,
@@ -220,7 +229,7 @@ export function TechnicianLayout({
                     textAlign: 'left',
                     padding: '8px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     display: 'flex',
                     alignItems: 'center',
@@ -242,7 +251,7 @@ export function TechnicianLayout({
                     textAlign: 'left',
                     padding: '8px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     display: 'flex',
                     alignItems: 'center',
@@ -264,7 +273,7 @@ export function TechnicianLayout({
                     textAlign: 'left',
                     padding: '8px 10px',
                     borderRadius: 'var(--radius-sm)',
-                    fontSize: '11px',
+                    fontSize: '14px',
                     fontWeight: 600,
                     display: 'flex',
                     alignItems: 'center',
@@ -286,6 +295,7 @@ export function TechnicianLayout({
               onClick={onLogout}
               title="Sign Out"
               style={{
+                minWidth: '44px',
                 padding: '6px',
                 background: 'none',
                 border: 'none',
@@ -301,6 +311,7 @@ export function TechnicianLayout({
             </button>
           </div>
         </div>
+        {notice}
       </header>
 
       {/* Main Field Workspace */}
@@ -328,7 +339,9 @@ export function TechnicianLayout({
           zIndex: 30,
           backgroundColor: 'var(--bg-surface)',
           borderTop: '1px solid var(--border-default)',
-          padding: '6px 16px',
+          height: 'var(--tech-nav-height)',
+          boxSizing: 'border-box',
+          padding: '4px 16px',
           boxShadow: 'var(--shadow-md)',
         }}
       >
@@ -351,7 +364,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'jobs' ? 700 : 500,
               color: activeTab === 'jobs' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'jobs' ? 'rgba(168, 72, 28, 0.08)' : 'none',
@@ -374,7 +387,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'analytics' ? 700 : 500,
               color: activeTab === 'analytics' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'analytics' ? 'rgba(168, 72, 28, 0.08)' : 'none',
@@ -397,7 +410,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'completed' ? 700 : 500,
               color: activeTab === 'completed' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'completed' ? 'rgba(168, 72, 28, 0.08)' : 'none',
@@ -420,7 +433,7 @@ export function TechnicianLayout({
               gap: '2px',
               padding: '6px 12px',
               borderRadius: 'var(--radius-md)',
-              fontSize: '10px',
+              fontSize: '14px',
               fontWeight: activeTab === 'profile' ? 700 : 500,
               color: activeTab === 'profile' ? 'var(--color-brand)' : 'var(--text-muted)',
               background: activeTab === 'profile' ? 'rgba(168, 72, 28, 0.08)' : 'none',

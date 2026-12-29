@@ -1,7 +1,8 @@
 import { afterEach } from 'vitest';
 
 afterEach(() => {
-  window.history.replaceState({}, '', '/');
+  // A test of the service worker runs without a window.
+  if (typeof window !== 'undefined') window.history.replaceState({}, '', '/');
 });
 
 /**

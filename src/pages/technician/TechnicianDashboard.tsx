@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Calendar,
   Clock,
@@ -15,9 +15,12 @@ import {
   Eye,
 } from 'lucide-react';
 import { technicianApi, TechJob } from '@/services/technicianApi';
-import { getApiErrorMessage } from '@/services/api/client';
+import { ApiError, getApiErrorMessage } from '@/services/api/client';
 import { getBreakdownCategoryLabel, getPlannedServiceTypeLabel } from '@/domain/breakdownTypes';
-import { getIstTodayIso } from '@/utils/date';
+import { formatSavedTime, getIstTodayIso } from '@/utils/date';
+import { clearSavedJobs, noteJobStatus, readJobList, saveJobList } from '@/utils/savedJobs';
+import { useConnection } from './useConnection';
+import { mainButton } from './reportStyles';
 
 export interface TechnicianDashboardProps {
   onStartReport: (scheduleId: string) => void;
@@ -35,16 +38,53 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
     getIstTodayIso()
   );
 
+  /** When the jobs on screen are the copy kept on the phone: the time it was saved. */
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const asked = useRef(0);
+
   const loadJobs = useCallback(async (dateStr: string, withOverdue: boolean) => {
-    try {
-      setIsLoading(true);
-      setError(null);
-      const data = await technicianApi.getJobs(withOverdue ? undefined : dateStr, withOverdue);
-      setJobs(data);
-    } catch (err: unknown) {
-      setError(getApiErrorMessage(err, 'Failed to load dispatch queue.'));
-    } finally {
+    const mine = ++asked.current;
+    const techId = technicianApi.getStoredTech()?.id;
+    // With overdue jobs the list is today's and older ones. Only today's are kept.
+    const day = withOverdue ? getIstTodayIso() : dateStr;
+    const copy = techId ? readJobList(techId, day) : Promise.resolve(null);
+    let answered = false;
+    const show = (saved: { jobs: TechJob[]; savedAt: number }) => {
+      setJobs(saved.jobs);
+      setSavedAt(saved.savedAt);
+    };
+    setIsLoading(true);
+    setError(null);
+    setSavedAt(null);
+    // On a weak line the copy is there to work with while the server is asked.
+    void copy.then((saved) => {
+      if (mine !== asked.current || answered || !saved) return;
+      show(saved);
       setIsLoading(false);
+    });
+    try {
+      const data = await technicianApi.getJobs(withOverdue ? undefined : dateStr, withOverdue);
+      answered = true;
+      if (mine !== asked.current) return;
+      setJobs(data);
+      setSavedAt(null);
+      if (techId) void saveJobList(techId, day, data);
+    } catch (err: unknown) {
+      answered = true;
+      // A refusal is an answer: the copy is only for when the server gives none.
+      const refused = err instanceof ApiError && err.statusCode >= 400 && err.statusCode < 500
+        && ![408, 429].includes(err.statusCode);
+      if (err instanceof ApiError && err.statusCode === 401) void clearSavedJobs();
+      if (refused) setSavedAt(null);
+      const saved = refused ? null : await copy;
+      if (mine !== asked.current) return;
+      if (saved) show(saved);
+      else {
+        setJobs([]);
+        setError(getApiErrorMessage(err, 'Failed to load dispatch queue.'));
+      }
+    } finally {
+      if (mine === asked.current) setIsLoading(false);
     }
   }, []);
 
@@ -52,11 +92,28 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
     loadJobs(selectedDate, includeOverdue);
   }, [loadJobs, selectedDate, includeOverdue]);
 
+  // The copy on screen is replaced as soon as the server answers again.
+  const connected = useConnection();
+  useEffect(() => {
+    if (savedAt === null) return;
+    const again = () => void loadJobs(selectedDate, includeOverdue);
+    window.addEventListener('online', again);
+    return () => window.removeEventListener('online', again);
+  }, [savedAt, loadJobs, selectedDate, includeOverdue]);
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const returned = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (returned && savedAt !== null) void loadJobs(selectedDate, includeOverdue);
+  }, [connected, savedAt, loadJobs, selectedDate, includeOverdue]);
+
   const handleUpdateStatus = async (scheduleId: string, newStatus: string) => {
     try {
       setActionError(null);
       setUpdatingJobId(scheduleId);
       await technicianApi.updateJobStatus(scheduleId, newStatus);
+      const techId = technicianApi.getStoredTech()?.id;
+      if (techId) void noteJobStatus(techId, scheduleId, newStatus);
       setJobs((prev) =>
         prev.map((j) => (j.id === scheduleId ? { ...j, status: newStatus } : j))
       );
@@ -80,7 +137,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'COMPLETED':
-        return { label: 'Completed', bg: 'rgba(34, 197, 94, 0.12)', text: '#16a34a', border: 'rgba(34, 197, 94, 0.25)' };
+        return { label: 'Completed', bg: 'rgba(34, 197, 94, 0.12)', text: 'var(--tech-green)', border: 'rgba(34, 197, 94, 0.25)' };
       case 'IN_PROGRESS':
         return { label: 'Working On-Site', bg: 'rgba(245, 158, 11, 0.15)', text: '#b45309', border: 'rgba(245, 158, 11, 0.3)' };
       case 'EN_ROUTE':
@@ -126,6 +183,8 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
             onClick={() => loadJobs(selectedDate, includeOverdue)}
             title="Refresh Queue"
             style={{
+              minWidth: '44px',
+              minHeight: '44px',
               padding: '8px',
               backgroundColor: 'var(--bg-surface-subtle)',
               border: '1px solid var(--border-default)',
@@ -152,7 +211,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
               textAlign: 'center',
             }}
           >
-            <span style={{ fontSize: '10px', textTransform: 'uppercase', fontWeight: 700, color: 'var(--text-muted)' }}>
+            <span style={{ fontSize: '14px', textTransform: 'uppercase', fontWeight: 700, color: 'var(--text-muted)' }}>
               Assigned
             </span>
             <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--text-primary)', margin: '2px 0 0 0' }}>
@@ -168,7 +227,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
               textAlign: 'center',
             }}
           >
-            <span style={{ fontSize: '10px', textTransform: 'uppercase', fontWeight: 700, color: inProgressCount > 0 ? '#2563eb' : 'var(--text-muted)' }}>
+            <span style={{ fontSize: '14px', textTransform: 'uppercase', fontWeight: 700, color: inProgressCount > 0 ? '#2563eb' : 'var(--text-muted)' }}>
               In Progress
             </span>
             <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: inProgressCount > 0 ? '#2563eb' : 'var(--text-primary)', margin: '2px 0 0 0' }}>
@@ -184,10 +243,10 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
               textAlign: 'center',
             }}
           >
-            <span style={{ fontSize: '10px', textTransform: 'uppercase', fontWeight: 700, color: 'var(--color-success-text, #16a34a)' }}>
+            <span style={{ fontSize: '14px', textTransform: 'uppercase', fontWeight: 700, color: 'var(--color-success-text, var(--tech-green))' }}>
               Done
             </span>
-            <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--color-success-text, #16a34a)', margin: '2px 0 0 0' }}>
+            <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--color-success-text, var(--tech-green))', margin: '2px 0 0 0' }}>
               {completedCount}
             </p>
           </div>
@@ -210,7 +269,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
               border: includeOverdue ? '1px solid var(--color-brand)' : '1px solid var(--border-default)',
               backgroundColor: includeOverdue ? 'var(--color-brand-soft)' : 'var(--bg-surface)',
               color: includeOverdue ? 'var(--color-brand)' : 'var(--text-secondary)',
-              fontSize: '11px',
+              fontSize: '14px',
               fontWeight: 700,
               cursor: 'pointer',
             }}
@@ -242,7 +301,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                   border: 'none',
                   background: 'transparent',
                   color: 'var(--text-primary)',
-                  fontSize: '11px',
+                  fontSize: '14px',
                   fontWeight: 600,
                   outline: 'none',
                   fontFamily: 'inherit',
@@ -253,6 +312,13 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
           )}
         </div>
       </div>
+
+      {savedAt !== null && (
+        <div role="status" style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+          Saved on this phone. Last updated {formatSavedTime(savedAt)}.
+          {includeOverdue && ' Older jobs show only with internet.'}
+        </div>
+      )}
 
       {actionError && (
         <div
@@ -429,7 +495,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         style={{
                           padding: '2px 8px',
                           borderRadius: 'var(--radius-sm)',
-                          fontSize: '10px',
+                          fontSize: '14px',
                           fontWeight: 700,
                           backgroundColor: 'rgba(168, 85, 247, 0.1)',
                           color: '#9333ea',
@@ -443,7 +509,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         style={{
                           padding: '2px 8px',
                           borderRadius: 'var(--radius-sm)',
-                          fontSize: '10px',
+                          fontSize: '14px',
                           fontWeight: 700,
                           backgroundColor: 'rgba(239, 68, 68, 0.1)',
                           color: '#dc2626',
@@ -459,7 +525,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         style={{
                           padding: '2px 8px',
                           borderRadius: 'var(--radius-sm)',
-                          fontSize: '10px',
+                          fontSize: '14px',
                           fontWeight: 700,
                           backgroundColor: 'rgba(217, 119, 6, 0.1)',
                           color: '#b45309',
@@ -476,7 +542,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                     style={{
                       padding: '2px 8px',
                       borderRadius: 'var(--radius-sm)',
-                      fontSize: '10px',
+                      fontSize: '14px',
                       fontWeight: 700,
                       backgroundColor: badge.bg,
                       color: badge.text,
@@ -536,7 +602,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         {job.ac_assets.room_location ? ` (${job.ac_assets.room_location})` : ''}
                       </span>
                       {job.ac_assets.tonnage ? (
-                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>· {job.ac_assets.tonnage}T</span>
+                        <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>· {job.ac_assets.tonnage}T</span>
                       ) : null}
                     </div>
                   )}
@@ -545,7 +611,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                   {job.service_requests?.description && (
                     <div
                       style={{
-                        fontSize: '11px',
+                        fontSize: '14px',
                         color: '#92400e',
                         backgroundColor: 'rgba(245, 158, 11, 0.08)',
                         padding: '6px 10px',
@@ -560,7 +626,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
 
                   {/* Planned Service Type */}
                   {job.planned_service_type && (
-                    <div style={{ fontSize: '11px', color: 'var(--color-primary-700)', fontWeight: 600, marginTop: '2px' }}>
+                    <div style={{ fontSize: '14px', color: 'var(--color-primary-700)', fontWeight: 600, marginTop: '2px' }}>
                       📋 Planned Scope: {getPlannedServiceTypeLabel(job.planned_service_type)}
                     </div>
                   )}
@@ -574,7 +640,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                       backgroundColor: 'var(--bg-surface-subtle)',
                       borderRadius: 'var(--radius-md)',
                       padding: '6px 10px',
-                      fontSize: '10px',
+                      fontSize: '14px',
                       fontWeight: 600,
                       marginTop: '6px',
                     }}
@@ -598,7 +664,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                             display: 'flex',
                             alignItems: 'center',
                             gap: '3px',
-                            color: isCurrent ? 'var(--color-brand)' : isPast ? '#16a34a' : 'var(--text-muted)',
+                            color: isCurrent ? 'var(--color-brand)' : isPast ? 'var(--tech-green)' : 'var(--text-muted)',
                             fontWeight: isCurrent ? 700 : isPast ? 600 : 500,
                           }}
                         >
@@ -616,6 +682,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                     paddingTop: 'var(--space-3)',
                     borderTop: '1px solid var(--border-default)',
                     display: 'flex',
+                    flexWrap: 'wrap',
                     alignItems: 'center',
                     gap: '8px',
                   }}
@@ -630,12 +697,12 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         borderRadius: 'var(--radius-md)',
                         backgroundColor: 'var(--bg-surface-subtle)',
                         border: '1px solid var(--border-default)',
-                        color: '#16a34a',
+                        color: 'var(--tech-green)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         textDecoration: 'none',
-                        minWidth: '40px',
+                        minWidth: '44px',
                       }}
                     >
                       <Phone size={16} />
@@ -658,12 +725,12 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         borderRadius: 'var(--radius-md)',
                         backgroundColor: 'rgba(34, 197, 94, 0.08)',
                         border: '1px solid rgba(34, 197, 94, 0.25)',
-                        color: '#16a34a',
+                        color: 'var(--tech-green)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         textDecoration: 'none',
-                        minWidth: '40px',
+                        minWidth: '44px',
                       }}
                     >
                       <MessageSquare size={16} />
@@ -686,7 +753,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                       alignItems: 'center',
                       justifyContent: 'center',
                       textDecoration: 'none',
-                      minWidth: '40px',
+                      minWidth: '44px',
                     }}
                   >
                     <Navigation size={16} />
@@ -705,7 +772,6 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         border: '1px solid var(--border-default)',
                         color: 'var(--text-primary)',
                         fontWeight: 700,
-                        fontSize: 'var(--text-xs)',
                         cursor: 'pointer',
                         display: 'flex',
                         alignItems: 'center',
@@ -713,7 +779,8 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         gap: '6px',
                         boxShadow: 'var(--shadow-xs)',
                         whiteSpace: 'nowrap',
-                      }}
+                            ...mainButton,
+                          }}
                     >
                       <Eye size={16} style={{ color: 'var(--color-brand)' }} />
                       <span>View Report {filedReportNumber ? `(#${filedReportNumber})` : ''}</span>
@@ -726,7 +793,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                         borderRadius: 'var(--radius-md)',
                         backgroundColor: 'var(--color-success-bg, rgba(34, 197, 94, 0.1))',
                         border: '1px solid var(--color-success-border, rgba(34, 197, 94, 0.2))',
-                        color: 'var(--color-success-text, #16a34a)',
+                        color: 'var(--color-success-text, var(--tech-green))',
                         fontWeight: 700,
                         fontSize: 'var(--text-xs)',
                         display: 'flex',
@@ -739,7 +806,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                       <span>Service Completed</span>
                     </div>
                   ) : (
-                    <div style={{ display: 'flex', flex: 1, gap: '6px' }}>
+                    <div style={{ display: 'flex', flex: '1 1 260px', flexWrap: 'wrap', gap: '6px' }}>
                       {/* Progressive quick button for status advancement */}
                       {job.status === 'EN_ROUTE' ? (
                         <button
@@ -752,7 +819,6 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                             backgroundColor: '#2563eb',
                             color: '#ffffff',
                             fontWeight: 700,
-                            fontSize: 'var(--text-xs)',
                             border: 'none',
                             cursor: isUpdating ? 'not-allowed' : 'pointer',
                             display: 'flex',
@@ -760,6 +826,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                             justifyContent: 'center',
                             gap: '5px',
                             whiteSpace: 'nowrap',
+                            ...mainButton,
                           }}
                         >
                           <MapPin size={15} />
@@ -777,13 +844,13 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                             border: '1px solid var(--border-default)',
                             color: 'var(--text-primary)',
                             fontWeight: 700,
-                            fontSize: 'var(--text-xs)',
                             cursor: isUpdating ? 'not-allowed' : 'pointer',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
                             gap: '5px',
                             whiteSpace: 'nowrap',
+                            ...mainButton,
                           }}
                         >
                           <Car size={15} />
@@ -802,7 +869,6 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                           backgroundColor: 'var(--color-brand)',
                           color: '#ffffff',
                           fontWeight: 700,
-                          fontSize: 'var(--text-xs)',
                           border: 'none',
                           cursor: 'pointer',
                           display: 'flex',
@@ -811,7 +877,8 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                           gap: '6px',
                           boxShadow: 'var(--shadow-xs)',
                           whiteSpace: 'nowrap',
-                        }}
+                            ...mainButton,
+                          }}
                       >
                         <FileText size={16} />
                         <span>Start &amp; Fill Report</span>

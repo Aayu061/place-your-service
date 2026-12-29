@@ -182,28 +182,28 @@ export function TechnicianAnalytics() {
             {/* 4 Metrics Grid */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', marginTop: '4px' }}>
               <div style={{ textAlign: 'center', padding: '8px', backgroundColor: 'var(--bg-surface-subtle)', borderRadius: 'var(--radius-md)' }}>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Assigned</span>
+                <span style={{ fontSize: '14px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Assigned</span>
                 <p style={{ fontSize: 'var(--text-base)', fontWeight: 800, margin: '2px 0 0 0', color: 'var(--text-primary)' }}>
                   {analytics.today.totalAssigned}
                 </p>
               </div>
 
               <div style={{ textAlign: 'center', padding: '8px', backgroundColor: 'rgba(34, 197, 94, 0.08)', borderRadius: 'var(--radius-md)', border: '1px solid rgba(34, 197, 94, 0.2)' }}>
-                <span style={{ fontSize: '10px', color: '#16a34a', textTransform: 'uppercase', fontWeight: 600 }}>Done</span>
-                <p style={{ fontSize: 'var(--text-base)', fontWeight: 800, margin: '2px 0 0 0', color: '#16a34a' }}>
+                <span style={{ fontSize: '14px', color: 'var(--tech-green)', textTransform: 'uppercase', fontWeight: 600 }}>Done</span>
+                <p style={{ fontSize: 'var(--text-base)', fontWeight: 800, margin: '2px 0 0 0', color: 'var(--tech-green)' }}>
                   {analytics.today.completed}
                 </p>
               </div>
 
               <div style={{ textAlign: 'center', padding: '8px', backgroundColor: 'rgba(37, 99, 235, 0.08)', borderRadius: 'var(--radius-md)', border: '1px solid rgba(37, 99, 235, 0.2)' }}>
-                <span style={{ fontSize: '10px', color: '#2563eb', textTransform: 'uppercase', fontWeight: 600 }}>Active</span>
+                <span style={{ fontSize: '14px', color: '#2563eb', textTransform: 'uppercase', fontWeight: 600 }}>Active</span>
                 <p style={{ fontSize: 'var(--text-base)', fontWeight: 800, margin: '2px 0 0 0', color: '#2563eb' }}>
                   {analytics.today.inProgress}
                 </p>
               </div>
 
               <div style={{ textAlign: 'center', padding: '8px', backgroundColor: 'rgba(245, 158, 11, 0.08)', borderRadius: 'var(--radius-md)', border: '1px solid rgba(245, 158, 11, 0.2)' }}>
-                <span style={{ fontSize: '10px', color: '#b45309', textTransform: 'uppercase', fontWeight: 600 }}>Left</span>
+                <span style={{ fontSize: '14px', color: '#b45309', textTransform: 'uppercase', fontWeight: 600 }}>Left</span>
                 <p style={{ fontSize: 'var(--text-base)', fontWeight: 800, margin: '2px 0 0 0', color: '#b45309' }}>
                   {analytics.today.pending}
                 </p>
@@ -227,12 +227,12 @@ export function TechnicianAnalytics() {
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
                 <Clock size={14} />
-                <span style={{ fontSize: '11px', fontWeight: 600 }}>Avg Visit Duration</span>
+                <span style={{ fontSize: '14px', fontWeight: 600 }}>Avg Visit Duration</span>
               </div>
               <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--text-primary)', margin: '4px 0 0 0' }}>
                 {analytics.weekly.avgDurationMinutes} <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-muted)' }}>mins</span>
               </p>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Based on start/end timestamps</span>
+              <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Based on start/end timestamps</span>
             </div>
 
             <div
@@ -249,12 +249,12 @@ export function TechnicianAnalytics() {
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
                 <FileCheck size={14} />
-                <span style={{ fontSize: '11px', fontWeight: 600 }}>Customer Sign-Off</span>
+                <span style={{ fontSize: '14px', fontWeight: 600 }}>Customer Sign-Off</span>
               </div>
-              <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: '#16a34a', margin: '4px 0 0 0' }}>
+              <p style={{ fontSize: 'var(--text-lg)', fontWeight: 800, color: 'var(--tech-green)', margin: '4px 0 0 0' }}>
                 {analytics.weekly.customerSignOffRatePercent}%
               </p>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Signed digital reports</span>
+              <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Signed digital reports</span>
             </div>
           </div>
 
@@ -287,14 +287,14 @@ export function TechnicianAnalytics() {
                   border: '1px solid rgba(168, 85, 247, 0.25)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#9333ea', fontSize: '11px', fontWeight: 700 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#9333ea', fontSize: '14px', fontWeight: 700 }}>
                   <ShieldCheck size={14} />
                   <span>AMC Preventive</span>
                 </div>
                 <p style={{ fontSize: 'var(--text-xl)', fontWeight: 800, color: '#9333ea', margin: '6px 0 0 0' }}>
                   {analytics.weekly.amcCompleted}
                 </p>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Scheduled PM inspections</span>
+                <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Scheduled PM inspections</span>
               </div>
 
               <div
@@ -305,14 +305,14 @@ export function TechnicianAnalytics() {
                   border: '1px solid rgba(239, 68, 68, 0.25)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#dc2626', fontSize: '11px', fontWeight: 700 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#dc2626', fontSize: '14px', fontWeight: 700 }}>
                   <Wrench size={14} />
                   <span>Breakdown Calls</span>
                 </div>
                 <p style={{ fontSize: 'var(--text-xl)', fontWeight: 800, color: '#dc2626', margin: '6px 0 0 0' }}>
                   {analytics.weekly.breakdownCompleted}
                 </p>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Emergency repair requests</span>
+                <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Emergency repair requests</span>
               </div>
             </div>
           </div>
@@ -337,7 +337,7 @@ export function TechnicianAnalytics() {
                   7-Day Completed Visits Trend
                 </span>
               </div>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+              <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
                 Total: {analytics.weekly.totalCompleted} visits
               </span>
             </div>
@@ -369,7 +369,7 @@ export function TechnicianAnalytics() {
                       justifyContent: 'flex-end',
                     }}
                   >
-                    <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)' }}>
                       {day.totalCompleted}
                     </span>
 
@@ -385,7 +385,7 @@ export function TechnicianAnalytics() {
                       title={`${day.date}: ${day.totalCompleted} jobs (${day.amcCount} AMC, ${day.breakdownCount} Breakdown)`}
                     />
 
-                    <span style={{ fontSize: '10px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-secondary)' }}>
                       {day.dayName}
                     </span>
                   </div>

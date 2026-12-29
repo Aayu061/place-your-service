@@ -467,10 +467,11 @@ class IntakeService {
     return data ? { intakeNumber: data.intake_number, trackingCode: data.tracking_code, status: data.status } : null;
   }
 
-  async list(query: ListIntakesQuery): Promise<{ items: IntakeDto[]; total: number; page: number; pageSize: number }> {
+  async list(query: ListIntakesQuery & { hideRejected?: '1' }): Promise<{ items: IntakeDto[]; total: number; page: number; pageSize: number }> {
     const { page, pageSize } = query;
     let q: any = getSupabaseClient().from('web_intakes').select(INTAKE_SELECT, { count: 'exact' });
     if (query.status) q = q.eq('status', query.status);
+    else if (query.hideRejected) q = q.neq('status', 'REJECTED');
     if (query.kind) q = q.eq('kind', query.kind);
     if (query.search) {
       const term = sanitizePostgrestFilterTerm(query.search);

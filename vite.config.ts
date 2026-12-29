@@ -2,10 +2,11 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { swRelease } from './vite.swPlugin';
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), swRelease()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
