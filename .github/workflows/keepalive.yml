@@ -70,7 +70,7 @@ jobs:
             answer=$(curl -s -w "\n%{http_code}" --max-time 30 "${API_URL}/api/v1/health/alerts" || true)
             code=$(echo "$answer" | tail -n 1)
             if [ "$code" = "503" ]; then
-              echo "::error title=PYS needs a look::Open Server and Database in PYS. Alerts: $(echo "$answer" | head -n 1 | tr -cd 'A-Z_, ')"
+              echo "::error title=PYS needs a look::Open Server and Database in PYS. Alerts: $(echo "$answer" | head -n 1 | grep -oE '[A-Z_]{6,}' | tr '\n' ' ')"
               failed=1
             else
               echo "ALERTS check answered $code"
