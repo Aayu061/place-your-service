@@ -60,7 +60,22 @@ jobs:
             return 1
           }
           failed=0
-          check "PYS API (ready)" "${API_URL}/api/v1/health/ready" || failed=1
+          # PYS sleeps on purpose from 01:30 to 06:30 IST (free plan): no alarm between 20:00 and 01:00 UTC.
+          hour=$(date -u +%H)
+          if [ "$hour" -ge 20 ] || [ "$hour" = "00" ]; then
+            echo "SKIP PYS API: it sleeps at this hour"
+          else
+            check "PYS API (ready)" "${API_URL}/api/v1/health/ready" || failed=1
+            # Slow answers, server errors or stuck emails. 404: this PYS version does not have the address yet.
+            answer=$(curl -s -w "\n%{http_code}" --max-time 30 "${API_URL}/api/v1/health/alerts" || true)
+            code=$(echo "$answer" | tail -n 1)
+            if [ "$code" = "503" ]; then
+              echo "::error title=PYS needs a look::Open Server and Database in PYS. Alerts: $(echo "$answer" | head -n 1 | tr -cd 'A-Z_, ')"
+              failed=1
+            else
+              echo "ALERTS check answered $code"
+            fi
+          fi
           check "ESS website home" "${ESS_URL}/" || failed=1
           check "ESS website health" "${ESS_URL}/api/health" || failed=1
           exit $failed

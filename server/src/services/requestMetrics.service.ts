@@ -4,6 +4,8 @@ import { logger } from '../utils/logger.js';
 const WINDOW_MINUTES = 15;
 const WINDOW_MS = WINDOW_MINUTES * 60_000;
 const HOUR_MS = 60 * 60_000;
+/** The GitHub check that emails the owner runs only every 4 to 8 hours, so an alert stays visible longer than that. */
+const ALERT_VISIBLE_MS = 12 * HOUR_MS;
 const MAX_SAMPLES = 1000;
 const MIN_REQUESTS = 20;
 const SLOW_P95_MS = 2000;
@@ -84,9 +86,9 @@ export class RequestMetricsService {
     }
   }
 
-  /** The alerts seen in the last hour: names only. */
+  /** The alerts seen in the last 12 hours: names only. */
   activeAlerts(now = new Date()): RequestAlert[] {
-    return [...this.lastSeen].filter(([, at]) => now.getTime() - at < HOUR_MS).map(([name]) => name).sort();
+    return [...this.lastSeen].filter(([, at]) => now.getTime() - at < ALERT_VISIBLE_MS).map(([name]) => name).sort();
   }
 
   private raise(name: RequestAlert, r: RouteLatency, time: number): void {
