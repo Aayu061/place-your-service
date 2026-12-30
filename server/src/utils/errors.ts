@@ -37,6 +37,13 @@ export class ForbiddenError extends AppError {
   }
 }
 
+/** 403 with its own code: the password was right, the code from the authenticator app is still missing. */
+export class SecondStepRequiredError extends AppError {
+  constructor() {
+    super(403, 'SECOND_STEP_REQUIRED', 'Please enter the code from your authenticator app.');
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = 'Resource not found', details?: unknown) {
     super(404, 'NOT_FOUND', message, details);

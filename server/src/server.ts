@@ -1,3 +1,4 @@
+import { isSecondStepRequired } from './utils/secondStep.js';
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './utils/logger.js';
@@ -29,6 +30,7 @@ function startServer(): void {
     logger.info(`Place Your Service API server started`, {
       port,
       environment: env.NODE_ENV,
+      staffSecondStep: isSecondStepRequired() ? 'on' : 'off',
       pid: process.pid,
     });
     reportEmailWorker = startReportEmailDeliveryWorker();

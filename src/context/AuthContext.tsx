@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Session } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/services/supabase';
-import { apiClient, ApiError } from '@/services/api/client';
+import { apiClient, ApiError, SECOND_STEP_REQUIRED } from '@/services/api/client';
 import { UserProfile, UserRole } from '@/domain/types';
 import { AuthContext } from './authContextDef';
 
@@ -19,11 +19,15 @@ interface MeApiResponse {
   };
 }
 
+/** The session is good, only the code is missing: it must not be signed out. */
+const needsCode = (err: unknown) => err instanceof ApiError && err.code === SECOND_STEP_REQUIRED;
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [secondStepRequired, setSecondStepRequired] = useState(false);
 
   /**
    * Resolves server-verified user profile & role via the Express backend.
@@ -49,6 +53,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return null;
     } catch (err) {
+      if (needsCode(err)) throw err;
       if (err instanceof ApiError) {
         if (err.statusCode === 403) {
           throw new Error('Account is inactive. Please contact the system administrator.');
@@ -70,6 +75,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let isMounted = true;
     const supabase = getSupabaseClient();
 
+    apiClient.setSecondStepHandler(() => {
+      if (!isMounted) return;
+      setUser(null);
+      setSecondStepRequired(true);
+    });
     apiClient.setTokenRefresher(
       supabase
         ? async () => {
@@ -77,13 +87,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               const { data, error: refreshErr } = await supabase.auth.refreshSession();
               if (refreshErr || !data.session?.access_token) {
                 // If refresh failed (e.g. invalid grant / 400), clean up dead storage
-                await supabase.auth.signOut().catch(() => {});
+                await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
                 return null;
               }
               if (isMounted) setSession(data.session);
               return data.session.access_token;
             } catch {
-              await supabase.auth.signOut().catch(() => {});
+              await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
               return null;
             }
           }
@@ -114,8 +124,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const profile = await fetchUserProfile();
             if (isMounted) setUser(profile);
           } catch (profileErr) {
+            if (needsCode(profileErr)) return; // the handler above shows the code screen
             // If inactive or unauthorized, cleanly sign out
-            await supabase.auth.signOut();
+            await supabase.auth.signOut({ scope: 'local' });
             apiClient.setAuthToken(null);
             if (isMounted) {
               setSession(null);
@@ -133,7 +144,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err) {
         console.warn('[AuthContext] Session restoration error:', err);
         // Cleanly purge invalid or revoked session from storage
-        await supabase.auth.signOut().catch(() => {});
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
         apiClient.setAuthToken(null);
         if (isMounted) {
           setSession(null);
@@ -155,11 +166,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           apiClient.setAuthToken(null);
           setSession(null);
           setUser(null);
+          setSecondStepRequired(false);
           setIsLoading(false);
           return;
         }
 
-        if (event === 'TOKEN_REFRESHED' && currentSession) {
+        // MFA_CHALLENGE_VERIFIED: the code was given, here or in another tab
+        if ((event === 'TOKEN_REFRESHED' || event === 'MFA_CHALLENGE_VERIFIED') && currentSession) {
           apiClient.setAuthToken(currentSession.access_token);
           setSession(currentSession);
         }
@@ -169,6 +182,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       isMounted = false;
       apiClient.setTokenRefresher(null);
+      apiClient.setSecondStepHandler(null);
       authListener?.subscription?.unsubscribe();
     };
   }, [fetchUserProfile]);
@@ -218,8 +232,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsLoading(false);
         return { success: true };
       } catch (err) {
+        if (needsCode(err)) {
+          setIsLoading(false);
+          return { success: true };
+        }
         // If inactive or unauthorized, terminate the Supabase session immediately.
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
         apiClient.setAuthToken(null);
         setSession(null);
         setUser(null);
@@ -258,9 +276,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       apiClient.setAuthToken(null);
       setSession(null);
       setUser(null);
+      setSecondStepRequired(false);
       setError(null);
       setIsLoading(false);
     }
+  };
+
+  const finishSecondStep = async (): Promise<void> => {
+    const profile = await fetchUserProfile();
+    if (!profile) throw new Error('Please sign out and sign in again.');
+    setUser(profile);
+    setSecondStepRequired(false);
   };
 
   const refreshUser = async (): Promise<void> => {
@@ -285,6 +311,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         logout,
         clearError,
         refreshUser,
+        secondStepRequired,
+        finishSecondStep,
       }}
     >
       {children}

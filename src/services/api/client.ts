@@ -39,6 +39,8 @@ export function getApiErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+export const SECOND_STEP_REQUIRED = 'SECOND_STEP_REQUIRED';
+
 const DEFAULT_TIMEOUT_MS = 60000;
 
 function isTestRuntime(): boolean {
@@ -57,6 +59,7 @@ export class ApiClient {
   private baseUrl: string;
   private authToken: string | null = null;
   private tokenRefresher: (() => Promise<string | null>) | null = null;
+  private secondStepHandler: (() => void) | null = null;
   private refreshPromise: Promise<string | null> | null = null;
   private warmingListeners = new Set<(isWarming: boolean) => void>();
 
@@ -111,6 +114,11 @@ export class ApiClient {
 
   public setTokenRefresher(refresher: (() => Promise<string | null>) | null): void {
     this.tokenRefresher = refresher;
+  }
+
+  /** Called when the server refuses a request because the code from the authenticator app is missing. */
+  public setSecondStepHandler(handler: (() => void) | null): void {
+    this.secondStepHandler = handler;
   }
 
   private async refreshAccessTokenSingleFlight(): Promise<string | null> {
@@ -332,6 +340,7 @@ export class ApiClient {
 
     if (isJson && typeof rawData === 'object' && rawData !== null && 'error' in rawData) {
       const errRes = rawData as ApiErrorResponse;
+      if (errRes.error.code === SECOND_STEP_REQUIRED) this.secondStepHandler?.();
       throw new ApiError(
         response.status,
         errRes.error.code || 'API_ERROR',

@@ -11,6 +11,10 @@ export interface AuthContextType {
   logout: () => Promise<void>;
   clearError: () => void;
   refreshUser: () => Promise<void>;
+  /** The password was right; the server still wants the code from the authenticator app. */
+  secondStepRequired?: boolean;
+  /** After a good code: asks the server again and lets the person in. */
+  finishSecondStep?: () => Promise<void>;
 }
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);

@@ -4,6 +4,7 @@ import { UnauthorizedError, ForbiddenError } from '../utils/errors.js';
 import { getSupabaseClient } from '../lib/supabase.js';
 import { AuthenticatedUser, UserRole } from '../types/index.js';
 import { logger } from '../utils/logger.js';
+import { assertSecondStep } from '../utils/secondStep.js';
 import { env } from '../config/env.js';
 
 /**
@@ -110,6 +111,8 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
       logger.warn('Inactive account attempted access', { staffId: staff.id });
       throw new ForbiddenError('Account is inactive. Contact system administrator.');
     }
+
+    assertSecondStep(token, authUser, staff.role === 'ADMIN');
 
     const userContext: AuthenticatedUser = {
       userId: authUser.id,
