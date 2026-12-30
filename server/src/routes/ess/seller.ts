@@ -1,6 +1,8 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { essSignInRouter } from './signIn.js';
 import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
 import { requireSellerUser, sellerScopeOf } from '../../middleware/sellerActor.js';
+import { signInVisitorLimiter } from '../../middleware/sellerLimits.js';
 import { validate } from '../../middleware/validate.js';
 import { sendError, sendSuccess } from '../../utils/apiResponse.js';
 import { AppError, BadRequestError, NotFoundError } from '../../utils/errors.js';
@@ -28,6 +30,7 @@ import {
 import { enquiriesService, type SellerEnquiryTab } from '../../services/marketplace/enquiries.service.js';
 import { sellerActivityService } from '../../services/marketplace/sellerActivity.service.js';
 import { sellerChangeRequestsService } from '../../services/marketplace/sellerChangeRequests.service.js';
+import { sellerInsightsService } from '../../services/marketplace/sellerInsights.service.js';
 import { sellerNotificationsService } from '../../services/marketplace/sellerNotifications.service.js';
 import {
   revisionIdParamSchema,
@@ -42,6 +45,7 @@ import {
 /**
  * S14 R2.1: the seller area (/api/v1/ess/seller). Every route needs the ESS server's signed request (scope
  * seller:access) AND a signed-in seller user (X-PYS-Actor-Token). The seller id always comes from req.sellerActor.
+ * Only the two /sign-in routes (R2.5) need no seller session.
  * Off (SELLER_PORTAL_ENABLED) every route answers 503. Every response is no-store.
  */
 export const essSellerRouter = Router();
@@ -64,6 +68,7 @@ const firstAccess = { allowBeforePasswordChange: true, allowSuspended: true } as
 // Every route, now and later, needs the signed ESS request, and then the switch: off, every path under /seller answers
 // 503 before any session lookup (requireSellerUser keeps its own check as a backstop).
 essSellerRouter.use(signed);
+essSellerRouter.use('/sign-in', signInVisitorLimiter); // before the switch: staff sign-ins share the address count
 essSellerRouter.use((_req, res, next) => {
   if (!isSellerPortalEnabled()) {
     sendError(res, 503, 'SELLER_PORTAL_DISABLED', 'The seller area is not available yet.');
@@ -71,6 +76,8 @@ essSellerRouter.use((_req, res, next) => {
   }
   next();
 });
+
+essSellerRouter.use('/sign-in', essSignInRouter);
 
 essSellerRouter.get(
   '/me',
@@ -270,7 +277,7 @@ essSellerRouter.post(
  */
 essSellerRouter.post(
   '/product-photos/upload-link',
-  seller,
+  requireSellerUser({ readOnlyWhenNotActive: true, photoUpload: true }),
   validate({ body: productPhotoUploadSchema }),
   wrap(async (req, res) => sendSuccess(res, await productPhotoStorage.createSellerUploadLink(req.sellerActor!.sellerCode, req.body), 201)),
 );
@@ -359,6 +366,13 @@ essSellerRouter.get(
     ]);
     return sendSuccess(res, { enquiries, listings, unread });
   }),
+);
+
+/* The numbers of the seller Home. Read only and no customer data, so as /overview. */
+essSellerRouter.get(
+  '/insights',
+  seller,
+  wrap(async (req, res) => sendSuccess(res, await sellerInsightsService.getSellerInsights(scopeOf(req)))),
 );
 
 /* ------------------------------------------------------------------ R2.4: company details and change requests */

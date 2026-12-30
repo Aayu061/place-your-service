@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { getSupabaseClient } from '../../src/lib/supabase.js';
 import { sealSecret } from '../../src/utils/secretBox.js';
 import { signRequest } from '../../src/utils/integrationSignature.js';
+import { recordPortalVisitorHit } from './portalFakeDb.js';
 
 export const KEY_ID = 'essweb_00aa11bb22cc';
 export const SECRET = 'seller-test-secret-0123456789abcdef';
@@ -83,7 +84,7 @@ function approvedRevision(id: string, productId: string, sellerId: string, autho
 const QUERY = (db: Record<string, Row[]>, table: string) => {
   const filters: Array<(r: Row) => boolean> = [];
   const orders: Array<[string, boolean]> = [];
-  let op: 'select' | 'insert' | 'update' | 'upsert' = 'select';
+  let op: 'select' | 'insert' | 'update' | 'upsert' | 'delete' = 'select';
   let payload: any = null;
   let counting = false;
   let headOnly = false;
@@ -164,6 +165,10 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
       return { data: items, error: null };
     }
     let matched = rows().filter((r) => filters.every((f) => f(r)));
+    if (op === 'delete') {
+      db[table] = rows().filter((r) => !matched.includes(r));
+      return { data: null, error: null };
+    }
     if (op === 'update') {
       if (table === NOTIFICATIONS && Object.keys(payload).some((k) => k !== 'read_at' && k !== 'read_by')) {
         return { data: null, error: { code: '42501', message: 'permission denied for table seller_notifications' } };
@@ -211,6 +216,10 @@ const QUERY = (db: Record<string, Row[]>, table: string) => {
     },
     insert: (p: any) => ((op = 'insert'), (payload = p), b),
     update: (p: any) => ((op = 'update'), (payload = p), b),
+    delete: () => {
+      if (table !== 'customer_portal_visitor_limits') throw new Error(`fake database: delete on ${table} is not supported`);
+      return (op = 'delete'), b;
+    },
     // `embedded.column` reads a row's embedded record (web_intake_items rows carry their `intake`)
     eq: (c: string, v: any) => (filters.push((r) => c.split('.').reduce<any>((o, k) => o?.[k], r) === v), b),
     not: (c: string, op: string, v: any) => {
@@ -375,6 +384,7 @@ export function installSellerDb(): SellerFake {
     ],
     app_role_grants: [{ id: 'g1', profile_id: 'u-grant', role: 'ESS_STAFF', revoked_at: null }],
     activity_logs: [],
+    web_intake_items: [],
     seller_notifications: [],
     seller_change_requests: [],
     ess_products: [
@@ -392,7 +402,7 @@ export function installSellerDb(): SellerFake {
   const getUser = vi.fn(async (token: string) =>
     bySub.has(token)
       ? { data: { user: { id: bySub.get(token), email: `${bySub.get(token)}@x`, user_metadata: { must_change_password: false } } }, error: null }
-      : { data: { user: null }, error: { message: 'bad token' } },
+      : { data: { user: null }, error: { message: 'bad token', status: 403 } },
   );
   const verdicts: Record<string, string> = { 'sess-gone': 'NO_SESSION', 'sess-stale': 'STALE_SESSION' };
   const rpc = vi.fn(async (fn: string, args: any) => {
@@ -401,6 +411,7 @@ export function installSellerDb(): SellerFake {
       return { data: verdicts[args.p_session] ?? 'OK', error: null };
     }
     if (fn === 'mark_seller_password_changed') return { data: null, error: null };
+    if (fn === 'record_portal_visitor_hit') return { data: recordPortalVisitorHit(db, args), error: null };
     if (fn === 'apply_seller_change_request') return applyChangeRequest(db, args);
     return { data: null, error: { message: 'unknown rpc' } };
   });

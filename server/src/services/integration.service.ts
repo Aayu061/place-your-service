@@ -30,15 +30,19 @@ export interface IntegrationClientSummary {
   }>;
 }
 
+const KEY_COLUMNS = 'id, key_id, secret_ciphertext, status, expires_at, integration_clients!inner(id, client_code, scopes, is_active)';
 const KEY_CACHE_TTL_MS = 60_000;
+const KEY_RETRY_MS = 5_000;
 const LAST_USED_WRITE_INTERVAL_MS = 5 * 60_000;
 
 class IntegrationService {
   private keyCache = new Map<string, { at: number; value: ResolvedIntegrationKey | null }>();
+  private allKeys: { until: number; keys: Promise<Map<string, ResolvedIntegrationKey>> } | null = null;
   private lastUsedWrites = new Map<string, number>();
 
   clearCache(): void {
     this.keyCache.clear();
+    this.allKeys = null;
   }
 
   /** Looks up a usable key (ACTIVE/RETIRING, not expired, client active) and decrypts its secret. */
@@ -48,7 +52,7 @@ class IntegrationService {
 
     const { data, error } = await getSupabaseClient()
       .from('integration_client_keys')
-      .select('id, key_id, secret_ciphertext, status, expires_at, integration_clients!inner(id, client_code, scopes, is_active)')
+      .select(KEY_COLUMNS)
       .eq('key_id', keyId)
       .maybeSingle();
 
@@ -57,33 +61,57 @@ class IntegrationService {
       throw new Error('Integration key lookup failed');
     }
 
-    let value: ResolvedIntegrationKey | null = null;
-    const client: any = data ? (Array.isArray((data as any).integration_clients) ? (data as any).integration_clients[0] : (data as any).integration_clients) : null;
-    const usable =
-      data &&
-      client?.is_active &&
-      data.status !== 'REVOKED' &&
-      (!data.expires_at || new Date(data.expires_at).getTime() > Date.now());
-    if (usable) {
-      try {
-        value = {
-          keyId: data.key_id,
-          keyRowId: data.id,
-          clientId: client.id,
-          clientCode: client.client_code,
-          scopes: client.scopes ?? [],
-          secret: openSecret(data.secret_ciphertext),
-        };
-      } catch (err) {
-        logger.error('Integration key could not be decrypted (wrong INTEGRATION_SECRET_KEY?)', {
-          keyId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        value = null;
-      }
-    }
+    const value = data ? this.toUsableKey(data) : null;
     this.keyCache.set(keyId, { at: Date.now(), value });
     return value;
+  }
+
+  /**
+   * resolveKey for a caller whose address is over its limit: whatever key ids it makes up, and however many calls arrive
+   * together, the database is read at most once per KEY_CACHE_TTL_MS. The usable keys are read all at once (there are only
+   * a few). A failed read counts as "no keys" for KEY_RETRY_MS, or every call of a flood would try again.
+   */
+  async resolveKeyUnderFlood(keyId: string): Promise<ResolvedIntegrationKey | null> {
+    if (!this.allKeys || Date.now() >= this.allKeys.until) {
+      const entry = { until: Date.now() + KEY_CACHE_TTL_MS, keys: Promise.resolve(new Map<string, ResolvedIntegrationKey>()) };
+      entry.keys = this.loadUsableKeys().catch((err) => {
+        logger.error('Integration keys could not be read', { error: err instanceof Error ? err.message : String(err) });
+        entry.until = Date.now() + KEY_RETRY_MS;
+        return new Map();
+      });
+      this.allKeys = entry;
+    }
+    return (await this.allKeys.keys).get(keyId) ?? null;
+  }
+
+  private async loadUsableKeys(): Promise<Map<string, ResolvedIntegrationKey>> {
+    const { data, error } = await getSupabaseClient().from('integration_client_keys').select(KEY_COLUMNS).neq('status', 'REVOKED');
+    if (error) throw new Error(error.message);
+    const keys = (data ?? []).map((row) => this.toUsableKey(row)).filter((k) => k !== null);
+    return new Map(keys.map((k) => [k.keyId, k]));
+  }
+
+  /** The key of a row read with KEY_COLUMNS, secret decrypted; null when it may not be used. */
+  private toUsableKey(row: any): ResolvedIntegrationKey | null {
+    const client = Array.isArray(row.integration_clients) ? row.integration_clients[0] : row.integration_clients;
+    const usable = client?.is_active && row.status !== 'REVOKED' && (!row.expires_at || new Date(row.expires_at).getTime() > Date.now());
+    if (!usable) return null;
+    try {
+      return {
+        keyId: row.key_id,
+        keyRowId: row.id,
+        clientId: client.id,
+        clientCode: client.client_code,
+        scopes: client.scopes ?? [],
+        secret: openSecret(row.secret_ciphertext),
+      };
+    } catch (err) {
+      logger.error('Integration key could not be decrypted (wrong INTEGRATION_SECRET_KEY?)', {
+        keyId: row.key_id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
   }
 
   /** Records a nonce; returns false when it was already used (replay). */

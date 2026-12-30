@@ -3,9 +3,11 @@ import request from 'supertest';
 import app from '../src/app.js';
 import { getSupabaseClient } from '../src/lib/supabase.js';
 import { essSellerRouter } from '../src/routes/ess/seller.js';
+import { resetSellerLimits, sellerLimitStores } from '../src/middleware/sellerLimits.js';
 import { integrationService } from '../src/services/integration.service.js';
 import { signRequest } from '../src/utils/integrationSignature.js';
 import { KEY_ID, LISTING, SECRET, TOKENS, installSellerDb, type SellerFake } from './helpers/sellerFakeDb.js';
+import { SIGNED_NO_SESSION } from './helpers/signInRoutes.js';
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabaseClient: vi.fn() }));
 
@@ -43,6 +45,8 @@ const SELLER_ACCESS: string[] = [
   'GET /company',
   'GET /change-requests',
   'POST /change-requests',
+  // The numbers of the seller Home: as /overview, readable while not active (no customer data)
+  'GET /insights',
 ];
 /** Customer data: 403 for every seller that is not ACTIVE, reads included. */
 const ENQUIRY_ROUTES = new Set(['GET /enquiries', 'POST /enquiries/:lineId/quote', 'POST /enquiries/:lineId/close']);
@@ -124,7 +128,7 @@ describe('router-level switch and signature (T2-1)', () => {
 describe('seller route access table', () => {
   it('every route is in the table and every table entry has a route', () => {
     const routes = walk((essSellerRouter as any).stack).sort();
-    expect(routes).toEqual([...SELLER_ACCESS].sort());
+    expect(routes).toEqual([...SELLER_ACCESS, ...SIGNED_NO_SESSION].sort());
     expect(new Set(routes).size).toBe(routes.length);
   });
 
@@ -168,6 +172,17 @@ describe('seller route access table', () => {
       expect((await send(method, path, { token: TOKENS.gone })).status).toBe(401);
       expect((await send(method, path, { token: TOKENS.stale })).status).toBe(401);
     });
+    it('counted per seller user: over the request limit (and for a write the write limit) -> 429', async () => {
+      const over = async (store: (typeof sellerLimitStores)['requests'], limit: number) => {
+        resetSellerLimits();
+        for (let i = 0; i < limit; i++) await store.increment('su-1'); // the owner's seller_users id
+        const res = await send(method, path, { token: TOKENS.owner });
+        expect(res.status).toBe(429);
+        expect(res.body.error.code).toBe('SELLER_RATE_LIMITED');
+      };
+      await over(sellerLimitStores.requests, 300);
+      if (method !== 'GET') await over(sellerLimitStores.writes, 60);
+    });
     it('switch off -> 503 SELLER_PORTAL_DISABLED, before any session lookup', async () => {
       vi.stubEnv('SELLER_PORTAL_ENABLED', 'false');
       const res = await send(method, path, { token: TOKENS.owner });
@@ -175,6 +190,29 @@ describe('seller route access table', () => {
       expect(res.body.error.code).toBe('SELLER_PORTAL_DISABLED');
       expect(fake.getUser).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('signed, no session: the two sign-in routes (R2.5)', () => {
+  it.each(SIGNED_NO_SESSION)('%s: unsigned -> 401, without seller:access -> 403, switch off -> 503', async (key) => {
+    const [method, path] = key.split(' ');
+    expect((await send(method, path, { signed: false, token: TOKENS.owner })).status).toBe(401);
+    fake.db.integration_client_keys[0].integration_clients.scopes = ['admin:access'];
+    integrationService.clearCache();
+    expect((await send(method, path, { token: TOKENS.owner })).status).toBe(403);
+    fake.db.integration_client_keys[0].integration_clients.scopes = ['seller:access'];
+    integrationService.clearCache();
+    vi.stubEnv('SELLER_PORTAL_ENABLED', 'false');
+    expect((await send(method, path, { token: TOKENS.owner })).status).toBe(503);
+    expect(fake.getUser).not.toHaveBeenCalled();
+  });
+
+  it('attempt never looks at a session; success needs a valid token but no seller membership', async () => {
+    expect((await send('POST', '/sign-in/attempt', { token: 'bogus' })).status).toBe(422); // the body has no email
+    expect(fake.getUser).not.toHaveBeenCalled();
+    expect((await send('POST', '/sign-in/success')).status).toBe(401);
+    expect((await send('POST', '/sign-in/success', { token: 'bogus' })).status).toBe(401);
+    expect((await send('POST', '/sign-in/success', { token: TOKENS.revoked })).status).toBe(200);
   });
 });
 

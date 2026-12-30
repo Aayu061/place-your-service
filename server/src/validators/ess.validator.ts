@@ -286,6 +286,14 @@ export const roleGrantSchema = z
   })
   .strict();
 
+/** S14 R2.5: before a password check. A missing or malformed clientIpHash is never refused (one shared visitor key). */
+export const signInAttemptSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(254),
+  clientIpHash: z.unknown().optional(),
+});
+/** After a good sign-in. Not strict: a body email is dropped, the email comes only from the token. */
+export const signInSuccessSchema = z.object({ clientIpHash: z.unknown().optional() });
+
 export const grantIdParamSchema = z.object({ id: z.string().uuid() });
 export const contentKeyParamSchema = z.object({ key: contentKey });
 export const prefixParamSchema = z.object({ prefix: z.string().regex(/^[1-9][0-9]{1,5}$/) });

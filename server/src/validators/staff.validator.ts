@@ -3,7 +3,8 @@ import { z } from 'zod';
 export const createStaffSchema = {
   body: z.object({
     email: z.string().email('Valid email address is required').trim().toLowerCase(),
-    password: z.string().min(8, 'Password must be at least 8 characters'),
+    // New passwords only (S14 R2.5): signing in with an older, shorter one still works.
+    password: z.string().min(10, 'Password must be at least 10 characters'),
     fullName: z.string().min(2, 'Full name must be at least 2 characters').max(100).trim(),
     phone: z.string().trim().optional(),
   }),

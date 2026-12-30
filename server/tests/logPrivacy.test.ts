@@ -152,6 +152,22 @@ describe('logs never contain query values', () => {
     expect(out).not.toContain(PHONE);
   });
 
+  it('integrationAuth rejection log has the reason, path and request id, never the caller\'s address', async () => {
+    const app = express();
+    app.set('trust proxy', 1);
+    withId(app);
+    app.get('/api/v1/ess/ping', requireIntegrationClient(), (_req, res) => void res.json({}));
+    for (const address of ['203.0.113.77', '2001:db8:1:2::77']) {
+      out = '';
+      await request(app).get('/api/v1/ess/ping').set('X-Forwarded-For', address);
+      const line = JSON.parse(out.split('\n').find((l) => l.includes('Integration request rejected'))!);
+      expect(line).toMatchObject({ reason: 'missing or malformed headers', path: '/api/v1/ess/ping', requestId: expect.any(String) });
+      expect(line).not.toHaveProperty('ip');
+      expect(out).not.toContain(address);
+      expect(out).not.toMatch(/127\.0\.0\.1|::1/);
+    }
+  });
+
   it('a signed request over a query url is still accepted (real url is untouched)', async () => {
     const SECRET = 'test-secret-value-for-signing-0123456789';
     vi.spyOn(integrationService, 'resolveKey').mockResolvedValue({

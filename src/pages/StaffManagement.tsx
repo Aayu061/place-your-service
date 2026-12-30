@@ -81,8 +81,8 @@ export const StaffManagement: React.FC = () => {
       setFormError('Please provide a valid email address.');
       return;
     }
-    if (!password || password.length < 8) {
-      setFormError('Password must be at least 8 characters long.');
+    if (!password || password.length < 10) {
+      setFormError('Password must be at least 10 characters long.');
       return;
     }
 
@@ -433,7 +433,7 @@ export const StaffManagement: React.FC = () => {
                 type="password"
                 required
                 disabled={isSubmitting}
-                placeholder="Minimum 8 characters"
+                placeholder="Minimum 10 characters"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 leftIcon={<Lock size={16} />}

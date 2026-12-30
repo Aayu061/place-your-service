@@ -7,6 +7,7 @@ import { customerStatusFor } from '../domain/customerStatus.js';
 import { customerPortalService } from './customerPortal.service.js';
 import { emailOutboxService } from './email/emailOutbox.service.js';
 import { logActivity } from './audit.service.js';
+import { isClientIpHash, recordVisitorHit } from './visitorLimits.js';
 
 /**
  * S11: customer accounts on the ESS website (migration 20261125030000).
@@ -70,21 +71,12 @@ function codeHash(customerId: string, code: string): string {
 export function visitorKey(kind: 'code' | 'signin', clientIpHash: unknown): string {
   // A missing or malformed value does not switch the limit off: all such requests share one strict bucket, so
   // leaving the field out can never be a way round the per-visitor limit.
-  if (typeof clientIpHash !== 'string' || !/^[0-9a-f]{64}$/.test(clientIpHash)) return sha256(`portal:${kind}:ip:unknown`);
+  if (!isClientIpHash(clientIpHash)) return sha256(`portal:${kind}:ip:unknown`);
   return sha256(`portal:${kind}:ip:${clientIpHash}`);
 }
 
 /** Code emails still being sent after /code answered (see deliverCode). Tests wait on these. */
 const pendingDeliveries = new Set<Promise<void>>();
-
-async function recordVisitorHit(key: string): Promise<number> {
-  const { data, error } = await getSupabaseClient().rpc('record_portal_visitor_hit', {
-    p_key_hash: key,
-    p_window_minutes: VISITOR_WINDOW_MINUTES,
-  });
-  if (error) throw new Error(`Failed to record the visitor limit: ${error.message}`);
-  return Number(data ?? 0);
-}
 
 async function visitorOverLimit(key: string, max: number): Promise<boolean> {
   const { data, error } = await getSupabaseClient()
@@ -258,7 +250,7 @@ export const customerAccountService = {
 
   /** F3, before the email is looked at, so this answer cannot depend on the account. Throws RateLimitedError. */
   async limitCodeRequests(clientIpHash: unknown): Promise<void> {
-    if ((await recordVisitorHit(visitorKey('code', clientIpHash))) > VISITOR_MAX_CODE_REQUESTS_PER_HOUR) throw new RateLimitedError();
+    if ((await recordVisitorHit(visitorKey('code', clientIpHash), VISITOR_WINDOW_MINUTES)) > VISITOR_MAX_CODE_REQUESTS_PER_HOUR) throw new RateLimitedError();
   },
 
   /**
@@ -349,7 +341,7 @@ export const customerAccountService = {
     try {
       return await this.checkCodeAndStartSession(rawEmail, rawCode);
     } catch (err) {
-      if (err instanceof CodeRejectedError) await recordVisitorHit(vKey);
+      if (err instanceof CodeRejectedError) await recordVisitorHit(vKey, VISITOR_WINDOW_MINUTES);
       throw err;
     }
   },

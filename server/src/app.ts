@@ -9,6 +9,7 @@ import { requestLoggerMiddleware } from './middleware/logger.js';
 import { errorHandlerMiddleware, notFoundHandler } from './middleware/errorHandler.js';
 import apiV1Router from './routes/index.js';
 import webhookRouter from './routes/webhook.routes.js';
+import { countByAddress, sellerLimitStores, signInAddressLimiter } from './middleware/sellerLimits.js';
 
 /** The ESS website's per-address limit is this many times the global one (see 6b in createApp). */
 export const ESS_RATE_LIMIT_FACTOR = 10;
@@ -17,6 +18,21 @@ export const ESS_RATE_LIMIT_FACTOR = 10;
 export function isEssPath(cleanPath: string): boolean {
   return cleanPath === '/api/v1/ess' || cleanPath.startsWith('/api/v1/ess/');
 }
+
+/**
+ * Which limit counts a call, from the path Express itself routes by (req.path at app level: no query, and no host when
+ * the request target is "http://host/path"). Express ignores letter case and one extra slash at each router, so both
+ * are evened out here: no spelling of a path lands in another path's limit.
+ */
+function limitKindOf(reqPath: string): 'sign-in' | 'seller' | 'ess' | 'global' {
+  const path = reqPath.toLowerCase().replace(/\/{2,}/g, '/');
+  if (/^\/api\/v1\/ess\/(admin|seller)\/sign-in(\/|$)/.test(path)) return 'sign-in';
+  if (/^\/api\/v1\/ess\/seller(\/|$)/.test(path)) return 'seller';
+  return isEssPath(path) ? 'ess' : 'global';
+}
+
+const TOO_MANY = { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests from this IP. Please try again later.' };
+const sellerAddressLimiter = countByAddress(sellerLimitStores.sellerAddress, env.RATE_LIMIT_MAX * ESS_RATE_LIMIT_FACTOR, TOO_MANY.code, TOO_MANY.message);
 
 export function createApp(): Express {
   const app = express();
@@ -90,8 +106,9 @@ export function createApp(): Express {
   // 5. Request Logging
   app.use(requestLoggerMiddleware);
 
-  // 6. Global Rate Limiter
-  const limiter = rateLimit({
+  // 6. Rate limits: every call is counted by exactly one of the limiters below (limitKindOf).
+  const globalLimiter = express.Router();
+  globalLimiter.use('/api/', rateLimit({
     windowMs: env.RATE_LIMIT_WINDOW_MS,
     max: env.RATE_LIMIT_MAX,
     standardHeaders: true,
@@ -99,34 +116,27 @@ export function createApp(): Express {
     skip: (req) => {
       // Health check and readiness endpoints must never be blocked by API rate limiting
       const cleanPath = req.originalUrl.split('?')[0].replace(/\/+$/, '');
-      if (cleanPath === '/api/v1/health' || cleanPath === '/api/v1/health/ready' || cleanPath === '/health') return true;
-      // The ESS website calls from a few shared server addresses for every visitor; it has its own limit below.
-      return isEssPath(cleanPath);
+      return cleanPath === '/api/v1/health' || cleanPath === '/api/v1/health/ready' || cleanPath === '/health';
     },
-    message: {
-      success: false,
-      error: {
-        code: 'RATE_LIMIT_EXCEEDED',
-        message: 'Too many requests from this IP. Please try again later.',
-      },
-    },
-  });
-  app.use('/api/', limiter);
+    message: { success: false, error: TOO_MANY },
+  }));
 
   // 6b. ESS website (signed server-to-server calls). Every website visitor arrives from the website's few server
   // addresses, so the per-address limit is ESS_RATE_LIMIT_FACTOR times the global one. Signatures, nonces and the
   // per-visitor / per-account limits of each route still apply. A forged request is still bounded by this limit.
+  // S14 R2.5: seller paths have their own limit of the same size, and the sign-in paths their own, so neither a busy
+  // seller nor sign-in tries can use up the shop's. Those two bound only calls nobody has identified; a verified call
+  // is counted per seller user or per visitor instead (sellerLimits.ts). On the sign-in paths the address limit refuses
+  // nothing here: only a call that then fails the signature check gets its 429 (integrationAuth.ts).
   const essLimiter = rateLimit({
     windowMs: env.RATE_LIMIT_WINDOW_MS,
     max: env.RATE_LIMIT_MAX * ESS_RATE_LIMIT_FACTOR,
     standardHeaders: true,
     legacyHeaders: false,
-    message: {
-      success: false,
-      error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Too many requests from this IP. Please try again later.' },
-    },
+    message: { success: false, error: TOO_MANY },
   });
-  app.use('/api/v1/ess', essLimiter);
+  const limiters = { 'sign-in': signInAddressLimiter, seller: sellerAddressLimiter, ess: essLimiter, global: globalLimiter };
+  app.use((req, res, next) => limiters[limitKindOf(req.path)](req, res, next));
 
   // 7. Root service status handlers for platform HTTP/HEAD probes (e.g., Render startup checks)
   app.head('/', (_req, res) => {

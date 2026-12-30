@@ -1,9 +1,11 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireIntegrationClient } from '../../middleware/integrationAuth.js';
+import { signInVisitorLimiter } from '../../middleware/sellerLimits.js';
 import { requireEssRole } from '../../middleware/essActor.js';
 import { validate } from '../../middleware/validate.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { essAdminService } from '../../services/essAdmin.service.js';
+import { essInsightsService } from '../../services/essInsights.service.js';
 import { intakeService } from '../../services/intake.service.js';
 import { enquiriesService } from '../../services/marketplace/enquiries.service.js';
 import { staffListingActor } from '../../services/marketplace/listings.service.js';
@@ -11,6 +13,7 @@ import { sellerChangeRequestsService } from '../../services/marketplace/sellerCh
 import { staffScope } from '../../services/marketplace/scope.js';
 import { adminSellersRouter } from './adminSellers.js';
 import { adminListingsRouter } from './adminListings.js';
+import { essSignInRouter } from './signIn.js';
 import { productPhotoStorage } from '../../services/mediaStorage.service.js';
 import { deleteProductPhoto } from '../../services/productPhotos.service.js';
 import { AppError } from '../../utils/errors.js';
@@ -46,6 +49,7 @@ import {
  * server (scope admin:access) AND the signed-in person's session (X-PYS-Actor-Token) with an
  * ESS role. ESS Staff: overview, leads, products, content drafts. ESS Admin: also publishing,
  * business/legal content, what the website shows, service areas and users.
+ * Only the two /sign-in routes (S14 R2.5) need no session: the signed request alone.
  */
 export const essAdminRouter = Router();
 
@@ -73,9 +77,12 @@ essAdminRouter.use((_req, res, next) => {
   next();
 });
 
+essAdminRouter.use('/sign-in', requireIntegrationClient('admin:access'), signInVisitorLimiter, essSignInRouter);
+
 essAdminRouter.get('/me', ...staff, wrap(async (req, res) => sendSuccess(res, essAdminService.me(req.essActor!))));
 
 essAdminRouter.get('/overview', ...staff, wrap(async (_req, res) => sendSuccess(res, await essAdminService.overview())));
+essAdminRouter.get('/insights', ...staff, wrap(async (_req, res) => sendSuccess(res, await essInsightsService.adminInsights())));
 
 /** Read-only view of website requests; approving happens in the PYS Approval Inbox. */
 essAdminRouter.get(

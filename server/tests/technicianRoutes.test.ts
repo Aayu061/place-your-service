@@ -89,7 +89,7 @@ describe('Technician Management API (/api/v1/technicians)', () => {
           return { data: { user: null }, error: { message: 'Invalid token' } };
         }),
         signInWithPassword: vi.fn(async () => {
-          return { data: { user: null, session: null }, error: { message: 'Invalid login credentials' } };
+          return { data: { user: null, session: null }, error: { message: 'Invalid login credentials', status: 400 } };
         }),
       },
       from: vi.fn((table: string) => {
@@ -225,6 +225,7 @@ describe('Technician Management API (/api/v1/technicians)', () => {
     };
 
     vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase);
+    vi.spyOn(supabaseLib, 'createAuthClient').mockReturnValue(mockSupabase); // sign-in must not go to a real client
   });
 
   // ----------------------------------------------------
@@ -664,6 +665,7 @@ describe('Technician Management API (/api/v1/technicians)', () => {
     });
 
     it('25. Technicians cannot authenticate or obtain session tokens (not auth users)', async () => {
+      mockSupabase.rpc = vi.fn(async () => ({ data: 1, error: null })); // R2.5: the sign-in try is counted first
       // Technicians are not registered in Supabase auth; attempting login with technician email fails
       const res = await request(app)
         .post('/api/v1/auth/login')

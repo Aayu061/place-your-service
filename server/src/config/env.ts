@@ -34,6 +34,13 @@ const envSchema = z.object({
   EMAIL_AUTO_SEND_RECEIPT_ON_PAID: z.enum(['true', 'false']).optional(),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().default(900000), // 15 minutes
   RATE_LIMIT_MAX: z.coerce.number().default(100),
+  // S14 R2.5: limits per seller user (middleware/sellerLimits.ts), in RATE_LIMIT_WINDOW_MS; upload links in their own window.
+  SELLER_RATE_LIMIT_REQUESTS: z.coerce.number().int().positive().default(300),
+  SELLER_RATE_LIMIT_WRITES: z.coerce.number().int().positive().default(60),
+  SELLER_RATE_LIMIT_UPLOADS: z.coerce.number().int().positive().default(30),
+  SELLER_UPLOAD_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(3600000), // 1 hour
+  // The sign-in paths, in RATE_LIMIT_WINDOW_MS: per visitor for signed calls, per calling address for all others.
+  SIGN_IN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
   M2M_API_KEY: z.string().min(16).optional(),
   // Signs technician portal tokens. Must be at least 32 characters in production. It is not
   // validated here on purpose: a missing/short value must not crash the whole server; instead
@@ -82,6 +89,11 @@ function loadEnv(): ServerEnv {
     EMAIL_AUTO_SEND_RECEIPT_ON_PAID: process.env.EMAIL_AUTO_SEND_RECEIPT_ON_PAID?.trim() || undefined,
     RATE_LIMIT_WINDOW_MS: process.env.RATE_LIMIT_WINDOW_MS || '900000',
     RATE_LIMIT_MAX: process.env.RATE_LIMIT_MAX || '100',
+    SELLER_RATE_LIMIT_REQUESTS: process.env.SELLER_RATE_LIMIT_REQUESTS?.trim() || undefined,
+    SELLER_RATE_LIMIT_WRITES: process.env.SELLER_RATE_LIMIT_WRITES?.trim() || undefined,
+    SELLER_RATE_LIMIT_UPLOADS: process.env.SELLER_RATE_LIMIT_UPLOADS?.trim() || undefined,
+    SELLER_UPLOAD_LIMIT_WINDOW_MS: process.env.SELLER_UPLOAD_LIMIT_WINDOW_MS?.trim() || undefined,
+    SIGN_IN_RATE_LIMIT_MAX: process.env.SIGN_IN_RATE_LIMIT_MAX?.trim() || undefined,
     M2M_API_KEY:
       process.env.M2M_API_KEY?.trim() || (isTest ? 'test-only-m2m-api-key-12345' : undefined),
     TECH_JWT_SECRET: process.env.TECH_JWT_SECRET?.trim() || undefined,

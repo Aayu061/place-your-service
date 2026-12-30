@@ -4,6 +4,7 @@ import { AppError, ForbiddenError, UnauthorizedError } from '../utils/errors.js'
 import { sendError } from '../utils/apiResponse.js';
 import { logger } from '../utils/logger.js';
 import { ESS_ACTOR_HEADER } from './essActor.js';
+import { withinSellerUserLimits } from './sellerLimits.js';
 import { isSellerPortalEnabled } from '../services/marketplace/sellerPortal.js';
 import type { SellerScope } from '../services/marketplace/scope.js';
 
@@ -44,6 +45,8 @@ export interface RequireSellerUserOptions {
   suspendedMessage?: string;
   /** R2.4: only the OWNER login; a MEMBER is 403 OWNER_ONLY. Checked after the seller's status. */
   ownerOnly?: boolean;
+  /** R2.5: the route hands out a photo upload link, which has its own hourly limit. */
+  photoUpload?: boolean;
 }
 
 const EXPIRED = 'Your session has expired. Please sign in again.';
@@ -76,6 +79,8 @@ function sessionIdOf(token: string): string | null {
 /**
  * Resolves the seller user behind a request. Runs AFTER requireIntegrationClient('seller:access'): the request must be
  * signed by the ESS server AND carry a valid seller session. Fails closed: any error while checking the session is a 401.
+ * As soon as the session belongs to a known seller user, the call is counted against that user's limits (R2.5), also
+ * when it is refused (403) further on. So a new route has the limits by default.
  */
 export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -117,6 +122,9 @@ export function requireSellerUser(opts: RequireSellerUserOptions = {}) {
         throw new UnauthorizedError(EXPIRED);
       }
       if (verdict !== 'OK') throw new UnauthorizedError(EXPIRED);
+
+      // A known seller user from here on: counted for this person alone, whatever the answer below is.
+      if (!(await withinSellerUserLimits(req, res, (member as any).id, opts.photoUpload === true))) return; // 429 sent
 
       const [sellerRes, staffRes, grantRes, profileRes] = await Promise.all([
         supabase.from('sellers').select('id, seller_code, legal_name, trade_name, status, is_first_party').eq('id', (member as any).seller_id).maybeSingle(),
