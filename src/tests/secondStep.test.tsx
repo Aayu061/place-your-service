@@ -179,6 +179,14 @@ describe('second sign-in step', () => {
     expect(signOut).toHaveBeenCalledWith({ scope: 'local' });
   });
 
+  it('PYS gives no answer when the page opens: the sign-in is kept for the next reload', async () => {
+    stored = { access_token: 'with-code' };
+    vi.stubGlobal('fetch', vi.fn(async () => answer(500, { success: false, error: { code: 'X', message: 'x' } })));
+    await show();
+    expect(container.textContent).toContain('We could not reach the server');
+    expect(signOut).not.toHaveBeenCalled();
+  });
+
   it('opened from the menu by someone who has it: says so, asks nothing', async () => {
     await show(<SecondStepForm required={false} onDone={() => undefined} />);
     expect(container.textContent).toBe('The second step is on for your account.');

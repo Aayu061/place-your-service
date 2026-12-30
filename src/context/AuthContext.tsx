@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Session } from '@supabase/supabase-js';
+import { Session, isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/services/supabase';
 import { apiClient, ApiError, SECOND_STEP_REQUIRED } from '@/services/api/client';
 import { UserProfile, UserRole } from '@/domain/types';
@@ -21,6 +21,8 @@ interface MeApiResponse {
 
 /** The session is good, only the code is missing: it must not be signed out. */
 const needsCode = (err: unknown) => err instanceof ApiError && err.code === SECOND_STEP_REQUIRED;
+
+const NOT_REACHED = 'We could not reach the server. Please reload the page in a minute; you do not need to sign in again.';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -86,8 +88,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             try {
               const { data, error: refreshErr } = await supabase.auth.refreshSession();
               if (refreshErr || !data.session?.access_token) {
-                // If refresh failed (e.g. invalid grant / 400), clean up dead storage
-                await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+                // If refresh failed (e.g. invalid grant / 400), clean up dead storage. Not when only the internet is gone.
+                if (!isAuthRetryableFetchError(refreshErr)) await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
                 return null;
               }
               if (isMounted) setSession(data.session);
@@ -125,6 +127,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (isMounted) setUser(profile);
           } catch (profileErr) {
             if (needsCode(profileErr)) return; // the handler above shows the code screen
+            // The server gave no useful answer (asleep, no internet): the sign-in stays, a reload tries again.
+            if (profileErr instanceof ApiError) {
+              apiClient.setAuthToken(null);
+              if (isMounted) {
+                setSession(null);
+                setUser(null);
+                setError(NOT_REACHED);
+              }
+              return;
+            }
             // If inactive or unauthorized, cleanly sign out
             await supabase.auth.signOut({ scope: 'local' });
             apiClient.setAuthToken(null);
@@ -143,6 +155,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } catch (err) {
         console.warn('[AuthContext] Session restoration error:', err);
+        if (isAuthRetryableFetchError(err)) {
+          apiClient.setAuthToken(null);
+          if (isMounted) setError(NOT_REACHED);
+          return;
+        }
         // Cleanly purge invalid or revoked session from storage
         await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
         apiClient.setAuthToken(null);
