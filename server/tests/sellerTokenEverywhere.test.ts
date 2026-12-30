@@ -463,6 +463,19 @@ describe('a seller token on every route (F10)', { timeout: 120_000 }, () => {
       expect(wrong).toEqual([]);
     });
 
+    it('PYS Staff and ESS Staff who set it up themselves need the code too', async () => {
+      const known = fake.getUser.getMockImplementation()!;
+      fake.getUser.mockImplementation(async (token: string) => {
+        const answer = await known(token);
+        return { ...answer, data: { user: { ...answer.data.user, factors: [{ status: 'verified' }] } } };
+      });
+      for (const [key, creds] of [
+        ['GET /api/v1/customers', { bearer: PEOPLE.pysStaff }],
+        ['GET /api/v1/ess/admin/me', { actor: PEOPLE.essStaff }],
+      ] as const) expect((await send(key, creds)).body?.error?.code, key).toBe('SECOND_STEP_REQUIRED');
+      expect(reached).toEqual([]);
+    });
+
     it('staff without a set-up, technicians and sellers: no change', async () => {
       expect((await send('GET /api/v1/customers', { bearer: PEOPLE.pysStaff })).status).toBe(PASSED);
       expect((await send('GET /api/v1/ess/admin/me', { actor: PEOPLE.essStaff })).status).toBe(PASSED);

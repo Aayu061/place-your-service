@@ -145,6 +145,42 @@ describe('second sign-in step', () => {
     expect(container.textContent).toBe('Inside');
   });
 
+  it('set-up finished in another tab meanwhile: Start does not enrol again, it asks for the code', async () => {
+    factors = [];
+    await show();
+    await press('Login');
+    factors = [{ id: 'f1', factor_type: 'totp', status: 'verified' }];
+    await press('Start');
+    expect(mfa.enroll).not.toHaveBeenCalled();
+    await type('123456');
+    expect(container.textContent).toBe('Inside');
+  });
+
+  it('the app was removed (lost phone) while the code screen was open: the set-up is offered', async () => {
+    await show();
+    await press('Login');
+    factors = [];
+    await type('123456');
+    expect(container.textContent).toContain('press Start');
+  });
+
+  it('the code was right but the server gives no answer: says so', async () => {
+    await show();
+    await press('Login');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    await type('123456');
+    expect(container.textContent).toContain('The code was right, but we could not reach the server');
+  });
+
+  it('the set-up cannot start: says that, not something about a code', async () => {
+    factors = [];
+    mfa.enroll.mockResolvedValueOnce({ data: null, error: { status: 500 } });
+    await show();
+    await press('Login');
+    await press('Start');
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe('We could not start the set-up. Please try again in a minute.');
+  });
+
   it('setting off: a person who has set it up goes straight in', async () => {
     demand = false;
     await show();

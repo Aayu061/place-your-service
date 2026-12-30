@@ -6,6 +6,7 @@ import { apiClient } from '@/services/api/client';
  * by the PYS server (403 SECOND_STEP_REQUIRED). The set-up is shared with the ESS office. Never log a code or a key.
  */
 const TRY_AGAIN = 'We could not check the code. Please try again in a minute.';
+const NOT_STARTED = 'We could not start the set-up. Please try again in a minute.';
 
 function mfa() {
   const client = getSupabaseClient();
@@ -30,26 +31,29 @@ export async function isSetUp(): Promise<boolean> {
   return (await authenticatorApps()).some((f) => f.status === 'verified');
 }
 
-/** Starts afresh: a set-up that was never finished is removed first. */
-export async function startSetUp(): Promise<{ picture: string; key: string }> {
-  for (const old of await authenticatorApps()) {
-    if (old.status === 'verified') continue;
+/** Starts afresh: a set-up that was never finished is removed first. null: it was finished meanwhile, in another tab. */
+export async function startSetUp(): Promise<{ picture: string; key: string } | null> {
+  const apps = await authenticatorApps();
+  if (apps.some((f) => f.status === 'verified')) return null;
+  for (const old of apps) {
     const { error } = await mfa().unenroll({ factorId: old.id });
-    if (error) throw problem(error);
+    if (error) throw new Error(NOT_STARTED);
   }
   const { data, error } = await mfa().enroll({ factorType: 'totp', friendlyName: 'Authenticator app', issuer: 'Place Your Service' });
-  if (error) throw problem(error);
+  if (error) throw new Error(NOT_STARTED);
   // Supabase gives a plain svg after "data:image/svg+xml;utf-8,": encoded, so that no sign in it can end the address.
   const svg = data.totp.qr_code.replace(/^data:image\/svg\+xml;utf-8,/, '');
   return { picture: `data:image/svg+xml;utf-8,${encodeURIComponent(svg)}`, key: data.totp.secret };
 }
 
-/** Checks the code and goes on with the new session. It is always checked against the account's own app. */
-export async function checkCode(code: string): Promise<void> {
+/** Checks the code and goes on with the new session. It is always checked against the account's own app.
+ * false: there is none any more (removed after a lost phone). */
+export async function checkCode(code: string): Promise<boolean> {
   const apps = await authenticatorApps();
   const app = apps.find((f) => f.status === 'verified') ?? apps[0];
-  if (!app) throw new Error(TRY_AGAIN);
+  if (!app) return false;
   const { data, error } = await mfa().challengeAndVerify({ factorId: app.id, code });
   if (error) throw problem(error);
   apiClient.setAuthToken(data.access_token);
+  return true;
 }

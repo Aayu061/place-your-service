@@ -1,4 +1,5 @@
 import { SecondStepRequiredError } from './errors.js';
+import { logger } from './logger.js';
 
 /** Setting on Render. Only "true" switches it on. */
 export function isSecondStepRequired(): boolean {
@@ -19,7 +20,9 @@ export function tokenLevel(token: string): 'aal1' | 'aal2' {
 }
 
 /** Refuses a password-only session of a person who must use the code, or who has set it up themselves. */
-export function assertSecondStep(token: string, user: { factors?: Array<{ status: string }> }, mustUse: boolean): void {
+export function assertSecondStep(token: string, user: { id?: string; factors?: Array<{ status: string }> }, mustUse: boolean): void {
   if (!isSecondStepRequired() || tokenLevel(token) === 'aal2') return;
-  if (mustUse || user.factors?.some((f) => f.status === 'verified')) throw new SecondStepRequiredError();
+  if (!mustUse && !user.factors?.some((f) => f.status === 'verified')) return;
+  logger.warn('Password-only session refused: the second sign-in step is missing', { profileId: user.id });
+  throw new SecondStepRequiredError();
 }

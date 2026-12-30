@@ -45,8 +45,9 @@ export const SecondStepForm: React.FC<SecondStepProps & { required: boolean }> =
   };
 
   const start = () => run(async () => {
-    setSetUp(await startSetUp());
-    setView('SCAN');
+    const started = await startSetUp();
+    setSetUp(started);
+    setView(started ? 'SCAN' : 'LOADING'); // LOADING looks again what the account has
   });
 
   const submit = (e: React.FormEvent) => {
@@ -59,7 +60,7 @@ export const SecondStepForm: React.FC<SecondStepProps & { required: boolean }> =
     }
     void run(async () => {
       setCode('');
-      await checkCode(digits);
+      if (!(await checkCode(digits))) return setView('LOADING');
       await onDone();
       setSetUp(null);
       setView('ON');

@@ -300,7 +300,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const finishSecondStep = async (): Promise<void> => {
-    const profile = await fetchUserProfile();
+    const profile = await fetchUserProfile().catch((err) => {
+      if (err instanceof ApiError) throw new Error('The code was right, but we could not reach the server. Please try again with the next code.');
+      throw err;
+    });
     if (!profile) throw new Error('Please sign out and sign in again.');
     setUser(profile);
     setSecondStepRequired(false);
