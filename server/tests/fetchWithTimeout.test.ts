@@ -66,9 +66,10 @@ describe('fetchWithTimeout', () => {
   });
 
   it('passes a normal answer through: status, headers and body; also one without a body', async () => {
-    const ok = await limited(`${base}/rest/v1/ok`);
+    const roomy = fetchWithTimeout({ dbMs: 5000, storageMs: 5000 }); // a busy PC can need more than 80 ms
+    const ok = await roomy(`${base}/rest/v1/ok`);
     expect([ok.status, ok.headers.get('content-range'), await ok.json()]).toEqual([200, '0-0/1', [{ id: 1 }]]);
-    expect((await limited(`${base}/rest/v1/empty`)).status).toBe(204);
+    expect((await roomy(`${base}/rest/v1/empty`)).status).toBe(204);
   });
 
   it("a caller's own abort signal still works", async () => {
