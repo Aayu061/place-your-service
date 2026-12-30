@@ -47,7 +47,6 @@ const client = {
     for (const m of ['select', 'order', 'limit']) q[m] = () => q;
     q.eq = (c: string, v: unknown) => (where.push(`${c} = '${v}'`), q);
     q.ilike = (c: string, v: string) => (where.push(`${c} ILIKE '${v}'`), q);
-    q.or = (expr: string) => (where.push(`name ILIKE '%${expr.match(/name\.ilike\.%(.*)%$/)![1]}%'`), q);
     q.maybeSingle = async () => {
       const { rows } = await pg.query(`SELECT * FROM public.${table} WHERE ${where.join(' AND ')} LIMIT 1`);
       if (table === 'parts') await onRead?.();
@@ -88,17 +87,24 @@ beforeEach(async () => {
 afterEach(() => pg.close());
 
 describe('stock of a visit report', () => {
-  it('lowers the stock and writes the history and the part of the report together', async () => {
+  it('a part that is still needed changes no stock and is not listed as used', async () => {
     await save(part('Run Capacitor 35 MFD', 2));
-    expect(await stock(CAP)).toBe(8);
+    expect(await stock(CAP)).toBe(10);
+    expect(await history()).toEqual([]);
+    expect(await used()).toEqual([]);
+  });
+
+  it('0.4 kg of gas lowers the stock by a whole kg, and is not listed as a part of the report', async () => {
+    await save(gas(0.4));
+    expect(await stock(GAS)).toBe(49);
     expect(await history()).toEqual([
-      { type: 'SERVICE_USAGE', quantity: -2, reason: 'Used during visit REP-2026-0001', reference_id: REPORT },
+      { type: 'ADJUSTMENT', quantity: -1, reason: '0.4kg R32 gas charged during visit REP-2026-0001', reference_id: REPORT },
     ]);
-    expect(await used()).toEqual([{ report: REPORT, quantity: 2, total: 500 }]);
+    expect(await used()).toEqual([]);
   });
 
   it('two reports that both read the stock first are both counted', async () => {
-    // Neither goes on before both have read "10 in stock": the moment in which one change used to get lost.
+    // Neither goes on before both have read "50 in stock": the moment in which one change used to get lost.
     let readers = 0;
     let release!: () => void;
     const both = new Promise<void>((r) => { release = r; });
@@ -106,46 +112,37 @@ describe('stock of a visit report', () => {
       if (++readers === 2) release();
       await both;
     };
-    await Promise.all([save(part('Run Capacitor', 3)), save(part('Run Capacitor', 4), REPORT_2)]);
-    expect(await stock(CAP)).toBe(3);
-    expect(await used()).toHaveLength(2);
+    await Promise.all([save(gas(3)), save(gas(4), REPORT_2)]);
+    expect(await stock(GAS)).toBe(43);
+    expect(await history()).toHaveLength(2);
   });
 
   it('too little in stock: takes what is there, never below 0, and the history says so', async () => {
-    await save(part('Run Capacitor', 12));
-    expect(await stock(CAP)).toBe(0);
+    await save(gas(60));
+    expect(await stock(GAS)).toBe(0);
     expect(await history()).toMatchObject([
-      { quantity: -10, reason: 'Used during visit REP-2026-0001 (12 used, only 10 in stock)' },
+      { quantity: -50, reason: '60kg R32 gas charged during visit REP-2026-0001 (60 used, only 50 in stock)' },
     ]);
   });
 
   it('nothing in stock: nothing is written, one warning, the report goes on', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     await pg.exec('UPDATE public.parts SET current_stock = 0');
-    await save(part('Run Capacitor', 1));
+    await save(gas(1));
     expect(await history()).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  it('0.4 kg of gas lowers the stock by a whole kg, and is not listed as a part of the report', async () => {
-    await save(gas(0.4));
-    expect(await stock(GAS)).toBe(49);
-    expect(await history()).toMatchObject([
-      { type: 'ADJUSTMENT', quantity: -1, reason: '0.4kg R32 gas charged during visit REP-2026-0001', reference_id: REPORT },
-    ]);
-    expect(await used()).toEqual([]);
-  });
-
   it('a technician without a staff account: recorded under the first admin', async () => {
-    await save(part('Run Capacitor', 1), REPORT, null);
+    await save(gas(1), REPORT, null);
     expect((await pg.query('SELECT recorded_by FROM public.inventory_transactions')).rows).toEqual([{ recorded_by: ADMIN }]);
   });
 
   it('any other refusal by the database is not repeated and does not stop the report', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     await pg.exec('UPDATE public.parts SET is_active = false');
-    await save(part('Run Capacitor', 1));
-    expect(await stock(CAP)).toBe(10);
+    await save(gas(1));
+    expect(await stock(GAS)).toBe(50);
     expect(warn).toHaveBeenCalledTimes(1);
   });
 });
