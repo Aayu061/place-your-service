@@ -7,6 +7,7 @@
 
 import { Router, Request, Response, NextFunction } from 'express';
 import { telemetryLogService } from '../services/telemetryLog.service.js';
+import { requestMetrics } from '../services/requestMetrics.service.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireRole } from '../middleware/role.js';
 import { redactUrl } from '../utils/safeUrl.js';
@@ -32,6 +33,14 @@ adminTelemetryRouter.get('/health', async (_req: Request, res: Response, next: N
   } catch (error) {
     return next(error);
   }
+});
+
+/**
+ * GET /api/v1/admin/telemetry/latency
+ * Response times per route over the last 15 minutes, slowest first
+ */
+adminTelemetryRouter.get('/latency', (_req: Request, res: Response) => {
+  res.json({ success: true, data: requestMetrics.summary() });
 });
 
 /**

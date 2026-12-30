@@ -6,6 +6,7 @@ import { startReportEmailDeliveryWorker } from './services/reportEmail.service.j
 import { emailOutboxService } from './services/email/emailOutbox.service.js';
 import { operationsService } from './services/operations.service.js';
 import { telemetryLogService } from './services/telemetryLog.service.js';
+import { requestMetrics } from './services/requestMetrics.service.js';
 import { outboxService } from './services/outbox.service.js';
 import { customerAccountService } from './services/customerAccount.service.js';
 import { privacyHousekeepingService } from './services/privacyHousekeeping.service.js';
@@ -19,6 +20,7 @@ let reportEmailWorker: NodeJS.Timeout | null = null;
 let outboxEmailWorker: NodeJS.Timeout | null = null;
 let notificationWorker: NodeJS.Timeout | null = null;
 let outboundEventWorker: NodeJS.Timeout | null = null;
+let latencyWorker: NodeJS.Timeout | null = null;
 
 function startServer(): void {
   const port = env.PORT;
@@ -66,6 +68,8 @@ function startServer(): void {
       }
     }, 30 * 1000);
     outboundEventWorker.unref();
+    latencyWorker = setInterval(() => requestMetrics.checkAlerts(), 60 * 1000);
+    latencyWorker.unref();
     void operationsService.generateNotifications().catch((error) => logger.error('Initial notification generation failed', {
       error: error instanceof Error ? error.message : 'Unknown worker error',
     }));
@@ -78,6 +82,7 @@ function startServer(): void {
     if (outboxEmailWorker) clearInterval(outboxEmailWorker);
     if (notificationWorker) clearInterval(notificationWorker);
     if (outboundEventWorker) clearInterval(outboundEventWorker);
+    if (latencyWorker) clearInterval(latencyWorker);
 
     if (server) {
       server.close((err) => {
