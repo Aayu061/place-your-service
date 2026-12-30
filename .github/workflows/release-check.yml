@@ -1,0 +1,31 @@
+name: Release check
+
+# After every push to main: is the new version live, and does it answer? If not, this job fails and GitHub emails the
+# owner. It changes nothing. A newer push replaces a check that is still running.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: New version is live and answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node scripts/release-check.mjs
+        env:
+          RELEASE_COMMIT: ${{ github.sha }}
+          RELEASE_URL: https://place-your-service-api-sg.onrender.com/api/v1/health
+          RELEASE_ALSO_CHECK: https://place-your-service-api-sg.onrender.com/api/v1/health/ready https://place-your-service.vercel.app/
+          RELEASE_UNDO: "Look at PYS first. To undo: if the website was released together with PYS, put the website back first (Vercel, Deployments). Then Render, place-your-service-api-sg, Events, Rollback. If this release changed the database, ask before undoing."

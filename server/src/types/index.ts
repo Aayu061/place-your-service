@@ -46,6 +46,8 @@ export interface HealthCheckData {
   timestamp: string;
   uptimeSeconds: number;
   environment: string;
+  /** First 7 characters of the running version (public repository); null when not on Render. */
+  commit: string | null;
   database?: {
     connected: boolean;
     latencyMs?: number;

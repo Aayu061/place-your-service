@@ -43,6 +43,7 @@ const PUBLIC = [
   'HEAD /',
   'GET /api/v1/health',
   'GET /api/v1/health/ready',
+  'GET /api/v1/health/alerts', // names of alerts only, for the uptime job
   'GET /api/v1/catalog',
   'POST /api/v1/auth/login',
   'POST /api/v1/auth/logout',

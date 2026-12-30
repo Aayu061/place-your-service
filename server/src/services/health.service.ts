@@ -15,6 +15,7 @@ export class HealthService {
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor(process.uptime()),
       environment: env.NODE_ENV,
+      commit: process.env.RENDER_GIT_COMMIT?.slice(0, 7) ?? null,
     };
   }
 
@@ -32,6 +33,7 @@ export class HealthService {
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.floor(process.uptime()),
       environment: env.NODE_ENV,
+      commit: process.env.RENDER_GIT_COMMIT?.slice(0, 7) ?? null,
       database: {
         connected: dbStatus.connected,
         latencyMs: dbStatus.latencyMs,
