@@ -1,6 +1,8 @@
 import { getSupabaseClient } from '../../lib/supabase.js';
 import { logger } from '../../utils/logger.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../utils/errors.js';
+import { CircuitOpenError } from '../../utils/circuitBreaker.js';
+import { releaseUntriedEmail } from './releaseUntried.js';
 
 function dbError(error: { code?: string; message?: string } | null, action: string): never {
   if (error?.code === '23505') throw new ConflictError(`${action} conflicts with an existing record.`);
@@ -13,6 +15,7 @@ import {
   EmailDeliveryError,
   EmailTagInput,
   EmailTransportResult,
+  emailBreaker,
   getResolvedEmailConfig,
   resendTransport,
   getActiveEmailTransport,
@@ -229,6 +232,21 @@ export class EmailOutboxService {
       sendError = err instanceof Error ? err : new Error('Failed to dispatch email');
     }
 
+    if (sendError instanceof CircuitOpenError && !input.storedCopy) {
+      // Nothing was tried: the queue sends it later. Callers see it as not sent yet, like any email that must be retried.
+      await releaseUntriedEmail('email_deliveries', row.id, row.attempt_count);
+      return {
+        delivery: {
+          ...row,
+          status: 'FAILED',
+          attempt_count: 0,
+          last_error: 'The email service is not answering. The email is queued and is sent automatically later.',
+        },
+        sandboxRedirected: false,
+        effectiveRecipient: row.recipient_email,
+      };
+    }
+
     const succeeded = Boolean(transportResult);
     const retryable =
       !input.storedCopy && (sendError instanceof EmailDeliveryError ? sendError.retryable : true);
@@ -336,6 +354,7 @@ export class EmailOutboxService {
   }
 
   async processPending(limit = 20): Promise<{ processed: number; sent: number; failed: number }> {
+    if (emailBreaker.state === 'OPEN') return { processed: 0, sent: 0, failed: 0 };
     const supabase = getSupabaseClient();
     const { data, error } = await supabase.rpc('claim_email_deliveries', { p_limit: limit });
     if (error) {
@@ -373,6 +392,10 @@ export class EmailOutboxService {
         });
         sent += 1;
       } catch (err) {
+        if (err instanceof CircuitOpenError) {
+          await releaseUntriedEmail('email_deliveries', item.id, item.attempt_count);
+          continue;
+        }
         const retryable = err instanceof EmailDeliveryError ? err.retryable : true;
         await supabase.rpc('complete_email_delivery', {
           p_delivery_id: item.id,

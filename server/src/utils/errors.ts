@@ -69,6 +69,15 @@ export class ValidationError extends AppError {
   }
 }
 
+/** 504: the database or file storage gave no answer in time. A write may still have been saved, so it never says "not saved". */
+export class TimeoutError extends AppError {
+  constructor(isWrite: boolean) {
+    super(504, 'TIMEOUT', isWrite
+      ? 'This took too long. Reload to check whether it was saved.'
+      : 'The server took too long. Please try again.');
+  }
+}
+
 export class InternalServerError extends AppError {
   constructor(message = 'Internal server error', details?: unknown) {
     super(500, 'INTERNAL_SERVER_ERROR', message, details);

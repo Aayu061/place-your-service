@@ -41,6 +41,9 @@ const envSchema = z.object({
   SELLER_UPLOAD_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(3600000), // 1 hour
   // The sign-in paths, in RATE_LIMIT_WINDOW_MS: per visitor for signed calls, per calling address for all others.
   SIGN_IN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
+  // Time limits for calls to Supabase (utils/fetchWithTimeout.ts). The database itself stops a query after 8 seconds.
+  DB_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
+  STORAGE_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
   M2M_API_KEY: z.string().min(16).optional(),
   // Signs technician portal tokens. Must be at least 32 characters in production. It is not
   // validated here on purpose: a missing/short value must not crash the whole server; instead
@@ -94,6 +97,8 @@ function loadEnv(): ServerEnv {
     SELLER_RATE_LIMIT_UPLOADS: process.env.SELLER_RATE_LIMIT_UPLOADS?.trim() || undefined,
     SELLER_UPLOAD_LIMIT_WINDOW_MS: process.env.SELLER_UPLOAD_LIMIT_WINDOW_MS?.trim() || undefined,
     SIGN_IN_RATE_LIMIT_MAX: process.env.SIGN_IN_RATE_LIMIT_MAX?.trim() || undefined,
+    DB_TIMEOUT_MS: process.env.DB_TIMEOUT_MS?.trim() || undefined,
+    STORAGE_TIMEOUT_MS: process.env.STORAGE_TIMEOUT_MS?.trim() || undefined,
     M2M_API_KEY:
       process.env.M2M_API_KEY?.trim() || (isTest ? 'test-only-m2m-api-key-12345' : undefined),
     TECH_JWT_SECRET: process.env.TECH_JWT_SECRET?.trim() || undefined,

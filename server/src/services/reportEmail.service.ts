@@ -2,8 +2,10 @@ import { env } from '../config/env.js';
 import { getSupabaseClient } from '../lib/supabase.js';
 import { BadRequestError, NotFoundError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
+import { CircuitOpenError } from '../utils/circuitBreaker.js';
 import { logActivity } from './audit.service.js';
-import { EmailDeliveryError, getActiveEmailTransport, resendTransport } from './email/emailTransport.service.js';
+import { releaseUntriedEmail } from './email/releaseUntried.js';
+import { EmailDeliveryError, emailBreaker, getActiveEmailTransport, resendTransport } from './email/emailTransport.service.js';
 
 interface EmailDelivery {
   id: string;
@@ -81,6 +83,7 @@ class ResendEmailTransport implements EmailTransport {
         retryable: false,
       };
     } catch (error) {
+      if (error instanceof CircuitOpenError) throw error; // nothing was tried: processPending puts the email back
       const retryable = error instanceof EmailDeliveryError ? error.retryable : true;
       return {
         success: false,
@@ -183,13 +186,21 @@ export class ReportEmailService {
   }
 
   async processPending(limit = 20, actorId?: string) {
+    if (emailBreaker.state === 'OPEN') return { processed: 0, sent: 0, failed: 0 };
     const supabase = getSupabaseClient();
     const { data: deliveries, error } = await supabase.rpc('claim_service_report_email_deliveries', { p_limit: limit });
     if (error) throw new BadRequestError('Could not claim pending service report emails.');
     let sent = 0;
     let failed = 0;
     for (const delivery of (deliveries || []) as EmailDelivery[]) {
-      const outcome = await this.transportProvider().send(delivery);
+      let outcome: TransportResult;
+      try {
+        outcome = await this.transportProvider().send(delivery);
+      } catch (err) {
+        if (!(err instanceof CircuitOpenError)) throw err;
+        await releaseUntriedEmail('service_report_email_deliveries', delivery.id, delivery.attempt_count);
+        continue;
+      }
       const { error: completeError } = await supabase.rpc('complete_service_report_email_delivery', {
         p_delivery_id: delivery.id,
         p_succeeded: outcome.success,

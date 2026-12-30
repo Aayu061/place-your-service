@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
+import { runWithTimeoutTracking } from '../utils/fetchWithTimeout.js';
 
 export function requestIdMiddleware(req: Request, res: Response, next: NextFunction): void {
   const existingId = req.headers['x-request-id'];
@@ -12,5 +13,5 @@ export function requestIdMiddleware(req: Request, res: Response, next: NextFunct
   req.startTime = Date.now();
   res.setHeader('X-Request-Id', requestId);
 
-  next();
+  runWithTimeoutTracking(() => next());
 }
