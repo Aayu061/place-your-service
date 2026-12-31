@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { AppError } from '../utils/errors.js';
+import { AppError, TimeoutError } from '../utils/errors.js';
+import { requestTimedOut } from '../utils/fetchWithTimeout.js';
 import { sendError } from '../utils/apiResponse.js';
 import { logger } from '../utils/logger.js';
 import { sanitizeData } from '../utils/piiSanitizer.js';
@@ -8,11 +9,13 @@ import { env } from '../config/env.js';
 import { telemetryLogService } from '../services/telemetryLog.service.js';
 
 export function errorHandlerMiddleware(
-  err: Error | AppError,
+  original: Error | AppError,
   req: Request,
   res: Response,
   _next: NextFunction
 ): void {
+  // Services turn a failed database call into their own error (often a 400), so the real cause is noted per request.
+  const err = requestTimedOut() ? new TimeoutError(req.method !== 'GET' && req.method !== 'HEAD') : original;
   const isAppError =
     err instanceof AppError ||
     (typeof err === 'object' && err !== null && 'statusCode' in err);
@@ -23,6 +26,8 @@ export function errorHandlerMiddleware(
   const sanitizedDetails = details ? sanitizeData(details) : undefined;
 
   const safeUrl = redactUrl(req.originalUrl);
+
+  if (err !== original) logger.warn('A database or storage call ran out of time', { requestId: req.id, error: original.message });
 
   // Log error
   logger.error(`Error processing request: ${err.message}`, {

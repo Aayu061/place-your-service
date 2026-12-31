@@ -19,6 +19,8 @@ import { useAuth } from '@/hooks/useAuth';
 import { useTheme } from '@/hooks/useTheme';
 import { operationsApi } from '@/services/operationsApi';
 import { GlobalSearchDialog } from '@/components/search/GlobalSearchDialog';
+import { Modal } from '@/components/ui/Modal';
+import { SecondStepForm } from '@/pages/SecondStep';
 import { useToast } from '@/components/ui/useToast';
 import { getIstTodayIso } from '@/utils/date';
 
@@ -52,6 +54,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [exporting, setExporting] = useState(false);
+  const [secondStepOpen, setSecondStepOpen] = useState(false);
 
   const displayName = user?.fullName || (currentRole === 'ADMIN' ? 'Admin User' : 'Staff Member');
   const displayEmail = user?.email || 'authenticated-session@pys.internal';
@@ -374,6 +377,9 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
               </div>
               <DropdownDivider />
+              <DropdownItem icon={<Shield size={14} />} onClick={() => setSecondStepOpen(true)}>
+                Second sign-in step
+              </DropdownItem>
               <DropdownItem icon={<LogOut size={14} />} onClick={() => logout()}>
                 Sign Out
               </DropdownItem>
@@ -410,6 +416,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
         )}
       </header>
+      <Modal isOpen={secondStepOpen} onClose={() => setSecondStepOpen(false)} title="Second sign-in step" maxWidth="440px">
+        <SecondStepForm required={false} onDone={() => undefined} />
+      </Modal>
       <GlobalSearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={(item, params) => onNavigate?.(item, params)} />
     </>
   );

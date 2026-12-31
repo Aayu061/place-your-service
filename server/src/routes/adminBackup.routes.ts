@@ -1,6 +1,7 @@
 // server/src/routes/adminBackup.routes.ts
 import { Router, Request, Response, NextFunction } from 'express';
 import { backupService } from '../services/backup.service.js';
+import { withDbTimeout } from '../utils/fetchWithTimeout.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireRole } from '../middleware/role.js';
 
@@ -18,7 +19,7 @@ adminBackupRouter.get('/backup', async (req: Request, res: Response, next: NextF
   try {
     const format = req.query.format === 'sql' ? 'sql' : 'json';
     const actorEmail = (req as any).user?.email || 'ADMIN';
-    const result = await backupService.generateBackup(format, actorEmail);
+    const result = await withDbTimeout(60_000, () => backupService.generateBackup(format, actorEmail));
 
     res.setHeader('Content-Type', format === 'sql' ? 'application/sql' : 'application/json');
     res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
@@ -56,7 +57,7 @@ adminBackupRouter.get('/backup/metadata', async (_req: Request, res: Response, n
 adminBackupRouter.post('/backup/trigger', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const format = req.body?.format === 'sql' ? 'sql' : 'json';
-    const { filePath, result } = await backupService.saveBackupToDisk(format);
+    const { filePath, result } = await withDbTimeout(60_000, () => backupService.saveBackupToDisk(format));
     return res.json({
       success: true,
       message: `Database backup created successfully: ${result.fileName}`,

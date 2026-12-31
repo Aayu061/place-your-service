@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { getSupabaseClient } from '../lib/supabase.js';
 import { ForbiddenError, UnauthorizedError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
+import { assertSecondStep } from '../utils/secondStep.js';
 
 export type EssRole = 'ESS_ADMIN' | 'ESS_STAFF';
 
@@ -49,6 +50,7 @@ export async function resolveEssActor(token: string): Promise<EssActor> {
   const roles = new Set<EssRole>(((grants ?? []) as Array<{ role: EssRole }>).map((g) => g.role));
   if (isPysAdmin) roles.add('ESS_ADMIN');
   if (roles.size === 0) throw new ForbiddenError('This account has no access to the ESS admin area.');
+  assertSecondStep(token, authData.user, roles.has('ESS_ADMIN'));
 
   return {
     profileId: (profile as any).id,

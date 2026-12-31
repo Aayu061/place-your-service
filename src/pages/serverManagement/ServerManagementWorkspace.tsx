@@ -121,7 +121,13 @@ export interface BackupMetadataResponse {
   recentBackupsError?: string;
 }
 
-type SectionKey = 'health' | 'logs' | 'crashes' | 'metadata';
+export interface LatencyResponse {
+  windowMinutes: number;
+  since: string;
+  routes: { method: string; route: string; count: number; p50: number; p95: number; errorRate: number }[];
+}
+
+type SectionKey = 'latency' | 'health' | 'logs' | 'crashes' | 'metadata';
 type SectionErrors = Partial<Record<SectionKey, string>>;
 
 const UNAVAILABLE = 'Unavailable';
@@ -163,6 +169,7 @@ export const ServerManagementWorkspace: React.FC = () => {
   const [logBufferStartedAt, setLogBufferStartedAt] = useState<string | undefined>(undefined);
   const [crashes, setCrashes] = useState<CrashIncident[]>([]);
   const [metadata, setMetadata] = useState<BackupMetadataResponse | null>(null);
+  const [latency, setLatency] = useState<LatencyResponse | null>(null);
   const [errors, setErrors] = useState<SectionErrors>({});
 
   // Filters for Log Streamer
@@ -189,12 +196,13 @@ export const ServerManagementWorkspace: React.FC = () => {
       if (searchFilter.trim()) queryParams.append('search', searchFilter.trim());
       queryParams.append('limit', '80');
 
-      // Table counts are heavier (one query per table): only on manual/initial loads.
-      const [healthRes, logsRes, crashesRes, metaRes] = await Promise.allSettled([
+      // Table counts are heavier (one query per table), and response times change slowly: only on manual/initial loads.
+      const [healthRes, logsRes, crashesRes, metaRes, latencyRes] = await Promise.allSettled([
         apiClient.get<SystemHealthResponse>('/admin/telemetry/health'),
         apiClient.get<LogsResponse>(`/admin/telemetry/logs?${queryParams.toString()}`),
         apiClient.get<CrashIncident[]>('/admin/telemetry/crashes?limit=20'),
         isBackground ? Promise.resolve(null) : apiClient.get<BackupMetadataResponse>('/admin/database/backup/metadata'),
+        isBackground ? Promise.resolve(null) : apiClient.get<LatencyResponse>('/admin/telemetry/latency'),
       ]);
 
       const nextErrors: SectionErrors = {};
@@ -214,13 +222,17 @@ export const ServerManagementWorkspace: React.FC = () => {
         if (metaRes.value) setMetadata(metaRes.value);
       } else nextErrors.metadata = describeError(metaRes.reason);
 
-      setErrors((prev) => (isBackground ? { ...nextErrors, metadata: prev.metadata } : nextErrors));
+      if (latencyRes.status === 'fulfilled') {
+        if (latencyRes.value) setLatency(latencyRes.value);
+      } else nextErrors.latency = describeError(latencyRes.reason);
+
+      setErrors((prev) => (isBackground ? { ...nextErrors, metadata: prev.metadata, latency: prev.latency } : nextErrors));
 
       if (!isBackground) {
         setLoading(false);
         setLoadedOnce(true);
         const failed = Object.keys(nextErrors).length;
-        if (failed === 4) {
+        if (failed === 5) {
           showToast({
             type: 'error',
             title: 'Could not load server information',
@@ -469,6 +481,60 @@ export const ServerManagementWorkspace: React.FC = () => {
           </CardBody>
         </Card>
       </div>
+
+      {/* RESPONSE TIMES (in memory, since the last restart) */}
+      <Card>
+        <CardHeader>
+          <CardTitle style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Activity size={18} style={{ color: 'var(--color-primary)' }} />
+            Response Times
+          </CardTitle>
+          <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: 'var(--text-xs)' }}>
+            The last 15 minutes, slowest first. "95 of 100" means that 95 of 100 requests were at least this fast.
+            {latency ? ` Counted since the server started at ${formatDateTime(latency.since)}.` : ''}
+          </p>
+        </CardHeader>
+        <CardBody>
+          <div data-testid="latency">
+            {errors.latency ? (
+              <div role="alert" style={{ padding: 'var(--space-4)', textAlign: 'center', color: 'var(--color-danger)', fontSize: 'var(--text-sm)' }}>
+                Response times are unavailable: {errors.latency}
+              </div>
+            ) : !latency ? (
+              <div style={{ padding: 'var(--space-4)', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>{placeholder}</div>
+            ) : latency.routes.length === 0 ? (
+              <div style={{ padding: 'var(--space-4)', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>
+                No requests in the last 15 minutes.
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', fontSize: 'var(--text-xs)', borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left', color: 'var(--text-muted)' }}>
+                      <th style={{ padding: '8px 10px' }}>Request</th>
+                      <th style={{ padding: '8px 10px', textAlign: 'right' }}>Count</th>
+                      <th style={{ padding: '8px 10px', textAlign: 'right' }}>Half</th>
+                      <th style={{ padding: '8px 10px', textAlign: 'right' }}>95 of 100</th>
+                      <th style={{ padding: '8px 10px', textAlign: 'right' }}>Server errors</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {latency.routes.map((r) => (
+                      <tr key={`${r.method} ${r.route}`} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                        <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)' }}>{r.method} {r.route}</td>
+                        <td style={{ padding: '8px 10px', textAlign: 'right' }}>{r.count}</td>
+                        <td style={{ padding: '8px 10px', textAlign: 'right' }}>{Math.round(r.p50)} ms</td>
+                        <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700 }}>{Math.round(r.p95)} ms</td>
+                        <td style={{ padding: '8px 10px', textAlign: 'right' }}>{Math.round(r.errorRate * 100)} %</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </CardBody>
+      </Card>
 
       {/* SECTION 2: SAVED ERRORS (system_error_logs, survives restarts) */}
       <Card>

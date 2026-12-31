@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { logger } from '../utils/logger.js';
 import { redactUrl } from '../utils/safeUrl.js';
+import { requestMetrics, routePattern } from '../services/requestMetrics.service.js';
 
 export function requestLoggerMiddleware(req: Request, res: Response, next: NextFunction): void {
   const startTime = req.startTime || Date.now();
@@ -21,8 +22,11 @@ export function requestLoggerMiddleware(req: Request, res: Response, next: NextF
       userAgent: req.headers['user-agent'] || 'unknown',
     };
 
-    // Suppress successful liveness health checks to prevent log flooding in production
     const pathOnly = originalUrl.split('?')[0];
+    const isHealthPing = pathOnly === '/' || /^(\/api\/v1)?\/health(\/|$)/.test(pathOnly);
+    if (!isHealthPing) requestMetrics.record({ method, route: routePattern(req), status: statusCode, ms: durationMs });
+
+    // Suppress successful liveness health checks to prevent log flooding in production
     const isLivenessPing = pathOnly === '/api/v1/health' || pathOnly === '/health';
     if (isLivenessPing && statusCode < 400) {
       return;

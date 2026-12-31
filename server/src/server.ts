@@ -1,3 +1,4 @@
+import { isSecondStepRequired } from './utils/secondStep.js';
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './utils/logger.js';
@@ -6,6 +7,7 @@ import { startReportEmailDeliveryWorker } from './services/reportEmail.service.j
 import { emailOutboxService } from './services/email/emailOutbox.service.js';
 import { operationsService } from './services/operations.service.js';
 import { telemetryLogService } from './services/telemetryLog.service.js';
+import { requestMetrics } from './services/requestMetrics.service.js';
 import { outboxService } from './services/outbox.service.js';
 import { customerAccountService } from './services/customerAccount.service.js';
 import { privacyHousekeepingService } from './services/privacyHousekeeping.service.js';
@@ -19,6 +21,7 @@ let reportEmailWorker: NodeJS.Timeout | null = null;
 let outboxEmailWorker: NodeJS.Timeout | null = null;
 let notificationWorker: NodeJS.Timeout | null = null;
 let outboundEventWorker: NodeJS.Timeout | null = null;
+let latencyWorker: NodeJS.Timeout | null = null;
 
 function startServer(): void {
   const port = env.PORT;
@@ -27,6 +30,7 @@ function startServer(): void {
     logger.info(`Place Your Service API server started`, {
       port,
       environment: env.NODE_ENV,
+      staffSecondStep: isSecondStepRequired() ? 'on' : 'off',
       pid: process.pid,
     });
     reportEmailWorker = startReportEmailDeliveryWorker();
@@ -66,6 +70,8 @@ function startServer(): void {
       }
     }, 30 * 1000);
     outboundEventWorker.unref();
+    latencyWorker = setInterval(() => requestMetrics.checkAlerts(), 60 * 1000);
+    latencyWorker.unref();
     void operationsService.generateNotifications().catch((error) => logger.error('Initial notification generation failed', {
       error: error instanceof Error ? error.message : 'Unknown worker error',
     }));
@@ -78,6 +84,7 @@ function startServer(): void {
     if (outboxEmailWorker) clearInterval(outboxEmailWorker);
     if (notificationWorker) clearInterval(notificationWorker);
     if (outboundEventWorker) clearInterval(outboundEventWorker);
+    if (latencyWorker) clearInterval(latencyWorker);
 
     if (server) {
       server.close((err) => {

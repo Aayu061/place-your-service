@@ -37,6 +37,13 @@ export class ForbiddenError extends AppError {
   }
 }
 
+/** 403 with its own code: the password was right, the code from the authenticator app is still missing. */
+export class SecondStepRequiredError extends AppError {
+  constructor() {
+    super(403, 'SECOND_STEP_REQUIRED', 'Please enter the code from your authenticator app.');
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = 'Resource not found', details?: unknown) {
     super(404, 'NOT_FOUND', message, details);
@@ -66,6 +73,15 @@ export class PriceChangedError extends AppError {
 export class ValidationError extends AppError {
   constructor(message = 'Request validation failed', details?: unknown) {
     super(422, 'VALIDATION_ERROR', message, details);
+  }
+}
+
+/** 504: the database or file storage gave no answer in time. A write may still have been saved, so it never says "not saved". */
+export class TimeoutError extends AppError {
+  constructor(isWrite: boolean) {
+    super(504, 'TIMEOUT', isWrite
+      ? 'This took too long. Reload to check whether it was saved.'
+      : 'The server took too long. Please try again.');
   }
 }
 

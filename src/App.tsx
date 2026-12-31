@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { AppShell } from '@/layouts/AppShell';
 import { Login } from '@/pages/Login';
+import { SecondStep } from '@/pages/SecondStep';
 import { ErrorBoundary } from '@/components/feedback/ErrorBoundary';
 import { ToastProvider } from '@/components/ui/Toast';
 import { AuthProvider } from '@/context/AuthContext';
@@ -69,7 +70,7 @@ interface AuthenticatedAppProps {
 }
 
 const AuthenticatedApp: React.FC<AuthenticatedAppProps> = ({ onSwitchToTech }) => {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, secondStepRequired, finishSecondStep, logout } = useAuth();
 
   // 1. Session Restoration / Loading State (Eliminates Auth Flicker)
   if (isLoading) {
@@ -106,6 +107,9 @@ const AuthenticatedApp: React.FC<AuthenticatedAppProps> = ({ onSwitchToTech }) =
   }
 
   // 2. Unauthenticated State -> Render Secure Login View
+  if (!user && secondStepRequired && finishSecondStep) {
+    return <SecondStep onDone={finishSecondStep} onSignOut={() => void logout()} />;
+  }
   if (!user) {
     return <Login onSwitchToTech={onSwitchToTech} />;
   }

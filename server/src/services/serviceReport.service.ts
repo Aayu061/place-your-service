@@ -18,7 +18,6 @@ import { normalizeTechnology } from '../utils/technology.js';
 import { logActivity } from './audit.service.js';
 import { billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
 import { getResolvedEmailConfig } from './email/emailTransport.service.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
 import {
   mapServiceReportAssetRow,
   mapServiceReportDetailResponse,
@@ -1572,7 +1571,48 @@ export class ServiceReportService {
   }
 
   /**
-   * Automatically deducts spare parts and refrigerant used during a service visit
+   * Lowers the stock of one part through record_inventory_transaction, which locks the part and writes the stock and the
+   * history in one step: two reports saved together are both counted. With too little in stock it takes what is there
+   * (never below 0) and says so in the history. A problem never stops the report.
+   * An ADJUSTMENT, not SERVICE_USAGE: that would add the rounded number to "Parts used", which the customer sees.
+   */
+  private async takeFromStock(
+    supabase: any,
+    use: {
+      part: { id: string; current_stock: number | null; unit_price: number | null };
+      quantity: number;
+      reason: string;
+      reportId: string;
+      actorId: string | null;
+    }
+  ): Promise<void> {
+    const { part, reportId } = use;
+    let quantity = use.quantity;
+    let problem = 'the stock kept changing';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { error } = await supabase.rpc('record_inventory_transaction', {
+        p_part_id: part.id,
+        p_transaction_type: 'ADJUSTMENT',
+        p_quantity: -quantity,
+        p_reason: quantity === use.quantity ? use.reason : `${use.reason} (${use.quantity} used, only ${quantity} in stock)`,
+        p_actor_profile_id: use.actorId,
+        p_service_report_id: reportId,
+        p_unit_price: part.unit_price ?? 0,
+      });
+      if (!error) return;
+      problem = error.message;
+      if (error.code !== '23514' || !/^Insufficient stock/.test(error.message ?? '')) break;
+
+      const { data } = await supabase.from('parts').select('current_stock').eq('id', part.id).maybeSingle();
+      quantity = Math.min(use.quantity, Number(data?.current_stock ?? 0));
+      if (quantity < 1) break;
+    }
+    logger.warn('Stock was not lowered for a service report', { partId: part.id, reportId, quantity: use.quantity, error: problem });
+  }
+
+  /**
+   * Lowers the stock by the refrigerant charged during the visit. The report's list of parts is what is still NEEDED,
+   * so it changes no stock; parts that were fitted are entered in Operations, Inventory ("Service consumption").
    */
   private async deductInventoryForReport(
     supabase: any,
@@ -1584,58 +1624,6 @@ export class ServiceReportService {
     if (!supabase || typeof supabase.from !== 'function') return;
     const recorderId = await this.resolveOperationalProfileActorId(supabase, actorId);
 
-    // 1. Process spare parts listed in report items
-    if (payload.items && payload.items.length > 0) {
-      for (const item of payload.items) {
-        const partName = item.itemName || item.partNumber;
-        if (!partName) continue;
-        const qty = Math.max(1, Number(item.quantity || 1));
-
-        const safePartName = sanitizePostgrestFilterTerm(partName);
-        if (!safePartName) continue;
-
-        try {
-          const { data: matchedPart } = await supabase
-            .from('parts')
-            .select('id, part_code, name, current_stock, unit_price')
-            .or(`part_code.eq.${safePartName},name.ilike.%${safePartName}%`)
-            .limit(1)
-            .maybeSingle();
-
-          if (matchedPart) {
-            const newStock = Math.max(0, (matchedPart.current_stock || 0) - qty);
-            await supabase
-              .from('parts')
-              .update({ current_stock: newStock, updated_at: new Date().toISOString() })
-              .eq('id', matchedPart.id);
-
-            if (recorderId) {
-              await supabase.from('inventory_transactions').insert({
-                part_id: matchedPart.id,
-                transaction_type: 'SERVICE_USAGE',
-                quantity: -qty,
-                reference_type: 'SERVICE_REPORT',
-                reference_id: reportId,
-                reason: `Used during visit ${reportNumber}`,
-                recorded_by: recorderId,
-              });
-            }
-
-            await supabase.from('service_parts').insert({
-              service_report_id: reportId,
-              part_id: matchedPart.id,
-              quantity: qty,
-              unit_price: matchedPart.unit_price || 0,
-              total_price: (matchedPart.unit_price || 0) * qty,
-            });
-          }
-        } catch (itemErr) {
-          logger.warn('Failed to deduct part stock for item', { partName, error: itemErr });
-        }
-      }
-    }
-
-    // 2. Process refrigerant charged during visit
     for (const asset of payload.assets || []) {
       if (asset.refrigerantAdded && asset.refrigerantType && asset.refrigerantQtyKg && Number(asset.refrigerantQtyKg) > 0) {
         const gasType = asset.refrigerantType.toUpperCase();
@@ -1651,23 +1639,14 @@ export class ServiceReportService {
             .maybeSingle();
 
           if (matchedGas) {
-            const newStock = Math.max(0, (matchedGas.current_stock || 0) - gasQty);
-            await supabase
-              .from('parts')
-              .update({ current_stock: newStock, updated_at: new Date().toISOString() })
-              .eq('id', matchedGas.id);
-
-            if (recorderId) {
-              await supabase.from('inventory_transactions').insert({
-                part_id: matchedGas.id,
-                transaction_type: 'SERVICE_USAGE',
-                quantity: -Math.ceil(gasQty),
-                reference_type: 'SERVICE_REPORT',
-                reference_id: reportId,
-                reason: `${gasQty}kg ${gasType} gas charged during visit ${reportNumber}`,
-                recorded_by: recorderId,
-              });
-            }
+            // Stock is counted in whole kg; the report shows the customer the exact kg.
+            await this.takeFromStock(supabase, {
+              part: matchedGas,
+              quantity: Math.ceil(gasQty),
+              reason: `${gasQty}kg ${gasType} gas charged during visit ${reportNumber}`,
+              reportId,
+              actorId: recorderId,
+            });
           }
         } catch (gasErr) {
           logger.warn('Failed to deduct refrigerant stock', { gasType, error: gasErr });

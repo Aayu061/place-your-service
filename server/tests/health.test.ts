@@ -21,6 +21,14 @@ describe('GET /api/v1/health (Health & Readiness Endpoints)', () => {
     expect(res.headers['x-request-id']).toBeDefined();
   });
 
+  it('says which version runs: the first 7 characters, or null outside Render', async () => {
+    vi.stubEnv('RENDER_GIT_COMMIT', '0123456789abcdef');
+    expect((await request(app).get('/api/v1/health')).body.data.commit).toBe('0123456');
+    vi.stubEnv('RENDER_GIT_COMMIT', undefined);
+    expect((await request(app).get('/api/v1/health')).body.data.commit).toBeNull();
+    vi.unstubAllEnvs();
+  });
+
   it('GET /api/v1/health/ready returns 200 when database is reachable', async () => {
     vi.spyOn(supabaseLib, 'checkSupabaseConnection').mockResolvedValueOnce({
       connected: true,

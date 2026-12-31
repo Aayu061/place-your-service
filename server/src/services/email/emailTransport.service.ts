@@ -2,6 +2,7 @@ import { Resend } from 'resend';
 import nodemailer from 'nodemailer';
 import { env } from '../../config/env.js';
 import { logger } from '../../utils/logger.js';
+import { CircuitBreaker } from '../../utils/circuitBreaker.js';
 
 export interface EmailAttachmentInput {
   filename: string;
@@ -42,6 +43,28 @@ export class EmailDeliveryError extends Error {
     this.retryable = retryable;
     this.code = code;
   }
+}
+
+/**
+ * After 5 network or server failures in a row, no email is tried for a minute. Only around the call to the provider;
+ * the queues keep the emails and try again.
+ */
+export const emailBreaker = new CircuitBreaker({
+  name: 'The email service',
+  failures: 5,
+  openMs: 60_000,
+  isFailure: (err) => !(err instanceof EmailDeliveryError) || err.retryable,
+});
+
+/** Resend's library has no time limit of its own (Gmail's is set on its connection). */
+const RESEND_TIMEOUT_MS = 30_000;
+
+function withinTime<T>(call: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new EmailDeliveryError('The email service did not answer in time.', true, 'RESEND_TIMEOUT')), ms);
+  });
+  return Promise.race([call, limit]).finally(() => clearTimeout(timer));
 }
 
 export const DEFAULT_RESEND_FROM = 'Extreme Sales & Services <onboarding@resend.dev>';
@@ -226,38 +249,40 @@ class GmailTransportService {
     }
 
     assertRecipientAllowed(payload.to);
-    try {
-      const info = await transporter.sendMail({
-        from: config.fromEmail,
-        to: payload.to,
-        replyTo: payload.replyTo || config.replyTo,
-        subject: payload.subject,
-        html: payload.html,
-        text: payload.text,
-        headers: payload.idempotencyKey ? { 'X-Entity-Ref-ID': payload.idempotencyKey } : undefined,
-        attachments: payload.attachments?.map((att) => ({
-          filename: att.filename,
-          content: att.content,
-          contentType: att.contentType,
-        })),
-        disableFileAccess: true,
-        disableUrlAccess: true,
-      });
-      const id = info?.messageId;
-      if (!id) {
-        throw new EmailDeliveryError('Gmail SMTP returned no message id.', true, 'GMAIL_EMPTY_ID');
+    return emailBreaker.run(async () => {
+      try {
+        const info = await transporter.sendMail({
+          from: config.fromEmail,
+          to: payload.to,
+          replyTo: payload.replyTo || config.replyTo,
+          subject: payload.subject,
+          html: payload.html,
+          text: payload.text,
+          headers: payload.idempotencyKey ? { 'X-Entity-Ref-ID': payload.idempotencyKey } : undefined,
+          attachments: payload.attachments?.map((att) => ({
+            filename: att.filename,
+            content: att.content,
+            contentType: att.contentType,
+          })),
+          disableFileAccess: true,
+          disableUrlAccess: true,
+        });
+        const id = info?.messageId;
+        if (!id) {
+          throw new EmailDeliveryError('Gmail SMTP returned no message id.', true, 'GMAIL_EMPTY_ID');
+        }
+        return { transport: 'gmail', providerMessageId: id, effectiveRecipient: payload.to, sandboxRedirected: false };
+      } catch (err) {
+        if (err instanceof EmailDeliveryError) throw err;
+        const e = err as { message?: string; code?: string; responseCode?: number };
+        const code = e.code === 'EAUTH' ? 'GMAIL_AUTH_FAILED' : `GMAIL_${e.code || 'SEND_FAILED'}`;
+        const message =
+          e.code === 'EAUTH'
+            ? 'Gmail rejected the login. Check GMAIL_USER and that GMAIL_APP_PASSWORD is a current 16-letter app password.'
+            : e.message || 'Gmail SMTP send failed';
+        throw new EmailDeliveryError(message, isRetryableSmtpError(e), code);
       }
-      return { transport: 'gmail', providerMessageId: id, effectiveRecipient: payload.to, sandboxRedirected: false };
-    } catch (err) {
-      if (err instanceof EmailDeliveryError) throw err;
-      const e = err as { message?: string; code?: string; responseCode?: number };
-      const code = e.code === 'EAUTH' ? 'GMAIL_AUTH_FAILED' : `GMAIL_${e.code || 'SEND_FAILED'}`;
-      const message =
-        e.code === 'EAUTH'
-          ? 'Gmail rejected the login. Check GMAIL_USER and that GMAIL_APP_PASSWORD is a current 16-letter app password.'
-          : e.message || 'Gmail SMTP send failed';
-      throw new EmailDeliveryError(message, isRetryableSmtpError(e), code);
-    }
+    });
   }
 }
 
@@ -323,57 +348,59 @@ class ResendTransportService {
       ? `[SANDBOX -> ${payload.to}] ${payload.subject}`
       : payload.subject;
 
-    try {
-      const response = await client.emails.send(
-        {
-          from: config.fromEmail,
-          to: [effectiveRecipient],
-          replyTo: payload.replyTo || config.replyTo,
-          subject,
-          html: payload.html,
-          text: payload.text,
-          tags: tags.length ? tags : undefined,
-          attachments: payload.attachments?.map((att) => ({
-            filename: att.filename,
-            content: att.content,
-            contentType: att.contentType,
-          })),
-        },
-        payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : undefined
-      );
+    return emailBreaker.run(async () => {
+      try {
+        const response = await withinTime(client.emails.send(
+          {
+            from: config.fromEmail,
+            to: [effectiveRecipient],
+            replyTo: payload.replyTo || config.replyTo,
+            subject,
+            html: payload.html,
+            text: payload.text,
+            tags: tags.length ? tags : undefined,
+            attachments: payload.attachments?.map((att) => ({
+              filename: att.filename,
+              content: att.content,
+              contentType: att.contentType,
+            })),
+          },
+          payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : undefined
+        ), RESEND_TIMEOUT_MS);
 
-      if (response.error) {
-        const statusCode = (response.error as { statusCode?: number }).statusCode;
-        const rawMessage = response.error.message || 'Resend rejected email send request';
-        const message =
-          config.sandboxMode && rawMessage.toLowerCase().includes('only send testing emails')
-            ? `${rawMessage} (Sandbox mode active with ${config.fromEmail}; verify a domain in Resend or set RESEND_SANDBOX_OVERRIDE_TO for testing.)`
-            : rawMessage;
-        throw new EmailDeliveryError(
-          message,
-          isRetryableResendError(statusCode, rawMessage),
-          response.error.name || 'RESEND_API_ERROR'
-        );
-      }
+        if (response.error) {
+          const statusCode = (response.error as { statusCode?: number }).statusCode;
+          const rawMessage = response.error.message || 'Resend rejected email send request';
+          const message =
+            config.sandboxMode && rawMessage.toLowerCase().includes('only send testing emails')
+              ? `${rawMessage} (Sandbox mode active with ${config.fromEmail}; verify a domain in Resend or set RESEND_SANDBOX_OVERRIDE_TO for testing.)`
+              : rawMessage;
+          throw new EmailDeliveryError(
+            message,
+            isRetryableResendError(statusCode, rawMessage),
+            response.error.name || 'RESEND_API_ERROR'
+          );
+        }
 
-      const id = response.data?.id;
-      if (!id) {
-        throw new EmailDeliveryError('Resend returned empty message id.', true, 'RESEND_EMPTY_ID');
-      }
+        const id = response.data?.id;
+        if (!id) {
+          throw new EmailDeliveryError('Resend returned empty message id.', true, 'RESEND_EMPTY_ID');
+        }
 
-      return {
-        transport: 'resend',
-        providerMessageId: id,
-        effectiveRecipient,
-        sandboxRedirected,
-      };
-    } catch (err) {
-      if (err instanceof EmailDeliveryError) {
-        throw err;
+        return {
+          transport: 'resend',
+          providerMessageId: id,
+          effectiveRecipient,
+          sandboxRedirected,
+        };
+      } catch (err) {
+        if (err instanceof EmailDeliveryError) {
+          throw err;
+        }
+        const message = err instanceof Error ? err.message : 'Unexpected Resend transport failure';
+        throw new EmailDeliveryError(message, true, 'RESEND_NETWORK_ERROR');
       }
-      const message = err instanceof Error ? err.message : 'Unexpected Resend transport failure';
-      throw new EmailDeliveryError(message, true, 'RESEND_NETWORK_ERROR');
-    }
+    });
   }
 
   verifyWebhook(

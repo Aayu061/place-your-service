@@ -1,6 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { fetchWithTimeout } from '../utils/fetchWithTimeout.js';
+
+const limitedFetch = fetchWithTimeout({ dbMs: env.DB_TIMEOUT_MS, storageMs: env.STORAGE_TIMEOUT_MS });
 
 let supabaseClientInstance: SupabaseClient | null = null;
 
@@ -22,6 +25,7 @@ export function getSupabaseClient(): SupabaseClient {
         autoRefreshToken: false,
       },
       global: {
+        fetch: limitedFetch,
         headers: {
           Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
         },
@@ -50,6 +54,7 @@ export function createAuthClient(): SupabaseClient {
       persistSession: false,
       autoRefreshToken: false,
     },
+    global: { fetch: limitedFetch },
   });
 }
 

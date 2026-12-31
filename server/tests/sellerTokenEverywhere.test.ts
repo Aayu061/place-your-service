@@ -43,6 +43,7 @@ const PUBLIC = [
   'HEAD /',
   'GET /api/v1/health',
   'GET /api/v1/health/ready',
+  'GET /api/v1/health/alerts', // names of alerts only, for the uptime job
   'GET /api/v1/catalog',
   'POST /api/v1/auth/login',
   'POST /api/v1/auth/logout',
@@ -226,6 +227,8 @@ const PEOPLE = {
   pysStaff: fakeJwt({ sub: 'u-pys-staff', session_id: 's-pys-staff' }),
   essAdmin: fakeJwt({ sub: 'u-ess-admin', session_id: 's-ess-admin' }),
   essStaff: fakeJwt({ sub: 'u-ess-staff', session_id: 's-ess-staff' }),
+  pysAdminWithCode: fakeJwt({ sub: 'u-pys-admin', session_id: 's-pys-admin-2', aal: 'aal2' }),
+  essAdminWithCode: fakeJwt({ sub: 'u-ess-admin', session_id: 's-ess-admin-2', aal: 'aal2' }),
 };
 
 beforeEach(() => {
@@ -435,6 +438,50 @@ describe('a seller token on every route (F10)', { timeout: 120_000 }, () => {
       if (res.status === 401 || res.status === 403) wrong.push(`${key}: ${res.status}`);
     }
     expect(wrong).toEqual([]);
+  });
+
+  describe('the second sign-in step (STAFF_2STEP_REQUIRED=true)', () => {
+    const PYS_ROUTES = STAFF_ROUTES.filter((k) => !isTech(k));
+    beforeEach(() => vi.stubEnv('STAFF_2STEP_REQUIRED', 'true'));
+
+    it('a PYS Admin with only the password -> 403 SECOND_STEP_REQUIRED on every staff route', async () => {
+      expect(await refusals(PYS_ROUTES, { 'PYS Admin': { bearer: PEOPLE.pysAdmin } }, () => 403, ['profiles', 'staff'])).toEqual([]);
+      expect((await send('GET /api/v1/auth/me', { bearer: PEOPLE.pysAdmin })).body.error.code).toBe('SECOND_STEP_REQUIRED');
+    });
+
+    it('a PYS Admin and an ESS Admin with only the password -> 403 on every ESS admin route', async () => {
+      const who = { 'PYS Admin': { actor: PEOPLE.pysAdmin }, 'ESS Admin': { actor: PEOPLE.essAdmin } };
+      const identity = [...SIGNATURE_TABLES, 'profiles', 'app_role_grants', 'staff'];
+      expect(await refusals(ADMIN_ROUTES, who, () => 403, identity)).toEqual([]);
+      expect((await send('GET /api/v1/ess/admin/me', { actor: PEOPLE.essAdmin })).body.error.code).toBe('SECOND_STEP_REQUIRED');
+    });
+
+    it('with the code given both pass everywhere', async () => {
+      const wrong: string[] = [];
+      for (const key of PYS_ROUTES) if ((await send(key, { bearer: PEOPLE.pysAdminWithCode })).status === 403) wrong.push(key);
+      for (const key of ADMIN_ROUTES) if ((await send(key, { actor: PEOPLE.essAdminWithCode })).status === 403) wrong.push(key);
+      expect(wrong).toEqual([]);
+    });
+
+    it('PYS Staff and ESS Staff who set it up themselves need the code too', async () => {
+      const known = fake.getUser.getMockImplementation()!;
+      fake.getUser.mockImplementation(async (token: string) => {
+        const answer = await known(token);
+        return { ...answer, data: { user: { ...answer.data.user, factors: [{ status: 'verified' }] } } };
+      });
+      for (const [key, creds] of [
+        ['GET /api/v1/customers', { bearer: PEOPLE.pysStaff }],
+        ['GET /api/v1/ess/admin/me', { actor: PEOPLE.essStaff }],
+      ] as const) expect((await send(key, creds)).body?.error?.code, key).toBe('SECOND_STEP_REQUIRED');
+      expect(reached).toEqual([]);
+    });
+
+    it('staff without a set-up, technicians and sellers: no change', async () => {
+      expect((await send('GET /api/v1/customers', { bearer: PEOPLE.pysStaff })).status).toBe(PASSED);
+      expect((await send('GET /api/v1/ess/admin/me', { actor: PEOPLE.essStaff })).status).toBe(PASSED);
+      expect((await send('GET /api/v1/tech/me', { bearer: technicianToken() })).status).toBe(PASSED);
+      expect((await send('GET /api/v1/ess/seller/products', { actor: TOKENS.owner })).status).toBe(PASSED);
+    });
   });
 
   it('F10-04: staff, ESS-role and customer tokens on every seller route -> 401 or 403', async () => {

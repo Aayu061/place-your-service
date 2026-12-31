@@ -1,0 +1,15 @@
+# Checked by hand on 31 Dec 2026: made-up test values, and the public (anon) Supabase key.
+1ab9b845c8eeba5bfaafac579abbc57c995fc466:server/tests/marketplaceSellers.test.ts:generic-api-key:151
+24fa8099b12d99a101c132923bbb12cf110ab73a:src/config/env.ts:jwt:23
+408486c9d1c0afe3c11e85f06b1c9b42a75ad530:server/tests/platformIntegrationAndGaps.test.ts:generic-api-key:10
+42deced5e84460ea5b75be8c321d077b0edfe490:server/tests/phase1Hardening.test.ts:generic-api-key:32
+43b246b0a7e9d01b1bfbb05886f56a9a89e7034e:server/tests/essIntegration.test.ts:generic-api-key:10
+4ccc7daed1f989f433c4cbd7bf7a12aebe9e8a3a:server/tests/essInsights.test.ts:generic-api-key:377
+7cc5ef9442d02b407cb839dd41d63cda22c98775:server/tests/emailAllowlist.test.ts:generic-api-key:62
+ad2dd3b5b0d722b0de06723e120f77b2b5381924:src/config/env.ts:jwt:23
+ade9c84cedaa3193e3620b6bcb7ce20bc85b3a1d:server/tests/helpers/sellerFakeDb.ts:generic-api-key:7
+b9e1435d3c14339a088358afc31b540ccc073aa2:server/tests/securityAndPrivacy.test.ts:generic-api-key:14
+b9e1435d3c14339a088358afc31b540ccc073aa2:src/config/env.ts:generic-api-key:22
+d1c8768201824b7bbed9618cde84c45ff28c3a69:server/tests/platformIntegrationAndGaps.test.ts:generic-api-key:10
+e522b21deb529d99a18603d1b4e4876ecd0a72c2:server/tests/essStorefront.test.ts:generic-api-key:21
+f2d72f1dd479551323c3ce4e189c11741a4f7ef3:server/tests/marketplaceEnquiries.test.ts:generic-api-key:23

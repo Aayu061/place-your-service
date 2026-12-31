@@ -29,8 +29,10 @@ const flush = async () => {
 };
 
 describe('Server & Database page', () => {
+  let latencyAnswer: unknown;
   beforeEach(() => {
     vi.restoreAllMocks();
+    latencyAnswer = { windowMinutes: 15, since: '2026-11-18T10:00:00.000Z', routes: [{ method: 'GET', route: '/customers/:id', count: 24, p50: 120, p95: 830.4, errorRate: 0.125 }] };
   });
 
   it('shows real counts from the (already unwrapped) API response, including missing tables', async () => {
@@ -64,6 +66,7 @@ describe('Server & Database page', () => {
           recentBackups: [],
         } as never;
       }
+      if (path === '/admin/telemetry/latency') return latencyAnswer as never;
       throw new Error(`unexpected ${path}`);
     });
 
@@ -82,6 +85,18 @@ describe('Server & Database page', () => {
     expect(manifest).toContain('not created');
     expect(container.querySelector('[data-testid="log-buffer-started"]')?.textContent).toMatch(/Since server start at/);
     expect(text).toContain('/api/v1/ess');
+    expect([...container.querySelectorAll('[data-testid="latency"] tbody td')].map((c) => c.textContent)).toEqual(['GET /customers/:id', '24', '120 ms', '830 ms', '13 %']);
+    cleanup();
+  });
+
+  it('says so when no request came in the last 15 minutes', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path === '/admin/telemetry/latency') return { windowMinutes: 15, since: '2026-11-18T10:00:00.000Z', routes: [] } as never;
+      throw new Error('not needed here');
+    });
+    const { container, cleanup } = render(<ServerManagementWorkspace />);
+    await flush();
+    expect(container.querySelector('[data-testid="latency"]')?.textContent).toBe('No requests in the last 15 minutes.');
     cleanup();
   });
 
