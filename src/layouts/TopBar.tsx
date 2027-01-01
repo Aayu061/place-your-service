@@ -146,9 +146,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   return (
     <>
       <header className="top-bar">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', width: '100%' }}>
+        <div className="top-bar-row">
           {/* Left: Mobile Toggle + Title */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+          <div className="top-bar-start">
             <button
               type="button"
               onClick={onOpenMobileSidebar}
@@ -168,18 +168,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <Menu size={20} />
             </button>
             <div style={{ minWidth: 0 }}>
-              <h1
-                style={{
-                  fontSize: 'var(--text-base)',
-                  fontWeight: 700,
-                  color: 'var(--text-primary)',
-                  margin: 0,
-                  letterSpacing: '-0.01em',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
+              <h1 className="top-bar-title">
                 {activeItemTitle}
               </h1>
             </div>
@@ -256,7 +245,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </div>
 
           {/* Right Action Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <div className="top-bar-actions">
             {/* Mobile search icon */}
             <button
               type="button"
@@ -304,7 +293,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             {/* Dark / Light Mode Toggle */}
             <button
               type="button"
-              className="pys-icon-circle-btn"
+              className="pys-icon-circle-btn top-bar-wide-only"
               aria-label={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
               title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
               onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
@@ -338,7 +327,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <span className="cta-label-desktop">New Service</span>
             </button>
 
-            <Badge variant={currentRole === 'ADMIN' ? 'brand' : 'neutral'}>
+            <Badge className="top-bar-wide-only" variant={currentRole === 'ADMIN' ? 'brand' : 'neutral'}>
               <Shield size={12} />
               <span>{currentRole}</span>
             </Badge>

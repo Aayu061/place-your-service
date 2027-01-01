@@ -62,14 +62,12 @@ export const SettingsWorkspace: React.FC<{ onNavigate?: (item: string) => void }
 
       if (isAdmin) {
         // Fetch Admin Telemetry & Crashes
-        const telRes = await apiClient.get<{ success: boolean; data: TelemetryHealth }>('/admin/telemetry/health');
-        if (telRes?.data) setTelemetry(telRes.data);
-
-        const crashRes = await apiClient.get<{ success: boolean; data: CrashSummary[] }>('/admin/telemetry/crashes?limit=5');
-        if (crashRes?.data) setCrashes(crashRes.data);
+        setTelemetry(await apiClient.get<TelemetryHealth>('/admin/telemetry/health'));
+        setCrashes(await apiClient.get<CrashSummary[]>('/admin/telemetry/crashes?limit=5'));
       }
     } catch (error) {
       setHealth(null);
+      setTelemetry(null);
       showToast({
         type: 'error',
         title: 'Telemetry check failed',
@@ -175,9 +173,9 @@ export const SettingsWorkspace: React.FC<{ onNavigate?: (item: string) => void }
                   <Cpu size={14} /> CPU PROCESS LOAD
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 800, marginTop: 4 }}>
-                  {telemetry?.cpu?.processCpuPercent ?? 1.2}%
+                  {telemetry ? `${telemetry.cpu.processCpuPercent}%` : '–'}
                 </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{telemetry?.cpu?.cores ?? 4} Cores</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{telemetry ? `${telemetry.cpu.cores} Cores` : 'Not known'}</div>
               </div>
 
               <div style={{ padding: '12px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)' }}>
@@ -185,10 +183,10 @@ export const SettingsWorkspace: React.FC<{ onNavigate?: (item: string) => void }
                   <Activity size={14} /> HEAP MEMORY
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 800, marginTop: 4 }}>
-                  {telemetry?.memory?.heapUsedMb ?? 48} MB
+                  {telemetry ? `${telemetry.memory.heapUsedMb} MB` : '–'}
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  {telemetry?.memory?.heapUsagePercent ?? 65}% used
+                  {telemetry ? `${telemetry.memory.heapUsagePercent}% used` : 'Not known'}
                 </div>
               </div>
 
@@ -197,10 +195,14 @@ export const SettingsWorkspace: React.FC<{ onNavigate?: (item: string) => void }
                   <Database size={14} /> DB LATENCY
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 800, marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span>{telemetry?.database?.latencyMs ?? 18} ms</span>
-                  <Badge variant="success">Healthy</Badge>
+                  <span>{telemetry ? `${telemetry.database.latencyMs} ms` : '–'}</span>
+                  {telemetry && (
+                    <Badge variant={telemetry.database.status === 'ONLINE' ? 'success' : telemetry.database.status === 'SLOW' ? 'warning' : 'danger'}>
+                      {telemetry.database.status === 'ONLINE' ? 'Healthy' : telemetry.database.status === 'SLOW' ? 'Slow' : 'Not reachable'}
+                    </Badge>
+                  )}
                 </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>jvccvdxfilzlncbgiplk</div>
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{telemetry?.database.details || 'Not known'}</div>
               </div>
 
               <div style={{ padding: '12px', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)' }}>

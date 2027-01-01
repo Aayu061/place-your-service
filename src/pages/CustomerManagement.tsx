@@ -1159,6 +1159,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
     const todayStr = getIstTodayIso();
     const defaultEndStr = calculateDefaultWarrantyEndDate(todayStr);
 
+    setAssetWizardStep(0);
     setAssetFormSiteId(targetSiteId);
     setAssetFormTag('');
     setAssetFormBrand('');
@@ -1176,9 +1177,9 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
     setAssetFormCapacity('');
     setAssetFormRating('');
     setAssetFormRefrigerant('');
-    setAssetFormFloor('Ground Floor');
+    setAssetFormFloor('');
     setAssetFormCustomFloor('');
-    setAssetFormRoom('Reception');
+    setAssetFormRoom('');
     setAssetFormCustomRoom('');
     setAssetFormPurchaseDate(todayStr);
     setAssetFormInstallDate(todayStr);
@@ -1305,9 +1306,52 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
     };
   };
 
+  // The boxes with a star, per step. Nothing is saved before all of them are filled in.
+  const missingAssetFields = (step: number): string[] => {
+    const oneSerial = ['Window AC', 'Portable AC', 'Package AC'].includes(assetFormType) || assetFormHasSingleSerial;
+    const needed: Array<[string, string]> = [
+      [
+        ['Installation Site', assetFormSiteId],
+        ['Brand', assetFormBrandId],
+        ['Model Number', assetFormModelId],
+      ],
+      [
+        ...(oneSerial
+          ? [['Serial Number', assetFormSerial]]
+          : [
+              ['Indoor Unit Serial Number', assetFormIndoorSerial],
+              ['Outdoor Unit Serial Number', assetFormOutdoorSerial],
+            ]),
+        ['Floor Location', assetFormFloor === 'Other' ? assetFormCustomFloor : assetFormFloor],
+        ['Room / Cabin Location', assetFormRoom === 'Other' ? assetFormCustomRoom : assetFormRoom],
+      ],
+      [
+        ['Purchase Date', assetFormPurchaseDate],
+        ['Installation Date', assetFormInstallDate],
+      ],
+    ][step] as Array<[string, string]>;
+    return needed.filter(([, value]) => !value.trim()).map(([label]) => label);
+  };
+
+  const canLeaveAssetStep = (step: number): boolean => {
+    const missing = missingAssetFields(step);
+    setAssetFormError(missing.length ? `Please fill in: ${missing.join(', ')}.` : null);
+    return missing.length === 0;
+  };
+
   const handleCreateAsset = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!assetFormSiteId || !selectedCustomer) return;
+    if (!selectedCustomer) return;
+    if (assetWizardStep < 2) {
+      if (canLeaveAssetStep(assetWizardStep)) setAssetWizardStep(assetWizardStep + 1);
+      return;
+    }
+    const unfinished = [0, 1, 2].find((step) => missingAssetFields(step).length > 0);
+    if (unfinished !== undefined) {
+      canLeaveAssetStep(unfinished);
+      setAssetWizardStep(unfinished);
+      return;
+    }
 
     if (assetFormPurchaseDate && assetFormInstallDate && assetFormPurchaseDate > assetFormInstallDate) {
       setAssetFormError('Purchase date cannot be later than installation date.');
@@ -4117,14 +4161,18 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                 <Button
                   variant="secondary"
                   type="button"
-                  onClick={() => setAssetWizardStep((s) => Math.min(2, s + 1))}
+                  onClick={() => {
+                    if (canLeaveAssetStep(assetWizardStep)) setAssetWizardStep(assetWizardStep + 1);
+                  }}
                 >
                   Next Step →
                 </Button>
               )}
-              <Button variant="primary" type="submit" isLoading={isSubmittingAsset}>
-                Register Asset
-              </Button>
+              {assetWizardStep === 2 && (
+                <Button variant="primary" type="submit" isLoading={isSubmittingAsset}>
+                  Register Asset
+                </Button>
+              )}
             </div>
           </div>
         </form>

@@ -25,6 +25,13 @@
   cursor: pointer;
 }
 
+/* An icon written inside the label stands beside the text, not above it. */
+.btn > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .btn:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
@@ -505,6 +512,13 @@
   border: 1px solid transparent;
   line-height: var(--leading-none);
   white-space: nowrap;
+}
+
+/* Icon and word on one line (svg is display: block in the reset). */
+.badge > span:has(> svg) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 .badge-neutral {

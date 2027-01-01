@@ -145,6 +145,56 @@
   box-sizing: border-box;
 }
 
+.top-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+}
+
+.top-bar-start {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.top-bar-start > .mobile-menu-trigger {
+  flex-shrink: 0;
+}
+
+.top-bar-title {
+  font-size: var(--text-base);
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.top-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Phone: room for the menu button and the whole page name. The side menu has the theme switch too. */
+@media (max-width: 640px) {
+  .top-bar-row { gap: 8px; }
+  .top-bar-start { gap: 4px; }
+  .top-bar-actions { gap: 6px; }
+  .top-bar-actions > .top-bar-wide-only { display: none; }
+  .top-bar-title {
+    font-size: var(--text-sm);
+    line-height: 1.2;
+    white-space: normal;
+  }
+}
+
 [data-theme="dark"] .top-bar {
   background-color: rgba(11, 43, 38, 0.94);
   border-color: #163832;

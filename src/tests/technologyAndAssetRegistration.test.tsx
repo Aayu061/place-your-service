@@ -5,6 +5,7 @@ import { act } from 'react';
 // @ts-expect-error global React flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 import { createRoot } from 'react-dom/client';
+import { fillAssetStepsOneAndTwo } from './assetFormSteps';
 import { CustomerManagement } from '@/pages/CustomerManagement';
 import { clearClientMasterCache } from '@/utils/customerMasterCache';
 import { AuthContext, AuthContextType } from '@/context/authContextDef';
@@ -706,19 +707,7 @@ describe('Phase B: Technology Normalization & Form Integrity Tests', () => {
         await new Promise((r) => setTimeout(r, 50));
       });
 
-      // Select brand-2 (Daikin)
-      const brandSelect = Array.from(document.body.querySelectorAll('select')).find((s) =>
-        Array.from(s.options).some((o) => o.text.includes('Daikin'))
-      );
-      expect(brandSelect).toBeTruthy();
-      await act(async () => {
-        brandSelect!.value = 'brand-2';
-        brandSelect!.dispatchEvent(new Event('change', { bubbles: true }));
-      });
-
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 50));
-      });
+      await fillAssetStepsOneAndTwo();
 
       // Locate warranty service inputs using label text
       const findInputByLabel = (labelText: string) => {
@@ -787,25 +776,6 @@ describe('Phase B: Technology Normalization & Form Integrity Tests', () => {
 
       // Reconciliation feedback shows success checkmark
       expect(document.body.textContent).toContain('Allocation reconciled: 2 Dry + 1 Jet + 1 Pumpdown = 4 Total Services');
-
-      // Check single serial checkbox to fill single serial
-      const singleSerialCheckbox = Array.from(document.body.querySelectorAll('input[type="checkbox"]')).find(
-        (c) => c.parentElement?.textContent?.includes('Single unit serial only')
-      ) as HTMLInputElement;
-      if (singleSerialCheckbox) {
-        await act(async () => {
-          singleSerialCheckbox.click();
-        });
-      }
-
-      const serialInput = Array.from(document.body.querySelectorAll('label'))
-        .find((l) => l.textContent?.includes('Serial Number *'))
-        ?.parentElement?.querySelector('input') as HTMLInputElement;
-      if (serialInput) {
-        await act(async () => {
-          setInputValue(serialInput, 'SN-VALID-01');
-        });
-      }
 
       // Submit valid form
       await act(async () => {

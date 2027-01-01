@@ -6,6 +6,7 @@ import { act } from 'react';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 import { createRoot } from 'react-dom/client';
 import { AcMasterManagement } from '@/pages/AcMasterManagement';
+import { fillAssetStepsOneAndTwo } from './assetFormSteps';
 import { CustomerManagement } from '@/pages/CustomerManagement';
 import { AuthContext, AuthContextType } from '@/context/authContextDef';
 import { ToastProvider } from '@/components/ui/Toast';
@@ -418,6 +419,7 @@ describe('AC Master Data & Asset Upgrade Suite', () => {
       if (endpoint.includes('/ac-brands')) {
         return { brands: sampleBrands, total: 3 };
       }
+      if (endpoint.includes('/ac-models') && !endpoint.includes('/variants')) return { models: [{ id: 'model-1', brandId: 'brand-1', modelNumber: 'FTKM50', acType: 'Split AC', isActive: true }], total: 1 };
       return {};
     });
 
@@ -466,6 +468,8 @@ describe('AC Master Data & Asset Upgrade Suite', () => {
       installInput.dispatchEvent(new Event('input', { bubbles: true }));
       installInput.dispatchEvent(new Event('change', { bubbles: true }));
     });
+
+    await fillAssetStepsOneAndTwo();
 
     // Click submit
     const submitBtn = Array.from(document.body.querySelectorAll('button')).find(

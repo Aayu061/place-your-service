@@ -3,7 +3,7 @@ import { useServerWarmup } from '@/hooks/useServerWarmup';
 import { Zap, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
 
 export interface ServerWarmupIndicatorProps {
-  /** If inline is true, renders inside a form/container instead of fixed top-right floating */
+  /** If inline is true, renders inside a form/container instead of fixed bottom floating */
   inline?: boolean;
 }
 
@@ -26,8 +26,13 @@ export const ServerWarmupIndicator: React.FC<ServerWarmupIndicatorProps> = ({ in
       }
     : {
         position: 'fixed',
-        top: '16px',
-        right: '16px',
+        // At the bottom and click-through: it never covers a button.
+        bottom: '16px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: 'max-content',
+        maxWidth: 'calc(100vw - 32px)',
+        pointerEvents: 'none',
         zIndex: 9999,
         display: 'flex',
         alignItems: 'center',
