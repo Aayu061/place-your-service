@@ -1431,10 +1431,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                     <div style={{ fontWeight: 500 }}>{detailContract.planName || 'Custom AMC'}</div>
                   </div>
                   <div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Included visits</div>
-                    <div style={{ fontWeight: 500 }}>{detailContract.totalVisits}</div>
-                  </div>
-                  <div>
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Start Date</div>
                     <div style={{ fontWeight: 500 }}>{formatDate(detailContract.startDate)}</div>
                   </div>
