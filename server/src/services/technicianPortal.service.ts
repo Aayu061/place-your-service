@@ -11,6 +11,7 @@ import {
 } from '../utils/techAuth.js';
 import { serviceReportService, normalizeFinalCondition } from './serviceReport.service.js';
 import { logger } from '../utils/logger.js';
+import { freeTechnicianIfIdle } from '../utils/technicianIdle.js';
 import { ServiceVisitType } from '../types/index.js';
 import { addDaysIstIso, getCalendarWeekdayShort, getIstTodayIso } from '../utils/date.js';
 import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
@@ -644,11 +645,8 @@ export class TechnicianPortalService {
         .from('technicians')
         .update({ status: 'BUSY', updated_at: new Date().toISOString() })
         .eq('id', techId);
-    } else if (status === 'COMPLETED') {
-      await supabase
-        .from('technicians')
-        .update({ status: 'AVAILABLE', updated_at: new Date().toISOString() })
-        .eq('id', techId);
+    } else {
+      await freeTechnicianIfIdle(techId);
     }
 
     return {

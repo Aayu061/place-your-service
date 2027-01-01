@@ -882,6 +882,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           gap: '8px',
           borderBottom: '1px solid var(--border-default)',
           paddingBottom: '8px',
@@ -1066,6 +1067,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           gap: 'var(--space-2)',
           borderBottom: '1px solid var(--border-subtle)',
           paddingBottom: 'var(--space-2)',

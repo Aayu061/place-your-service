@@ -134,8 +134,7 @@ export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: str
             size="sm"
             leftIcon={<ExternalLink size={14} />}
             onClick={() => {
-              const url = (import.meta.env.VITE_ESS_STOREFRONT_URL as string | undefined) ||
-                (import.meta.env.PROD ? 'https://extreme-sales-services-gh7s.onrender.com' : 'http://localhost:5002');
+              const url = (import.meta.env.VITE_ESS_STOREFRONT_URL as string | undefined) || config.essAdminUrl.replace(/\/admin$/, '');
               window.open(url, '_blank', 'noopener,noreferrer');
             }}
           >
@@ -154,7 +153,7 @@ export const ExtremeSalesManagementWorkspace: React.FC<{ onNavigate?: (item: str
       </div>
 
       {/* TABS NAVIGATION */}
-      <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 8 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 8 }}>
         <Button
           variant={activeTab === 'bookings' ? 'primary' : 'ghost'}
           size="sm"

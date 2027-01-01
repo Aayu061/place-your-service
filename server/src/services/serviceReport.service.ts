@@ -12,6 +12,7 @@ import {
 } from '../types/index.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
+import { freeTechnicianIfIdle } from '../utils/technicianIdle.js';
 import { redactQuery } from '../utils/safeUrl.js';
 import { bookingConflictText, scheduleService } from './schedule.service.js';
 import { normalizeTechnology } from '../utils/technology.js';
@@ -643,6 +644,8 @@ export class ServiceReportService {
       }
       submittedAtomically = true;
     }
+
+    if (submittedAtomically) await freeTechnicianIfIdle(schedule.technician_id);
 
     // 9. State Machine Transitions
 

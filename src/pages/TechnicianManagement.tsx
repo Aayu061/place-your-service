@@ -288,6 +288,8 @@ export const TechnicianManagement: React.FC<{ onNavigate?: (item: string) => voi
 
   // Open Edit Form
   const handleOpenEditModal = (tech: Technician) => {
+    // Save goes to the selected technician, so it must be the one whose details fill the form.
+    setSelectedTech(tech);
     setFormMode('edit');
     setName(tech.name);
     setPhone(tech.phone);
@@ -2112,7 +2114,7 @@ export const TechnicianManagement: React.FC<{ onNavigate?: (item: string) => voi
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 'var(--space-4)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: 'var(--space-4)' }}>
               {/* PANEL 1: PROFILE & WEEKLY SCHEDULE */}
               <div
                 style={{

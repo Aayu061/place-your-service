@@ -19,6 +19,7 @@ import {
 import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
+import { freeTechnicianIfIdle } from '../utils/technicianIdle.js';
 import { searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawScheduleJoinRecord {
@@ -1562,6 +1563,8 @@ export class ScheduleService {
       }
     }
 
+    await freeTechnicianIfIdle(existing.technicianId);
+
     await logActivity({
       actorProfileId: actorId,
       action: 'SCHEDULE_RESCHEDULED',
@@ -1671,6 +1674,8 @@ export class ScheduleService {
           .eq('id', existing.serviceRequestId);
       }
     }
+
+    await freeTechnicianIfIdle(existing.technicianId);
 
     await logActivity({
       actorProfileId: actorId,

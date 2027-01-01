@@ -17,7 +17,7 @@ function renderDetails(details: Record<string, unknown> | null) {
         {entries.slice(0, 4).map(([key, value]) => (
           <span key={key} style={{ display: 'inline-flex', gap: 4, padding: '2px 6px', background: 'var(--bg-surface-subtle)', borderRadius: 'var(--radius-sm)', fontSize: '11px' }}>
             <span style={{ color: 'var(--text-muted)' }}>{key}:</span>
-            <strong>{typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value)}</strong>
+            <strong>{value === null || value === '' ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)}</strong>
           </span>
         ))}
       </div>

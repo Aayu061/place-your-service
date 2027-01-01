@@ -276,6 +276,17 @@ describe('Phase 9 Frontend Service Scheduling & Technician Assignment Suite', ()
     unmount();
   });
 
+  it('offers the waiting work in New Appointment without opening the Unscheduled tab first', async () => {
+    vi.spyOn(scheduleApi, 'getSchedules').mockResolvedValue({ schedules: [], total: 0, page: 1, pageSize: 15, totalPages: 1 } as never);
+    vi.spyOn(scheduleApi, 'getUnscheduledWork').mockResolvedValue({ items: [sampleUnscheduledItem] } as never);
+    const { container, unmount } = await renderComponent();
+    const button = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'New Appointment');
+    await act(async () => button?.click());
+    expect(document.body.textContent).toContain('Book Appointment for SR-2026-0001');
+    expect(document.body.textContent).not.toContain('No Unscheduled Work Pending');
+    unmount();
+  });
+
   it('4. Opens Schedule & Assign modal and shows "Why this technician" recommendations', async () => {
     vi.spyOn(scheduleApi, 'getSchedules').mockResolvedValue({
       schedules: [sampleSchedule],

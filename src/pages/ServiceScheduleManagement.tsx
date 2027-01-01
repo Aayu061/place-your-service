@@ -225,11 +225,11 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
     fetchSchedules();
   }, [fetchSchedules]);
 
+  // Loaded with the page too, not only on its own tab: "New Appointment" and the number on the tab need it.
+  const isQueueTab = activeTab === 'unscheduled';
   useEffect(() => {
-    if (activeTab === 'unscheduled') {
-      fetchUnscheduledWork();
-    }
-  }, [activeTab, fetchUnscheduledWork]);
+    fetchUnscheduledWork();
+  }, [isQueueTab, fetchUnscheduledWork]);
 
   // Load schedule details when drawer opens
   const openDetailDrawer = useCallback(async (scheduleId: string) => {
@@ -789,7 +789,7 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
           gap: 'var(--space-3)',
         }}
       >
-        <div style={{ display: 'flex', gap: 'var(--space-2)' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-2)' }}>
           <button
             className={`tab-btn ${activeTab === 'today' ? 'active font-bold text-brand' : 'text-muted'}`}
             style={{
