@@ -191,7 +191,7 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
     expect(container.textContent).toContain('ACTIVE CONTRACTS');
     expect(container.textContent).toContain('AMC-2026-0001');
     expect(container.textContent).toContain('Acme Corporation');
-    expect(container.textContent).toContain('QUARTERLY');
+    expect(container.textContent).toContain('Every 3 months (4 visits / yr)');
 
     unmount();
   });

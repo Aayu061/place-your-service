@@ -53,7 +53,7 @@ import { EmptyState } from '@/components/feedback/EmptyState';
 import { useToast } from '@/components/ui/useToast';
 import { formatDate } from '@/utils/formatters';
 import { ModalStepWizard } from '@/components/ui/ModalStepWizard';
-import { getAmcCadenceSlotCount } from '@/utils/amcCadence';
+import { AMC_FREQUENCY_OPTIONS, amcFrequencyLabel, getAmcCadenceSlotCount } from '@/utils/amcCadence';
 import {
   AMC_WIZARD_STEPS,
   AmcContractsApiResponse,
@@ -1171,10 +1171,9 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
             style={{ width: '100%', height: '38px', borderRadius: 'var(--radius-md)' }}
           >
             <option value="ALL">All Frequencies</option>
-            <option value="MONTHLY">Monthly</option>
-            <option value="QUARTERLY">Quarterly</option>
-            <option value="HALF_YEARLY">Half-Yearly</option>
-            <option value="YEARLY">Yearly</option>
+            {AMC_FREQUENCY_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
           </select>
         </div>
 
@@ -1267,7 +1266,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                         {c.planName || 'Custom AMC'}
                       </div>
                       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                        {c.frequency}
+                        {amcFrequencyLabel(c.frequency)}
                       </div>
                     </td>
 
@@ -1446,7 +1445,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                   </div>
                   <div>
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Frequency</div>
-                    <div style={{ fontWeight: 500 }}>{detailContract.frequency}</div>
+                    <div style={{ fontWeight: 500 }}>{amcFrequencyLabel(detailContract.frequency)}</div>
                   </div>
                   <div>
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Start Date</div>
@@ -2047,7 +2046,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                     <option value="">Custom Agreement (No Template)</option>
                     {plans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} ({p.defaultFrequency} • {p.defaultVisitsPerYear} visits)
+                        {p.name} ({amcFrequencyLabel(p.defaultFrequency)})
                       </option>
                     ))}
                   </select>
@@ -2097,7 +2096,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                 {/* Frequency */}
                 <div>
                   <label htmlFor="amc-frequency" style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-primary)' }}>
-                    PM Frequency *
+                    Visit Frequency *
                   </label>
                   <select
                     id="amc-frequency"
@@ -2107,10 +2106,9 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                     onChange={(e) => setFormFrequency(e.target.value as AmcFrequency)}
                     required
                   >
-                    <option value="MONTHLY">Monthly (12 visits / yr)</option>
-                    <option value="QUARTERLY">Quarterly (4 visits / yr)</option>
-                    <option value="HALF_YEARLY">Half-Yearly (2 visits / yr)</option>
-                    <option value="YEARLY">Yearly (1 visit / yr)</option>
+                    {AMC_FREQUENCY_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>{o.label}</option>
+                    ))}
                   </select>
                 </div>
 
@@ -2129,7 +2127,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                   />
                   {cadenceSlotCount > 0 && cadenceSlotCount !== Number(formTotalVisits) && (
                     <span style={{ fontSize: '10px', color: 'var(--color-warning-600, #d97706)', marginTop: '2px', display: 'block' }}>
-                      Notice: Term cadence anticipates {cadenceSlotCount} {formFrequency.toLowerCase()} slots
+                      These dates and this frequency give {cadenceSlotCount} {cadenceSlotCount === 1 ? 'visit' : 'visits'}
                     </span>
                   )}
                 </div>
@@ -2890,12 +2888,9 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                 value={formFrequency}
                 onChange={(e) => setFormFrequency(e.target.value as AmcFrequency)}
               >
-                <option value="MONTHLY">Monthly (12 visits)</option>
-                <option value="BI_MONTHLY">Bi-Monthly (6 visits)</option>
-                <option value="QUARTERLY">Quarterly (4 visits)</option>
-                <option value="FOUR_MONTHLY">Four-Monthly (3 visits)</option>
-                <option value="HALF_YEARLY">Half-Yearly (2 visits)</option>
-                <option value="YEARLY">Yearly (1 visit)</option>
+                {AMC_FREQUENCY_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
               </select>
             </div>
             <div>
@@ -2909,7 +2904,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
               />
               {cadenceSlotCount > 0 && cadenceSlotCount !== Number(formTotalVisits) && (
                 <span style={{ fontSize: '10px', color: 'var(--color-warning-600, #d97706)', marginTop: '2px', display: 'block' }}>
-                  Notice: Term cadence anticipates {cadenceSlotCount} {formFrequency.toLowerCase()} slots
+                  These dates and this frequency give {cadenceSlotCount} {cadenceSlotCount === 1 ? 'visit' : 'visits'}
                 </span>
               )}
             </div>
@@ -3132,10 +3127,9 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                 value={formFrequency}
                 onChange={(e) => setFormFrequency(e.target.value as AmcFrequency)}
               >
-                <option value="MONTHLY">Monthly</option>
-                <option value="QUARTERLY">Quarterly</option>
-                <option value="HALF_YEARLY">Half-Yearly</option>
-                <option value="YEARLY">Yearly</option>
+                {AMC_FREQUENCY_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
               </select>
             </div>
             <div>
@@ -3149,7 +3143,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
               />
               {cadenceSlotCount > 0 && cadenceSlotCount !== Number(formTotalVisits) && (
                 <span style={{ fontSize: '10px', color: 'var(--color-warning-600, #d97706)', marginTop: '2px', display: 'block' }}>
-                  Notice: Term cadence anticipates {cadenceSlotCount} {formFrequency.toLowerCase()} slots
+                  These dates and this frequency give {cadenceSlotCount} {cadenceSlotCount === 1 ? 'visit' : 'visits'}
                 </span>
               )}
             </div>

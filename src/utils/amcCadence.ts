@@ -11,6 +11,22 @@ const intervalMonths: Record<AmcFrequency, number> = {
   ON_DEMAND: 12,
 };
 
+/** Every frequency a plan or contract can have. One missing here shows as the first choice, "Every month". */
+export const AMC_FREQUENCY_OPTIONS: { value: AmcFrequency; label: string }[] = [
+  { value: 'MONTHLY', label: 'Every month (12 visits / yr)' },
+  { value: 'BI_MONTHLY', label: 'Every 2 months (6 visits / yr)' },
+  { value: 'QUARTERLY', label: 'Every 3 months (4 visits / yr)' },
+  { value: 'FOUR_MONTHLY', label: 'Every 4 months (3 visits / yr)' },
+  { value: 'HALF_YEARLY', label: 'Every 6 months (2 visits / yr)' },
+  { value: 'YEARLY', label: 'Once a year (1 visit / yr)' },
+  { value: 'ON_DEMAND', label: 'One-time service (1 visit)' },
+  { value: 'CUSTOM', label: 'Custom (every 3 months)' },
+];
+
+export function amcFrequencyLabel(frequency: string): string {
+  return AMC_FREQUENCY_OPTIONS.find((o) => o.value === frequency)?.label ?? frequency;
+}
+
 function addMonthsSafely(date: Date, months: number): Date {
   const result = new Date(date.getTime());
   const day = result.getUTCDate();
