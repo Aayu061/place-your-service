@@ -8,7 +8,7 @@ import {
 import { NotFoundError, BadRequestError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawSiteJoinRecord {
   id: string;
@@ -89,7 +89,7 @@ export class SiteService {
     }
 
     if (query.search && query.search.trim()) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         siteQuery = siteQuery.or(
           `site_name.ilike.%${term}%,address.ilike.%${term}%,contact_person.ilike.%${term}%,contact_phone.ilike.%${term}%`
@@ -424,7 +424,7 @@ export class SiteService {
         .from('service_schedules')
         .select('*', { count: 'exact', head: true })
         .eq('site_id', siteId)
-        .in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS']);
+        .in('status', ['SCHEDULED', 'ASSIGNED', 'EN_ROUTE', 'IN_PROGRESS']);
 
       if (activeScheduleCount && activeScheduleCount > 0) {
         throw new BadRequestError(

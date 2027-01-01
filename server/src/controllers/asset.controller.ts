@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { assetService } from '../services/asset.service.js';
+import { warrantyVisitsService } from '../services/warrantyVisits.service.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import { AcAssetListQuery } from '../types/index.js';
 
@@ -111,6 +112,14 @@ export class AssetController {
     try {
       const result = await assetService.getAssetAmcHistory(req.params.id as string);
       sendSuccess(res, result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  public async getWarrantyVisits(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      sendSuccess(res, { visits: await warrantyVisitsService.list(req.params.id as string) });
     } catch (err) {
       next(err);
     }

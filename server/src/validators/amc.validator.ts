@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { calculateAmcCadenceDates } from '../utils/amcCadence.js';
+import { calculateVisitDates } from '../utils/visitPlan.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -19,10 +19,6 @@ export const listAmcQuerySchema = z.object({
     .enum(['ALL', 'DRAFT', 'ACTIVE', 'EXPIRING_SOON', 'EXPIRED', 'CANCELLED', 'RENEWED', 'HISTORY'])
     .optional()
     .default('ALL'),
-  frequency: z
-    .enum(['ALL', 'MONTHLY', 'BI_MONTHLY', 'QUARTERLY', 'FOUR_MONTHLY', 'HALF_YEARLY', 'YEARLY', 'CUSTOM', 'ON_DEMAND'])
-    .optional()
-    .default('ALL'),
   planId: z.string().regex(UUID_REGEX, 'Invalid Plan ID format').optional(),
   customerId: z.string().regex(UUID_REGEX, 'Invalid Customer ID format').optional(),
   isExpiringSoon: z
@@ -32,15 +28,18 @@ export const listAmcQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 });
 
+const includedVisits = z.coerce.number().int().min(1, 'Total visits must be at least 1').max(366, 'Total visits cannot be more than 366');
+const firstVisitDate = z.string().regex(DATE_REGEX, 'First visit date must be in YYYY-MM-DD format').optional().nullable();
+
 export const createAmcContractSchema = z
   .object({
     customerId: z.string().regex(UUID_REGEX, 'Invalid Customer ID format'),
     planId: z.string().regex(UUID_REGEX, 'Invalid Plan ID format').optional().nullable(),
     startDate: z.string().regex(DATE_REGEX, 'Start date must be in YYYY-MM-DD format'),
     endDate: z.string().regex(DATE_REGEX, 'End date must be in YYYY-MM-DD format'),
-    frequency: z.enum(['MONTHLY', 'BI_MONTHLY', 'QUARTERLY', 'FOUR_MONTHLY', 'HALF_YEARLY', 'YEARLY', 'CUSTOM', 'ON_DEMAND']),
     totalAmount: z.coerce.number().min(0, 'Total amount cannot be negative'),
-    totalVisits: z.coerce.number().int().min(1, 'Total visits must be at least 1'),
+    totalVisits: includedVisits,
+    firstVisitDate: firstVisitDate,
     dryServiceVisits: z
       .coerce.number()
       .int('Dry service visits must be a whole number')
@@ -89,28 +88,26 @@ export const createAmcContractSchema = z
       path: ['dryServiceVisits'],
     }
   )
-  .refine(
-    (data) => {
-      try {
-        return data.totalVisits === calculateAmcCadenceDates(data.startDate, data.endDate, data.frequency).length;
-      } catch {
-        return false;
-      }
-    },
-    {
-      message: 'Included visits must match the cadence dates within the contract term',
-      path: ['totalVisits'],
+  .superRefine((data, ctx) => {
+    try {
+      calculateVisitDates(data.startDate, data.endDate, data.totalVisits, data.firstVisitDate);
+    } catch (error) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: error instanceof Error ? error.message : 'The visit dates cannot be worked out',
+        path: ['totalVisits'],
+      });
     }
-  );
+  });
 
 export const updateAmcContractSchema = z
   .object({
     planId: z.string().regex(UUID_REGEX, 'Invalid Plan ID format').optional().nullable(),
     startDate: z.string().regex(DATE_REGEX, 'Start date must be in YYYY-MM-DD format').optional(),
     endDate: z.string().regex(DATE_REGEX, 'End date must be in YYYY-MM-DD format').optional(),
-    frequency: z.enum(['MONTHLY', 'BI_MONTHLY', 'QUARTERLY', 'FOUR_MONTHLY', 'HALF_YEARLY', 'YEARLY', 'CUSTOM', 'ON_DEMAND']).optional(),
     totalAmount: z.coerce.number().min(0, 'Total amount cannot be negative').optional(),
-    totalVisits: z.coerce.number().int().min(1, 'Total visits must be at least 1').optional(),
+    totalVisits: includedVisits.optional(),
+    firstVisitDate: firstVisitDate,
     dryServiceVisits: z
       .coerce.number()
       .int('Dry service visits must be a whole number')
@@ -189,9 +186,9 @@ export const renewAmcContractSchema = z
   .object({
     startDate: z.string().regex(DATE_REGEX, 'Start date must be in YYYY-MM-DD format'),
     endDate: z.string().regex(DATE_REGEX, 'End date must be in YYYY-MM-DD format'),
-    frequency: z.enum(['MONTHLY', 'BI_MONTHLY', 'QUARTERLY', 'FOUR_MONTHLY', 'HALF_YEARLY', 'YEARLY', 'CUSTOM', 'ON_DEMAND']).optional(),
     totalAmount: z.coerce.number().min(0, 'Total amount cannot be negative').optional(),
-    totalVisits: z.coerce.number().int().min(1, 'Total visits must be at least 1').optional(),
+    totalVisits: includedVisits.optional(),
+    firstVisitDate: firstVisitDate,
     dryServiceVisits: z
       .coerce.number()
       .int('Dry service visits must be a whole number')
@@ -265,7 +262,6 @@ export const createPlanSchema = z.object({
   category: z.enum(['SPECIAL_COMPREHENSIVE', 'SEMI_COMPREHENSIVE', 'ORDINARY', 'PREMIUM_JACKET', 'STANDALONE']).default('ORDINARY'),
   description: z.string().trim().nullable().optional(),
   coverageSummary: z.string().trim().nullable().optional(),
-  defaultFrequency: z.enum(['MONTHLY', 'BI_MONTHLY', 'QUARTERLY', 'FOUR_MONTHLY', 'HALF_YEARLY', 'YEARLY', 'CUSTOM', 'ON_DEMAND']),
   defaultVisitsPerYear: z.coerce.number().int().min(1).max(52),
   pricingModel: z.enum(['TIERED_TONNAGE', 'FLAT_PER_UNIT', 'PER_SERVICE']).default('TIERED_TONNAGE'),
   rateSplitSmall: z.coerce.number().min(0).nullable().optional(),

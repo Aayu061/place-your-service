@@ -490,7 +490,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                     >
                       {job.schedule_number}
                     </span>
-                    {job.amc_id ? (
+                    {job.amc_id || job.is_warranty ? (
                       <span
                         style={{
                           padding: '2px 8px',
@@ -502,7 +502,7 @@ export function TechnicianDashboard({ onStartReport, filterTab = 'jobs' }: Techn
                           border: '1px solid rgba(168, 85, 247, 0.2)',
                         }}
                       >
-                        AMC Preventive
+                        {job.is_warranty ? 'Warranty visit' : 'AMC Preventive'}
                       </span>
                     ) : (
                       <span

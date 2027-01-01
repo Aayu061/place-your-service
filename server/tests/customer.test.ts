@@ -66,6 +66,21 @@ describe('CustomerService Unit Tests', () => {
       );
     });
 
+    it('finds the same number when the new one is typed with +91 and spaces', async () => {
+      useRows([{ ...other, phone: '9123456780' }]);
+      for (const typed of ['+91 91234 56780', '091234-56780', '(91) 9123456780']) {
+        await expect(customerService.checkPotentialDuplicate(typed, 'Apex Refrigeration')).rejects.toThrow(/phone number already exists/);
+      }
+    });
+
+    it('sends _ and % of an email as plain characters, not as "any character"', async () => {
+      const ilike = vi.fn();
+      const q = { select: () => q, eq: () => q, neq: () => q, ilike: (...a: unknown[]) => (ilike(...a), q), then: (done: (x: unknown) => unknown) => done({ data: [], error: null }) };
+      vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue({ from: () => q } as unknown as ReturnType<typeof supabaseLib.getSupabaseClient>);
+      await customerService.checkPotentialDuplicate('9000000000', 'X', 'a_b%c@example.com');
+      expect(ilike).toHaveBeenCalledWith('email', 'a\\_b\\%c@example.com');
+    });
+
     it('rejects an email held by another customer, ignoring capitals', async () => {
       useRows([{ ...other, email: 'Diff@Example.com' }]);
       await expect(

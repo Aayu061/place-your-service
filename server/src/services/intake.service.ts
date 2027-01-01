@@ -2,7 +2,7 @@ import { getSupabaseClient } from '../lib/supabase.js';
 import { logger } from '../utils/logger.js';
 import { ConflictError, NotFoundError, RequestAlreadySentError, ValidationError } from '../utils/errors.js';
 import { nextBusinessNumber } from '../utils/businessNumber.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 import { logActivity } from './audit.service.js';
 import { customerService } from './customer.service.js';
 import { scheduleService } from './schedule.service.js';
@@ -474,7 +474,7 @@ class IntakeService {
     else if (query.hideRejected) q = q.neq('status', 'REJECTED');
     if (query.kind) q = q.eq('kind', query.kind);
     if (query.search) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         const digits = term.replace(/\D/g, '');
         const parts = [

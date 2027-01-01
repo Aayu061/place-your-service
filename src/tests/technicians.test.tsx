@@ -444,5 +444,26 @@ describe('Phase 7 Frontend Technician Management Suite', () => {
 
     unmount();
   });
-});
 
+  it('saves an edit from the list on that technician, not on the one looked at before', async () => {
+    const second = { ...sampleTechnician, id: 'tech-200', technicianCode: 'TECH-0002', name: 'Second Person', phone: '9000000200' };
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) =>
+      (url.includes('/technicians/tech-100')
+        ? { technician: sampleTechnician }
+        : { technicians: [sampleTechnician, second], total: 2, page: 1, pageSize: 10, totalPages: 1 }) as never
+    );
+    const patchSpy = vi.spyOn(apiClient, 'patch').mockResolvedValue({ technician: second } as never);
+    const { container, unmount } = await renderComponent();
+    const inList = (label: string) =>
+      Array.from(container.querySelectorAll('tbody button')).filter((b) => b.textContent?.trim() === label) as HTMLElement[];
+
+    await act(async () => inList('View')[0].click());
+    await act(async () => inList('Edit')[1].click());
+    expect(document.body.textContent).toContain('Edit Technician: TECH-0002');
+    const save = Array.from(document.body.querySelectorAll('button')).find((b) => b.getAttribute('type') === 'submit' && /save|update/i.test(b.textContent || ''));
+    await act(async () => save?.click());
+    expect(patchSpy).toHaveBeenCalledWith('/technicians/tech-200', expect.objectContaining({ name: 'Second Person' }));
+
+    unmount();
+  });
+});

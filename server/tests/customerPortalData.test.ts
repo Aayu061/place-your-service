@@ -416,7 +416,7 @@ describe('S11b portal v2: pages', () => {
     const d = res.body.data;
     expect(d.ac.serials).toEqual({ indoor: 'INDSERA1234', outdoor: 'OUTSERA5555', unit: 'UNITSERA9876' });
     expect(d.ac.site).toEqual({ name: 'Home A', address: 'A Street 1, Mumbai' });
-    expect(d.ac.warranty).toEqual({ status: 'EXPIRING_SOON', start: '2025-01-10', end: day(10), visitsTotal: 2, visitsUsed: null });
+    expect(d.ac.warranty).toEqual({ status: 'EXPIRING_SOON', start: '2025-01-10', end: day(10), visitsTotal: 2, visitsUsed: 0 });
     expect(d.amc.map((c: Row) => c.contractNumber)).toEqual(['AMC-A-2026', 'AMC-A-2025']);
     expect(d.history).toEqual([
       { reportNumber: 'RPT-A-0001', date: day(-100), serviceType: 'DRY_SERVICE', visitKind: 'AMC', faultReported: null, findings: 'Dusty filter A', workDone: 'Dry service A', outcome: 'COMPLETED', conditionAfter: 'Good', refrigerantKg: 0.5, parts: [], technicianFirstName: 'Sunil', photoCount: 2 },

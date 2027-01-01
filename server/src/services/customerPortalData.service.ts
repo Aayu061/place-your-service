@@ -267,6 +267,12 @@ const acRef = (scope: Scope, assetId: unknown): AcRef | null => {
 };
 
 /** Schedules of the customer's own requests and contracts (nothing else). */
+/** The free warranty visits of the customer's own ACs. */
+async function warrantyVisits(scope: Scope, assetIds: string[] = [...scope.assetById.keys()]): Promise<Row[]> {
+  const ids = assetIds.filter((id) => scope.assetById.has(id));
+  return ids.length ? rows(db().from('service_schedules').select(SCHEDULE_COLUMNS).eq('is_warranty', true).in('asset_id', ids), 'warranty visits') : [];
+}
+
 async function ownSchedules(scope: Scope, only?: { requestIds?: string[]; contractIds?: string[] }): Promise<Row[]> {
   // Narrowing never widens: only ids already in the customer's scope are used.
   const reqIds = (only ? (only.requestIds ?? []) : [...scope.requestById.keys()]).filter((id) => scope.requestById.has(id));
@@ -335,7 +341,7 @@ async function technicianFirstNames(ids: Array<string | null | undefined>): Prom
 }
 
 function visitKind(r: Row): 'AMC' | 'REQUEST' | 'OTHER' {
-  if (r.amc_id || r.visit_type === 'PREVENTIVE') return 'AMC';
+  if (r.amc_id) return 'AMC';
   if (r.service_request_id) return 'REQUEST';
   return 'OTHER';
 }
@@ -468,15 +474,16 @@ export const customerPortalDataService = {
     if (!scope) return null;
     const today = getIstTodayIso();
     const soon = addDaysIstIso(today, ALERT_DAYS);
-    const [schedules, payments, reports] = await Promise.all([
+    const [schedules, freeVisits, payments, reports] = await Promise.all([
       ownSchedules(scope),
+      warrantyVisits(scope),
       rows(db().from('payments').select(PAYMENT_COLUMNS).eq('customer_id', customerId).order('created_at', { ascending: false }), 'bills'),
       ownReports(scope),
     ]);
     const visits = await contractVisitCounts(scope, schedules);
 
     // Next visit: the earliest live visit from today on.
-    const next = schedules
+    const next = [...schedules, ...freeVisits]
       .filter((s) => LIVE_SCHEDULE.has(s.status) && s.scheduled_date >= today)
       .sort((a, b) => (a.scheduled_date + (a.start_time ?? '') < b.scheduled_date + (b.start_time ?? '') ? -1 : 1))[0];
     const techNames = await technicianFirstNames([next?.technician_id]);
@@ -616,6 +623,11 @@ export const customerPortalDataService = {
         technicianFirstName: r.technician_id ? (techs.get(r.technician_id) ?? null) : null,
         photoCount: [r.before_photo_url, r.after_photo_url].filter((p) => photoPath(p)).length,
       }));
+    const freeVisitIds = (await warrantyVisits(scope, [a.id])).filter((v) => ['COMPLETED', 'RESOLVED'].includes(v.status)).map((v) => v.id as string);
+    const freeVisitReports = freeVisitIds.length
+      ? await rows(db().from('service_reports').select('service_schedule_id, primary_outcome, resolution_status').in('service_schedule_id', freeVisitIds), 'warranty visit results')
+      : [];
+    const freeVisitsUsed = freeVisitIds.filter((id) => isCountedAmcVisit({ status: 'COMPLETED' }, freeVisitReports.filter((r) => r.service_schedule_id === id))).length;
     const recommendations = d.items
       .filter((i) => i.asset_id === a.id && !i.is_resolved && str(i.recommended_action) && reportById.has(i.report_id))
       .map((i) => ({ text: String(i.recommended_action).trim(), date: reportById.get(i.report_id)!.service_date, reportNumber: reportById.get(i.report_id)!.report_number }))
@@ -646,8 +658,7 @@ export const customerPortalDataService = {
           start: a.warranty_start_date ?? null,
           end: a.warranty_end_date ?? null,
           visitsTotal: num(a.total_warranty_services),
-          // PYS does not count warranty visits used yet.
-          visitsUsed: null,
+          visitsUsed: freeVisitsUsed,
         },
       },
       amc: contracts.map((c) => ({ id: c.id, contractNumber: c.contract_number, plan: scope.planById.get(c.plan_id)?.name ?? null, status: c.status, endDate: c.end_date })),

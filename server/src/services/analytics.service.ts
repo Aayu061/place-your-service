@@ -142,7 +142,7 @@ export class AnalyticsService {
     }
 
     const startDateIso = addDaysIstIso(today, -6);
-    const openStatuses = ['REQUESTED', 'PENDING', 'SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_PARTS', 'REVISIT_REQUIRED', 'ON_HOLD'];
+    const openStatuses = ['REQUESTED', 'PENDING', 'SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE', 'ASSIGNED', 'EN_ROUTE', 'IN_PROGRESS', 'AWAITING_PARTS', 'REVISIT_REQUIRED', 'ON_HOLD'];
     const dispatchStatuses = ['REQUESTED', 'PENDING', 'AWAITING_PARTS', 'REVISIT_REQUIRED'];
 
     const [
@@ -349,7 +349,7 @@ export class AnalyticsService {
         supabase
           .from('service_requests')
           .select('id,issue_category,request_type,priority')
-          .in('status', ['NEW', 'TRIAGED', 'SCHEDULED', 'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD']),
+          .in('status', ['REQUESTED', 'PENDING', 'SCHEDULED', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_PARTS', 'REVISIT_REQUIRED', 'ON_HOLD']),
         supabase
           .from('technicians')
           .select('id,name,status')

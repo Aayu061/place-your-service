@@ -64,6 +64,9 @@ import {
   calculateDefaultWarrantyEndDate,
   validateWarrantyAllocation,
 } from '@/utils/warranty';
+import { splitVisits } from '@/utils/visitPlan';
+import { VisitDatesPreview } from '@/components/amc/VisitDatesPreview';
+import { WarrantyVisitList } from '@/components/customers/WarrantyVisitList';
 import {
   AC_TYPE_OPTIONS,
   ASSET_CONDITION_OPTIONS,
@@ -220,6 +223,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
 
   // Warranty Service Allocation (numeric counts, whole numbers >= 0)
   const [assetFormTotalWarrantyServices, setAssetFormTotalWarrantyServices] = useState('');
+  const [assetFormFirstWarrantyVisit, setAssetFormFirstWarrantyVisit] = useState('');
   const [assetFormDryWarrantyVisits, setAssetFormDryWarrantyVisits] = useState('');
   const [assetFormJetWarrantyVisits, setAssetFormJetWarrantyVisits] = useState('');
   const [assetFormPumpdownWarrantyVisits, setAssetFormPumpdownWarrantyVisits] = useState('');
@@ -1082,6 +1086,21 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
     setIsWarrantyEndDateOverridden(Boolean(newEndDate && newEndDate !== expectedDefault));
   };
 
+  // Dry, Jet and Pumpdown follow the total, so the numbers always add up.
+  const handleTotalWarrantyServicesChange = (value: string) => {
+    setAssetFormTotalWarrantyServices(value);
+    if (!value.trim()) {
+      setAssetFormDryWarrantyVisits('');
+      setAssetFormJetWarrantyVisits('');
+      setAssetFormPumpdownWarrantyVisits('');
+      return;
+    }
+    const split = splitVisits(Number(value), Number(assetFormJetWarrantyVisits) || 0, Number(assetFormPumpdownWarrantyVisits) || 0);
+    setAssetFormDryWarrantyVisits(String(split.dry));
+    setAssetFormJetWarrantyVisits(String(split.jet));
+    setAssetFormPumpdownWarrantyVisits(String(split.pumpdown));
+  };
+
   const handleRestoreDefaultWarrantyEndDate = () => {
     if (assetFormWarrantyStartDate) {
       const defaultEnd = calculateDefaultWarrantyEndDate(assetFormWarrantyStartDate);
@@ -1108,6 +1127,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
         assetFormDryWarrantyVisits !== addAssetBaselineRef.current.dryVisits ||
         assetFormJetWarrantyVisits !== addAssetBaselineRef.current.jetVisits ||
         assetFormPumpdownWarrantyVisits !== addAssetBaselineRef.current.pumpdownVisits ||
+        assetFormFirstWarrantyVisit !== addAssetBaselineRef.current.firstWarrantyVisit ||
         assetFormNotes !== addAssetBaselineRef.current.notes)
   );
 
@@ -1130,6 +1150,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
         assetFormPumpdownWarrantyVisits !== editAssetBaselineRef.current.pumpdownVisits ||
         assetFormStatus !== editAssetBaselineRef.current.status ||
         assetFormCondition !== editAssetBaselineRef.current.condition ||
+        assetFormFirstWarrantyVisit !== editAssetBaselineRef.current.firstWarrantyVisit ||
         assetFormNotes !== editAssetBaselineRef.current.notes)
   );
 
@@ -1165,6 +1186,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
     setAssetFormWarrantyEndDate(defaultEndStr);
     setIsWarrantyEndDateOverridden(false);
     setAssetFormTotalWarrantyServices('');
+    setAssetFormFirstWarrantyVisit('');
     setAssetFormDryWarrantyVisits('');
     setAssetFormJetWarrantyVisits('');
     setAssetFormPumpdownWarrantyVisits('');
@@ -1186,6 +1208,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
       installDate: todayStr,
       warrantyStartDate: todayStr,
       warrantyEndDate: defaultEndStr,
+      firstWarrantyVisit: '',
       totalServices: '',
       dryVisits: '',
       jetVisits: '',
@@ -1229,13 +1252,14 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
     const pumpdownStr = asset.pumpdownWarrantyVisits !== null && asset.pumpdownWarrantyVisits !== undefined ? String(asset.pumpdownWarrantyVisits) : '';
 
     setAssetFormTotalWarrantyServices(totalServStr);
+    setAssetFormFirstWarrantyVisit(asset.warrantyFirstVisitDate || '');
     setAssetFormDryWarrantyVisits(dryStr);
     setAssetFormJetWarrantyVisits(jetStr);
     setAssetFormPumpdownWarrantyVisits(pumpdownStr);
 
-    setAssetFormFloor(FLOOR_OPTIONS.includes(asset.floorLocation || '') ? asset.floorLocation! : (asset.floorLocation ? 'Other' : 'Ground Floor'));
+    setAssetFormFloor(FLOOR_OPTIONS.includes(asset.floorLocation || '') ? asset.floorLocation! : (asset.floorLocation ? 'Other' : ''));
     setAssetFormCustomFloor(FLOOR_OPTIONS.includes(asset.floorLocation || '') ? '' : (asset.floorLocation || ''));
-    setAssetFormRoom(ROOM_OPTIONS.includes(asset.roomLocation || '') ? asset.roomLocation! : (asset.roomLocation ? 'Other' : 'Reception'));
+    setAssetFormRoom(ROOM_OPTIONS.includes(asset.roomLocation || '') ? asset.roomLocation! : (asset.roomLocation ? 'Other' : ''));
     setAssetFormCustomRoom(ROOM_OPTIONS.includes(asset.roomLocation || '') ? '' : (asset.roomLocation || ''));
     setAssetFormRefrigerant(asset.refrigerantType || '');
     setAssetFormWarranty(asset.warrantyStatus);
@@ -1270,6 +1294,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
       installDate: asset.installationDate || '',
       warrantyStartDate: asset.warrantyStartDate || '',
       warrantyEndDate: asset.warrantyEndDate || '',
+      firstWarrantyVisit: asset.warrantyFirstVisitDate || '',
       totalServices: totalServStr,
       dryVisits: dryStr,
       jetVisits: jetStr,
@@ -1351,6 +1376,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
         totalWarrantyServices: parsedTotal,
         dryWarrantyVisits: parsedDry,
         jetWarrantyVisits: parsedJet,
+        warrantyFirstVisitDate: assetFormFirstWarrantyVisit || null,
         pumpdownWarrantyVisits: parsedPumpdown,
         floorLocation: finalFloor.trim() || undefined,
         roomLocation: finalRoom.trim() || undefined,
@@ -1439,6 +1465,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
         totalWarrantyServices: parsedTotal,
         dryWarrantyVisits: parsedDry,
         jetWarrantyVisits: parsedJet,
+        warrantyFirstVisitDate: assetFormFirstWarrantyVisit || null,
         pumpdownWarrantyVisits: parsedPumpdown,
         floorLocation: finalFloor.trim() || null,
         roomLocation: finalRoom.trim() || null,
@@ -3102,6 +3129,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   >
                     <option value="ALL">All Warranties</option>
                     <option value="UNDER_WARRANTY">Under Warranty</option>
+                    <option value="EXPIRING_SOON">Expiring Soon</option>
                     <option value="EXPIRED">Expired</option>
                     <option value="AMC_COVERED">AMC Covered</option>
                     <option value="OUT_OF_WARRANTY">Out of Warranty</option>
@@ -3755,6 +3783,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   required
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {FLOOR_OPTIONS.map((fl) => (
                     <option key={fl} value={fl}>
                       {fl}
@@ -3784,6 +3813,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   required
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {ROOM_OPTIONS.map((rm) => (
                     <option key={rm} value={rm}>
                       {rm}
@@ -3899,7 +3929,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
             </div>
 
             <p style={{ fontSize: '11px', color: 'var(--text-secondary)', marginBottom: 'var(--space-3)' }}>
-              Specify included warranty services provided by the OEM. If the visit breakdown is unknown, record the total count and leave the visit types blank.
+              Specify included warranty services provided by the OEM. PYS plans the visits by itself: from the first visit date, or spread over the warranty when you leave it empty.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 'var(--space-3)', marginBottom: 'var(--space-2)' }}>
@@ -3910,7 +3940,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                 step="1"
                 placeholder="e.g. 4"
                 value={assetFormTotalWarrantyServices}
-                onChange={(e) => setAssetFormTotalWarrantyServices(e.target.value)}
+                onChange={(e) => handleTotalWarrantyServicesChange(e.target.value)}
               />
 
               <Input
@@ -3941,6 +3971,25 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                 placeholder="e.g. 1"
                 value={assetFormPumpdownWarrantyVisits}
                 onChange={(e) => setAssetFormPumpdownWarrantyVisits(e.target.value)}
+              />
+
+              <Input
+                label="First Visit Date (optional)"
+                type="date"
+                min={assetFormWarrantyStartDate}
+                max={assetFormWarrantyEndDate}
+                value={assetFormFirstWarrantyVisit}
+                onChange={(e) => setAssetFormFirstWarrantyVisit(e.target.value)}
+              />
+            </div>
+
+            <div style={{ marginBottom: 'var(--space-2)' }}>
+              <VisitDatesPreview
+                kind="WARRANTY"
+                start={assetFormWarrantyStartDate}
+                end={assetFormWarrantyEndDate}
+                visits={Number(assetFormTotalWarrantyServices) || 0}
+                firstVisit={assetFormFirstWarrantyVisit}
               />
             </div>
 
@@ -4279,6 +4328,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   onChange={(e) => setAssetFormFloor(e.target.value)}
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {FLOOR_OPTIONS.map((fl) => (
                     <option key={fl} value={fl}>
                       {fl}
@@ -4306,6 +4356,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   onChange={(e) => setAssetFormRoom(e.target.value)}
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {ROOM_OPTIONS.map((rm) => (
                     <option key={rm} value={rm}>
                       {rm}
@@ -4411,7 +4462,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
             </div>
 
             <p style={{ fontSize: '11px', color: 'var(--text-secondary)', marginBottom: 'var(--space-3)' }}>
-              Specify included warranty services provided by the OEM. If the visit breakdown is unknown, record the total count and leave the visit types blank.
+              Specify included warranty services provided by the OEM. PYS plans the visits by itself: from the first visit date, or spread over the warranty when you leave it empty.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 'var(--space-3)', marginBottom: 'var(--space-2)' }}>
@@ -4422,7 +4473,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                 step="1"
                 placeholder="e.g. 4"
                 value={assetFormTotalWarrantyServices}
-                onChange={(e) => setAssetFormTotalWarrantyServices(e.target.value)}
+                onChange={(e) => handleTotalWarrantyServicesChange(e.target.value)}
               />
 
               <Input
@@ -4453,6 +4504,25 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                 placeholder="e.g. 1"
                 value={assetFormPumpdownWarrantyVisits}
                 onChange={(e) => setAssetFormPumpdownWarrantyVisits(e.target.value)}
+              />
+
+              <Input
+                label="First Visit Date (optional)"
+                type="date"
+                min={assetFormWarrantyStartDate}
+                max={assetFormWarrantyEndDate}
+                value={assetFormFirstWarrantyVisit}
+                onChange={(e) => setAssetFormFirstWarrantyVisit(e.target.value)}
+              />
+            </div>
+
+            <div style={{ marginBottom: 'var(--space-2)' }}>
+              <VisitDatesPreview
+                kind="WARRANTY"
+                start={assetFormWarrantyStartDate}
+                end={assetFormWarrantyEndDate}
+                visits={Number(assetFormTotalWarrantyServices) || 0}
+                firstVisit={assetFormFirstWarrantyVisit}
               />
             </div>
 
@@ -4804,7 +4874,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                 </div>
                 <div>
                   <div style={{ color: 'var(--text-muted)' }}>Floor Level</div>
-                  <div style={{ fontWeight: 600, marginTop: '2px' }}>{viewingAsset.floorLocation || 'Ground Floor'}</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>{viewingAsset.floorLocation || 'Not set'}</div>
                 </div>
                 <div>
                   <div style={{ color: 'var(--text-muted)' }}>Room / Cabin Location</div>
@@ -4879,6 +4949,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   ) : (
                     <div style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>No warranty service count recorded</div>
                   )}
+                  {viewingAsset.totalWarrantyServices ? <WarrantyVisitList key={viewingAsset.id} assetId={viewingAsset.id} /> : null}
                 </div>
 
                 <div style={{ color: 'var(--text-secondary)', marginTop: '6px', fontSize: '11px' }}>
@@ -4921,7 +4992,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                         {viewingAsset.currentAmc.contractNumber}
                       </span>
                       <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', marginLeft: '8px' }}>
-                        {viewingAsset.currentAmc.frequency}
+                        {viewingAsset.currentAmc.totalVisits} {viewingAsset.currentAmc.totalVisits === 1 ? 'visit' : 'visits'}
                       </span>
                     </div>
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)' }}>

@@ -11,8 +11,9 @@ import {
 } from '../types/index.js';
 import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
+import { scheduleService } from './schedule.service.js';
 import { logger } from '../utils/logger.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawServiceRequestJoinRecord {
   id: string;
@@ -334,7 +335,7 @@ export class ServiceRequestService {
     }
 
     if (query.search && query.search.trim()) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         reqQuery = reqQuery.or(`request_number.ilike.%${term}%,description.ilike.%${term}%,notes.ilike.%${term}%`);
       }
@@ -507,6 +508,18 @@ export class ServiceRequestService {
     if (error || !updated) {
       logger.error('Failed to transition service request status', { id, error: error?.message });
       throw new BadRequestError(`Failed to update status: ${error?.message || 'Database error'}`);
+    }
+
+    // A cancelled request needs no visit: without this the technician would still go.
+    if (newStatus === 'CANCELLED') {
+      const { data: visits } = await supabase
+        .from('service_schedules')
+        .select('id')
+        .eq('service_request_id', id)
+        .in('status', ['SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE', 'ASSIGNED', 'EN_ROUTE']);
+      for (const visit of visits ?? []) {
+        await scheduleService.cancelSchedule(visit.id, { reason: 'The service request was cancelled' }, actorProfileId || '', ipAddress);
+      }
     }
 
     const response = this.mapServiceRequestRecord(updated as RawServiceRequestJoinRecord);

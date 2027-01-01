@@ -147,8 +147,6 @@ essStorefrontRouter.post(
           customer_id: customerId,
           site_name: 'Primary Location',
           address: 'Customer Address (Converted from ESS Inquiry)',
-          city: 'Mumbai',
-          state: 'Maharashtra',
           is_primary: true,
           is_active: true,
         });
@@ -191,7 +189,7 @@ essStorefrontRouter.post(
       await supabase
         .from('contact_enquiries')
         .update({
-          status: 'CONVERTED',
+          status: 'RESOLVED',
           notes: `Converted to Customer ${customerCode} & Ticket ${reqNumber}`,
         })
         .eq('id', enquiryId);

@@ -7,6 +7,7 @@ export const scheduleStatusEnum = z.enum([
   'DUE',
   'OVERDUE',
   'ASSIGNED',
+  'EN_ROUTE',
   'IN_PROGRESS',
   'RESOLVED',
   'COMPLETED',

@@ -72,6 +72,21 @@ interface ServiceRequestManagementProps {
   initialAssetId?: string;
 }
 
+/** Every type a request can have; website requests use all of them. */
+const REQUEST_TYPE_OPTIONS: [ServiceType, string][] = [
+  ['BREAKDOWN', 'Breakdown'],
+  ['COMPLAINT', 'Complaint'],
+  ['REPAIR', 'Repair'],
+  ['EMERGENCY', 'Emergency'],
+  ['INSTALLATION', 'Installation'],
+  ['UNINSTALLATION', 'Uninstallation'],
+  ['GENERAL_SERVICE', 'General Service'],
+  ['INSPECTION', 'Inspection'],
+  ['PREVENTIVE_MAINTENANCE', 'Preventive Maintenance'],
+  ['UNPLANNED_OTHER', 'Unplanned'],
+  ['OTHER', 'Other'],
+];
+
 export const ServiceRequestManagement: React.FC<ServiceRequestManagementProps> = ({
   initialCustomerId,
   initialSiteId,
@@ -680,10 +695,14 @@ export const ServiceRequestManagement: React.FC<ServiceRequestManagementProps> =
             <option value="SCHEDULED">Scheduled</option>
             <option value="ASSIGNED">Assigned</option>
             <option value="IN_PROGRESS">In Progress</option>
+            <option value="AWAITING_PARTS">Awaiting Parts</option>
+            <option value="REVISIT_REQUIRED">Revisit Required</option>
+            <option value="ON_HOLD">On Hold</option>
             <option value="RESOLVED">Resolved</option>
             <option value="COMPLETED">Completed</option>
+            <option value="PAYMENT">Payment</option>
+            <option value="CLOSED">Closed</option>
             <option value="CANCELLED">Cancelled</option>
-            <option value="ON_HOLD">On Hold</option>
           </select>
 
           {/* Priority Filter */}
@@ -729,13 +748,7 @@ export const ServiceRequestManagement: React.FC<ServiceRequestManagementProps> =
             aria-label="Filter by Request Type"
           >
             <option value="ALL">All Types</option>
-            <option value="BREAKDOWN">Breakdown</option>
-            <option value="GENERAL_SERVICE">General Service</option>
-            <option value="INSTALLATION">Installation</option>
-            <option value="INSPECTION">Inspection</option>
-            <option value="REPAIR">Repair</option>
-            <option value="PREVENTIVE_MAINTENANCE">Preventive Maintenance</option>
-            <option value="OTHER">Other</option>
+            {REQUEST_TYPE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </div>
       </div>
@@ -1188,12 +1201,7 @@ export const ServiceRequestManagement: React.FC<ServiceRequestManagementProps> =
                 }}
                 id="select-request-type"
               >
-                <option value="BREAKDOWN">Breakdown</option>
-                <option value="GENERAL_SERVICE">General Service</option>
-                <option value="INSTALLATION">Installation</option>
-                <option value="INSPECTION">Inspection</option>
-                <option value="REPAIR">Repair</option>
-                <option value="OTHER">Other</option>
+                {REQUEST_TYPE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
 
@@ -1854,12 +1862,7 @@ export const ServiceRequestManagement: React.FC<ServiceRequestManagementProps> =
                   fontSize: 'var(--text-sm)',
                 }}
               >
-                <option value="BREAKDOWN">Breakdown</option>
-                <option value="GENERAL_SERVICE">General Service</option>
-                <option value="INSTALLATION">Installation</option>
-                <option value="INSPECTION">Inspection</option>
-                <option value="REPAIR">Repair</option>
-                <option value="OTHER">Other</option>
+                {REQUEST_TYPE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
 

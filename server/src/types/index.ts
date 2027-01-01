@@ -405,6 +405,8 @@ export interface AcAssetResponse {
   dryWarrantyVisits?: number | null;
   jetWarrantyVisits?: number | null;
   pumpdownWarrantyVisits?: number | null;
+  /** Day of the first free visit; null = spread inside the warranty. */
+  warrantyFirstVisitDate?: string | null;
   floorLocation: string | null;
   roomLocation: string | null;
   refrigerantType: string | null;
@@ -456,6 +458,8 @@ export interface CreateAcAssetPayload {
   dryWarrantyVisits?: number | null;
   jetWarrantyVisits?: number | null;
   pumpdownWarrantyVisits?: number | null;
+  /** Day of the first free visit; null = spread inside the warranty. */
+  warrantyFirstVisitDate?: string | null;
   floorLocation?: string;
   roomLocation?: string;
   refrigerantType?: string | null;
@@ -486,6 +490,8 @@ export interface UpdateAcAssetPayload {
   dryWarrantyVisits?: number | null;
   jetWarrantyVisits?: number | null;
   pumpdownWarrantyVisits?: number | null;
+  /** Day of the first free visit; null = spread inside the warranty. */
+  warrantyFirstVisitDate?: string | null;
   floorLocation?: string;
   roomLocation?: string;
   refrigerantType?: string | null;
@@ -517,6 +523,7 @@ export type ServiceRequestType =
   | 'REPAIR'
   | 'EMERGENCY'
   | 'INSTALLATION'
+  | 'UNINSTALLATION'
   | 'GENERAL_SERVICE'
   | 'INSPECTION'
   | 'PREVENTIVE_MAINTENANCE'
@@ -884,6 +891,8 @@ export interface ServiceScheduleResponse {
   visitNumber: number | null;
   status: ServiceScheduleStatus;
   plannedServiceType?: PlannedServiceType | null;
+  /** A free visit that comes with the warranty of the AC. */
+  isWarranty?: boolean;
   isSystemGenerated: boolean;
   technicianId?: string | null;
   technicianName?: string | null;
@@ -1049,6 +1058,7 @@ export interface UnscheduledWorkItem {
   description?: string;
   amcId?: string;
   amcContractNumber?: string;
+  isWarranty?: boolean;
   visitNumber?: number | null;
   suggestedDurationMinutes: number;
 }
@@ -1068,6 +1078,8 @@ export interface AmcContractResponse {
   frequency: AmcFrequency;
   totalAmount: number;
   totalVisits: number;
+  /** Day of the first visit; null = the start date. */
+  firstVisitDate?: string | null;
   dryServiceVisits?: number | null;
   jetServiceVisits?: number | null;
   pumpdownServiceVisits?: number | null;
@@ -1100,9 +1112,9 @@ export interface CreateAmcContractPayload {
   planId?: string | null;
   startDate: string;
   endDate: string;
-  frequency: AmcFrequency;
   totalAmount: number;
   totalVisits: number;
+  firstVisitDate?: string | null;
   dryServiceVisits?: number | null;
   jetServiceVisits?: number | null;
   pumpdownServiceVisits?: number | null;
@@ -1115,9 +1127,9 @@ export interface UpdateAmcContractPayload {
   planId?: string | null;
   startDate?: string;
   endDate?: string;
-  frequency?: AmcFrequency;
   totalAmount?: number;
   totalVisits?: number;
+  firstVisitDate?: string | null;
   dryServiceVisits?: number | null;
   jetServiceVisits?: number | null;
   pumpdownServiceVisits?: number | null;
@@ -1158,9 +1170,9 @@ export interface PmGenerationResult {
 export interface RenewAmcContractPayload {
   startDate: string;
   endDate: string;
-  frequency?: AmcFrequency;
   totalAmount?: number;
   totalVisits?: number;
+  firstVisitDate?: string | null;
   dryServiceVisits?: number | null;
   jetServiceVisits?: number | null;
   pumpdownServiceVisits?: number | null;
@@ -1234,7 +1246,6 @@ export interface AssetHealthResponse {
 export interface AmcContractListQuery {
   search?: string;
   status?: 'ALL' | AmcStatus | 'HISTORY';
-  frequency?: 'ALL' | AmcFrequency;
   planId?: string;
   customerId?: string;
   isExpiringSoon?: boolean;

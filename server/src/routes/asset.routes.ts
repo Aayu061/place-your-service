@@ -58,6 +58,13 @@ assetRouter.get(
   assetController.getAssetAmcHistory.bind(assetController)
 );
 
+// The free visits of the warranty
+assetRouter.get(
+  '/:id/warranty-visits',
+  validate(assetIdParamSchema),
+  assetController.getWarrantyVisits.bind(assetController)
+);
+
 // 7. Get asset health & reliability metrics
 assetRouter.get(
   '/:id/health',

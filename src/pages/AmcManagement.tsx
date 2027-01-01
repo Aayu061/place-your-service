@@ -36,7 +36,6 @@ import {
   AmcContract,
   AmcPlan,
   AmcCoveredAsset,
-  AmcFrequency,
   AmcStatus,
   Customer,
   AcAsset,
@@ -53,7 +52,8 @@ import { EmptyState } from '@/components/feedback/EmptyState';
 import { useToast } from '@/components/ui/useToast';
 import { formatDate } from '@/utils/formatters';
 import { ModalStepWizard } from '@/components/ui/ModalStepWizard';
-import { getAmcCadenceSlotCount } from '@/utils/amcCadence';
+import { previewVisitDates, splitVisits } from '@/utils/visitPlan';
+import { VisitDatesPreview } from '@/components/amc/VisitDatesPreview';
 import {
   AMC_WIZARD_STEPS,
   AmcContractsApiResponse,
@@ -84,7 +84,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
   const pageSize = 15;
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('search') || '');
   const [statusFilter, setStatusFilter] = useState<string>(() => new URLSearchParams(window.location.search).get('status') || 'ACTIVE');
-  const [frequencyFilter, setFrequencyFilter] = useState<string>('ALL');
   const [isLoading, setIsLoading] = useState(true);
   const [primarySection, setPrimarySection] = useState<'CONTRACTS' | 'RATE_CARDS'>('CONTRACTS');
 
@@ -113,7 +112,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
   const [formPlanId, setFormPlanId] = useState('');
   const [formStartDate, setFormStartDate] = useState('');
   const [formEndDate, setFormEndDate] = useState('');
-  const [formFrequency, setFormFrequency] = useState<AmcFrequency>('QUARTERLY');
+  const [formFirstVisit, setFormFirstVisit] = useState('');
   const [formTotalAmount, setFormTotalAmount] = useState<number>(0);
   const [formTotalVisits, setFormTotalVisits] = useState<number>(4);
   const [formDryVisits, setFormDryVisits] = useState<number>(0);
@@ -145,8 +144,16 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
   const allocatedVisits = formDryVisits + formJetVisits + formPumpdownVisits;
   const remainingVisits = formTotalVisits - allocatedVisits;
   const isAllocationValid = allocatedVisits === formTotalVisits && formTotalVisits > 0;
-  const cadenceSlotCount = getAmcCadenceSlotCount(formStartDate, formEndDate, formFrequency);
-  const isCadenceValid = cadenceSlotCount > 0 && cadenceSlotCount === Number(formTotalVisits);
+  const visitPlan = previewVisitDates('AMC', formStartDate, formEndDate, formTotalVisits, formFirstVisit);
+  const isVisitPlanValid = visitPlan.dates.length > 0;
+
+  const handleVisitsChange = (visits: number) => {
+    setFormTotalVisits(visits);
+    const split = splitVisits(visits, formJetVisits, formPumpdownVisits);
+    setFormDryVisits(split.dry);
+    setFormJetVisits(split.jet);
+    setFormPumpdownVisits(split.pumpdown);
+  };
 
   // Customer dropdown & asset selection options
   const [customersList, setCustomersList] = useState<Customer[]>([]);
@@ -199,7 +206,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
       params.append('pageSize', String(pageSize));
       if (search.trim()) params.append('search', search.trim());
       if (statusFilter !== 'ALL') params.append('status', statusFilter);
-      if (frequencyFilter !== 'ALL') params.append('frequency', frequencyFilter);
       if (preselectedCustomerId) params.append('customerId', preselectedCustomerId);
 
       const res = await apiClient.get<AmcContractsApiResponse>(`/amc-contracts?${params.toString()}`);
@@ -214,7 +220,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [page, pageSize, search, statusFilter, frequencyFilter, preselectedCustomerId, showToast]);
+  }, [page, pageSize, search, statusFilter, preselectedCustomerId, showToast]);
 
   useEffect(() => {
     fetchAuxData();
@@ -378,7 +384,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
     setFormPlanId(pId);
     const chosen = plans.find((p) => p.id === pId);
     if (chosen) {
-      setFormFrequency(chosen.defaultFrequency);
       setFormTotalVisits(chosen.defaultVisitsPerYear);
 
       // Precise visit allocation based on official ESS rate chart
@@ -504,10 +509,10 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
     const today = getIstTodayIso();
     setFormStartDate(today);
     setFormEndDate(addYearsIstIso(today, 1, -1));
-    setFormFrequency('QUARTERLY');
+    setFormFirstVisit('');
     setFormTotalAmount(0);
     setFormTotalVisits(4);
-    setFormDryVisits(0);
+    setFormDryVisits(4);
     setFormJetVisits(0);
     setFormPumpdownVisits(0);
     setFormNotes('');
@@ -556,10 +561,10 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
       });
       return;
     }
-    if (!isCadenceValid) {
+    if (!isVisitPlanValid) {
       showToast({
         title: 'Validation Error',
-        message: `This contract term produces ${cadenceSlotCount} cadence dates. Included visits must match that count.`,
+        message: visitPlan.problem ?? 'Enter the dates and the included visits.',
         type: 'warning',
       });
       return;
@@ -572,7 +577,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
         planId: formPlanId || null,
         startDate: formStartDate,
         endDate: formEndDate,
-        frequency: formFrequency,
+        firstVisitDate: formFirstVisit || null,
         totalAmount: Number(formTotalAmount),
         totalVisits: Number(formTotalVisits),
         dryServiceVisits: Number(formDryVisits),
@@ -877,6 +882,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           gap: '8px',
           borderBottom: '1px solid var(--border-default)',
           paddingBottom: '8px',
@@ -1061,6 +1067,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
       <div
         style={{
           display: 'flex',
+          flexWrap: 'wrap',
           gap: 'var(--space-2)',
           borderBottom: '1px solid var(--border-subtle)',
           paddingBottom: 'var(--space-2)',
@@ -1160,31 +1167,12 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
           </select>
         </div>
 
-        <div style={{ minWidth: '150px' }}>
-          <select
-            className="input-base"
-            value={frequencyFilter}
-            onChange={(e) => {
-              setFrequencyFilter(e.target.value);
-              setPage(1);
-            }}
-            style={{ width: '100%', height: '38px', borderRadius: 'var(--radius-md)' }}
-          >
-            <option value="ALL">All Frequencies</option>
-            <option value="MONTHLY">Monthly</option>
-            <option value="QUARTERLY">Quarterly</option>
-            <option value="HALF_YEARLY">Half-Yearly</option>
-            <option value="YEARLY">Yearly</option>
-          </select>
-        </div>
-
-        {(search || statusFilter !== 'ALL' || frequencyFilter !== 'ALL') && (
+        {(search || statusFilter !== 'ALL') && (
           <Button
             variant="ghost"
             onClick={() => {
               setSearch('');
               setStatusFilter('ALL');
-              setFrequencyFilter('ALL');
               setPage(1);
             }}
           >
@@ -1226,7 +1214,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                 <tr style={{ borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-muted)' }}>
                   <th style={{ padding: '12px 16px', fontSize: 'var(--text-xs)', fontWeight: 600 }}>CONTRACT</th>
                   <th style={{ padding: '12px 16px', fontSize: 'var(--text-xs)', fontWeight: 600 }}>CUSTOMER</th>
-                  <th style={{ padding: '12px 16px', fontSize: 'var(--text-xs)', fontWeight: 600 }}>PLAN &amp; FREQUENCY</th>
+                  <th style={{ padding: '12px 16px', fontSize: 'var(--text-xs)', fontWeight: 600 }}>PLAN &amp; VISITS</th>
                   <th style={{ padding: '12px 16px', fontSize: 'var(--text-xs)', fontWeight: 600 }}>DATES</th>
                   <th style={{ padding: '12px 16px', fontSize: 'var(--text-xs)', fontWeight: 600 }}>COVERED UNITS</th>
                   <th style={{ padding: '12px 16px', fontSize: 'var(--text-xs)', fontWeight: 600 }}>VISITS</th>
@@ -1267,7 +1255,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                         {c.planName || 'Custom AMC'}
                       </div>
                       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                        {c.frequency}
+                        {c.totalVisits} {c.totalVisits === 1 ? 'visit' : 'visits'}
                       </div>
                     </td>
 
@@ -1443,10 +1431,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                   <div>
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Plan Name</div>
                     <div style={{ fontWeight: 500 }}>{detailContract.planName || 'Custom AMC'}</div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Frequency</div>
-                    <div style={{ fontWeight: 500 }}>{detailContract.frequency}</div>
                   </div>
                   <div>
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>Start Date</div>
@@ -1661,7 +1645,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                           setFormPlanId(detailContract.planId || '');
                           setFormStartDate(detailContract.startDate);
                           setFormEndDate(detailContract.endDate);
-                          setFormFrequency(detailContract.frequency);
+                          setFormFirstVisit(detailContract.firstVisitDate ?? '');
                           setFormTotalAmount(detailContract.totalAmount);
                           setFormTotalVisits(detailContract.totalVisits);
                           setFormDryVisits(detailContract.dryServiceVisits ?? 0);
@@ -1738,7 +1722,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                           setFormPlanId(detailContract.planId || '');
                           setFormStartDate(detailContract.startDate);
                           setFormEndDate(detailContract.endDate);
-                          setFormFrequency(detailContract.frequency);
+                          setFormFirstVisit(detailContract.firstVisitDate ?? '');
                           setFormTotalAmount(detailContract.totalAmount);
                           setFormTotalVisits(detailContract.totalVisits);
                           setFormNotes(detailContract.notes || '');
@@ -1773,7 +1757,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                       </Button>
                     </>
                   )}
-                  {['EXPIRING_SOON', 'EXPIRED'].includes(detailContract.status) && (
+                  {detailContract.status === 'EXPIRED' && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -1781,10 +1765,10 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                         setFormCustomerId(detailContract.customerId);
                         setFormPlanId(detailContract.planId || '');
                         const nextStart = addDaysIstIso(detailContract.endDate, 1);
-                        const nextEnd = addDaysIstIso(detailContract.endDate, 365);
+                        const nextEnd = addYearsIstIso(nextStart, 1, -1);
                         setFormStartDate(nextStart);
                         setFormEndDate(nextEnd);
-                        setFormFrequency(detailContract.frequency);
+                        setFormFirstVisit('');
                         setFormTotalAmount(detailContract.totalAmount);
                         setFormTotalVisits(detailContract.totalVisits);
                         const hasBreakdown = detailContract.dryServiceVisits != null || detailContract.jetServiceVisits != null || detailContract.pumpdownServiceVisits != null;
@@ -2047,7 +2031,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                     <option value="">Custom Agreement (No Template)</option>
                     {plans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} ({p.defaultFrequency} • {p.defaultVisitsPerYear} visits)
+                        {p.name} ({p.defaultVisitsPerYear} {p.defaultVisitsPerYear === 1 ? 'visit' : 'visits'} / yr)
                       </option>
                     ))}
                   </select>
@@ -2077,7 +2061,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                       type="button"
                       onClick={() => {
                         if (formStartDate) {
-                          setFormEndDate(addYearsIstIso(formStartDate, 1));
+                          setFormEndDate(addYearsIstIso(formStartDate, 1, -1));
                         }
                       }}
                       style={{ fontSize: '10px', color: 'var(--color-brand)', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600 }}
@@ -2094,26 +2078,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                   />
                 </div>
 
-                {/* Frequency */}
-                <div>
-                  <label htmlFor="amc-frequency" style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-primary)' }}>
-                    PM Frequency *
-                  </label>
-                  <select
-                    id="amc-frequency"
-                    className="input-neomorph"
-                    style={{ width: '100%', marginTop: '4px' }}
-                    value={formFrequency}
-                    onChange={(e) => setFormFrequency(e.target.value as AmcFrequency)}
-                    required
-                  >
-                    <option value="MONTHLY">Monthly (12 visits / yr)</option>
-                    <option value="QUARTERLY">Quarterly (4 visits / yr)</option>
-                    <option value="HALF_YEARLY">Half-Yearly (2 visits / yr)</option>
-                    <option value="YEARLY">Yearly (1 visit / yr)</option>
-                  </select>
-                </div>
-
                 {/* Included Visits */}
                 <div>
                   <label htmlFor="amc-visits" style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-primary)' }}>
@@ -2124,14 +2088,28 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                     type="number"
                     min="1"
                     value={formTotalVisits}
-                    onChange={(e) => setFormTotalVisits(Number(e.target.value))}
+                    onChange={(e) => handleVisitsChange(Number(e.target.value))}
                     required
                   />
-                  {cadenceSlotCount > 0 && cadenceSlotCount !== Number(formTotalVisits) && (
-                    <span style={{ fontSize: '10px', color: 'var(--color-warning-600, #d97706)', marginTop: '2px', display: 'block' }}>
-                      Notice: Term cadence anticipates {cadenceSlotCount} {formFrequency.toLowerCase()} slots
-                    </span>
-                  )}
+                </div>
+
+                {/* First visit */}
+                <div>
+                  <label htmlFor="amc-first-visit" style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-primary)' }}>
+                    First Visit Date
+                  </label>
+                  <Input
+                    id="amc-first-visit"
+                    type="date"
+                    min={formStartDate}
+                    max={formEndDate}
+                    value={formFirstVisit || formStartDate}
+                    onChange={(e) => setFormFirstVisit(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <VisitDatesPreview kind="AMC" start={formStartDate} end={formEndDate} visits={formTotalVisits} firstVisit={formFirstVisit} />
                 </div>
 
                 {/* Live Authoritative Rate Chart Calculation Box */}
@@ -2731,8 +2709,8 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                 <Button
                   variant="primary"
                   type="submit"
-                  disabled={isSubmitting || !isAllocationValid || !isCadenceValid}
-                  title={!isCadenceValid ? 'Included visits must match cadence dates in the contract term' : !isAllocationValid ? 'Total allocation must equal included visits to create agreement' : undefined}
+                  disabled={isSubmitting || !isAllocationValid || !isVisitPlanValid}
+                  title={!isVisitPlanValid ? (visitPlan.problem ?? 'Enter the dates and the included visits') : !isAllocationValid ? 'Total allocation must equal included visits to create agreement' : undefined}
                   id="btn-submit-amc-contract"
                 >
                   {isSubmitting ? 'Creating...' : 'Create Contract'}
@@ -2753,10 +2731,10 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!detailContract) return;
-            if (!isCadenceValid || !isAllocationValid) {
+            if (!isVisitPlanValid || !isAllocationValid) {
               showToast({
                 title: 'Validation Error',
-                message: `Contract terms require ${cadenceSlotCount} cadence dates and a matching Dry, Jet, and Pumpdown allocation.`,
+                message: visitPlan.problem ?? 'Dry, Jet and Pumpdown visits must add up to the included visits.',
                 type: 'warning',
               });
               return;
@@ -2767,7 +2745,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                 planId: formPlanId || null,
                 startDate: formStartDate,
                 endDate: formEndDate,
-                frequency: formFrequency,
+                firstVisitDate: formFirstVisit || null,
                 totalAmount: Number(formTotalAmount),
                 totalVisits: Number(formTotalVisits),
                 dryServiceVisits: Number(formDryVisits),
@@ -2803,7 +2781,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                   setFormPlanId(pId);
                   const selectedPlan = plans.find((p) => p.id === pId);
                   if (selectedPlan) {
-                    if (selectedPlan.defaultFrequency) setFormFrequency(selectedPlan.defaultFrequency);
                     if (selectedPlan.defaultVisitsPerYear) setFormTotalVisits(selectedPlan.defaultVisitsPerYear);
 
                     // Auto-balance PM visits
@@ -2883,35 +2860,28 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
               <Input type="date" value={formEndDate} onChange={(e) => setFormEndDate(e.target.value)} required />
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Frequency</label>
-              <select
-                className="input-base"
-                style={{ width: '100%', marginTop: '4px' }}
-                value={formFrequency}
-                onChange={(e) => setFormFrequency(e.target.value as AmcFrequency)}
-              >
-                <option value="MONTHLY">Monthly (12 visits)</option>
-                <option value="BI_MONTHLY">Bi-Monthly (6 visits)</option>
-                <option value="QUARTERLY">Quarterly (4 visits)</option>
-                <option value="FOUR_MONTHLY">Four-Monthly (3 visits)</option>
-                <option value="HALF_YEARLY">Half-Yearly (2 visits)</option>
-                <option value="YEARLY">Yearly (1 visit)</option>
-              </select>
-            </div>
-            <div>
               <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Total Included Visits</label>
               <Input
                 type="number"
                 min="1"
                 value={formTotalVisits}
-                onChange={(e) => setFormTotalVisits(Number(e.target.value))}
+                onChange={(e) => handleVisitsChange(Number(e.target.value))}
                 required
               />
-              {cadenceSlotCount > 0 && cadenceSlotCount !== Number(formTotalVisits) && (
-                <span style={{ fontSize: '10px', color: 'var(--color-warning-600, #d97706)', marginTop: '2px', display: 'block' }}>
-                  Notice: Term cadence anticipates {cadenceSlotCount} {formFrequency.toLowerCase()} slots
-                </span>
-              )}
+            </div>
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>First Visit Date</label>
+              <Input
+                aria-label="First Visit Date"
+                type="date"
+                min={formStartDate}
+                max={formEndDate}
+                value={formFirstVisit || formStartDate}
+                onChange={(e) => setFormFirstVisit(e.target.value)}
+              />
+            </div>
+            <div className="col-span-2">
+              <VisitDatesPreview kind="AMC" start={formStartDate} end={formEndDate} visits={formTotalVisits} firstVisit={formFirstVisit} />
             </div>
 
             {/* PM Breakdown Allocation */}
@@ -3044,10 +3014,10 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!detailContract) return;
-            if (!isCadenceValid || !isAllocationValid) {
+            if (!isVisitPlanValid || !isAllocationValid) {
               showToast({
                 title: 'Validation Error',
-                message: `Renewal requires ${cadenceSlotCount} cadence dates and a matching Dry, Jet, and Pumpdown allocation.`,
+                message: visitPlan.problem ?? 'Dry, Jet and Pumpdown visits must add up to the included visits.',
                 type: 'warning',
               });
               return;
@@ -3058,7 +3028,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                 customerId: detailContract.customerId,
                 startDate: formStartDate,
                 endDate: formEndDate,
-                frequency: formFrequency,
+                firstVisitDate: formFirstVisit || null,
                 totalAmount: Number(formTotalAmount),
                 totalVisits: Number(formTotalVisits),
                 dryServiceVisits: Number(formDryVisits),
@@ -3125,33 +3095,28 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
               <Input type="date" value={formEndDate} onChange={(e) => setFormEndDate(e.target.value)} required />
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Frequency</label>
-              <select
-                className="input-base"
-                style={{ width: '100%', marginTop: '4px' }}
-                value={formFrequency}
-                onChange={(e) => setFormFrequency(e.target.value as AmcFrequency)}
-              >
-                <option value="MONTHLY">Monthly</option>
-                <option value="QUARTERLY">Quarterly</option>
-                <option value="HALF_YEARLY">Half-Yearly</option>
-                <option value="YEARLY">Yearly</option>
-              </select>
-            </div>
-            <div>
               <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Total Visits</label>
               <Input
                 type="number"
                 min="1"
                 value={formTotalVisits}
-                onChange={(e) => setFormTotalVisits(Number(e.target.value))}
+                onChange={(e) => handleVisitsChange(Number(e.target.value))}
                 required
               />
-              {cadenceSlotCount > 0 && cadenceSlotCount !== Number(formTotalVisits) && (
-                <span style={{ fontSize: '10px', color: 'var(--color-warning-600, #d97706)', marginTop: '2px', display: 'block' }}>
-                  Notice: Term cadence anticipates {cadenceSlotCount} {formFrequency.toLowerCase()} slots
-                </span>
-              )}
+            </div>
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>First Visit Date</label>
+              <Input
+                aria-label="First Visit Date"
+                type="date"
+                min={formStartDate}
+                max={formEndDate}
+                value={formFirstVisit || formStartDate}
+                onChange={(e) => setFormFirstVisit(e.target.value)}
+              />
+            </div>
+            <div className="col-span-2">
+              <VisitDatesPreview kind="AMC" start={formStartDate} end={formEndDate} visits={formTotalVisits} firstVisit={formFirstVisit} />
             </div>
             <div className="col-span-2">
               <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>Commercial Amount (INR)</label>
@@ -3250,16 +3215,11 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                   Allocation sum ({allocatedVisits}) must equal total included visits ({formTotalVisits}).
                 </p>
               )}
-              {formStartDate && formEndDate && !isCadenceValid && (
-                <p style={{ fontSize: '11px', color: 'var(--color-danger-600, #dc2626)', marginTop: 'var(--space-2)', fontWeight: 500 }}>
-                  The renewal term has {cadenceSlotCount} cadence dates; included visits must match.
-                </p>
-              )}
-            </div>
+              </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
             <Button type="button" variant="ghost" onClick={() => setIsRenewModalOpen(false)}>Cancel</Button>
-            <Button variant="primary" type="submit" disabled={isSubmitting || !isAllocationValid || !isCadenceValid}>Confirm Renewal</Button>
+            <Button variant="primary" type="submit" disabled={isSubmitting || !isAllocationValid || !isVisitPlanValid}>Confirm Renewal</Button>
           </div>
         </form>
       </Modal>
@@ -3361,7 +3321,6 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
             planName: detailContract.planName,
             startDate: detailContract.startDate,
             endDate: detailContract.endDate,
-            frequency: detailContract.frequency,
             totalVisits: detailContract.totalVisits,
             dryServiceVisits: detailContract.dryServiceVisits,
             jetServiceVisits: detailContract.jetServiceVisits,

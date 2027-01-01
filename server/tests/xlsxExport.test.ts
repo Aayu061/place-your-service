@@ -68,7 +68,7 @@ const technicians = [
     phone: '9876543210',
     email: 'ravi@example.com',
     status: 'AVAILABLE',
-    specialization: 'Split AC & gas <charging>',
+    specializations: ['Split AC & gas <charging>', 'repair'],
     is_active: true,
     created_at: '2026-12-01T10:00:00+05:30',
   },
@@ -78,7 +78,7 @@ const technicians = [
     phone: '9123456780',
     email: '',
     status: 'ON_DUTY',
-    specialization: 'Window AC',
+    specializations: ['Window AC'],
     is_active: false,
     created_at: '2026-12-02T11:30:00+05:30',
   },
@@ -112,7 +112,7 @@ describe('createXlsxExport (X-05 regression: valid workbook, read without ExcelJ
     for (const header of ['Technician Code', 'Technician Name', 'Phone', 'Email', 'Duty Status', 'Specialization', 'Active', 'Created At']) {
       expect(text).toContain(`>${header}<`);
     }
-    for (const value of ['TECH-0001', 'Ravi Kumar', '9876543210', 'ravi@example.com', 'AVAILABLE', 'Split AC &amp; gas &lt;charging&gt;', 'TECH-0002', 'ON_DUTY']) {
+    for (const value of ['TECH-0001', 'Ravi Kumar', '9876543210', 'ravi@example.com', 'AVAILABLE', 'Split AC &amp; gas &lt;charging&gt;, repair', 'TECH-0002', 'ON_DUTY']) {
       expect(text).toContain(value);
     }
 

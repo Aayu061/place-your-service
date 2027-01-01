@@ -87,16 +87,7 @@ export const SettingsWorkspace: React.FC<{ onNavigate?: (item: string) => void }
   const handleDownloadBackup = async () => {
     setDownloading(true);
     try {
-      const token = localStorage.getItem('pys_auth_token') || sessionStorage.getItem('pys_auth_token');
-      const baseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
-      const downloadUrl = `${baseUrl.replace(/\/$/, '')}/admin/database/backup?format=json`;
-
-      const res = await fetch(downloadUrl, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-      const blob = await res.blob();
+      const blob = await apiClient.download('/admin/database/backup', { format: 'json' });
       const objectUrl = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objectUrl;

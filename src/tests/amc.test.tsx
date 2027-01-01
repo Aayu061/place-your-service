@@ -191,7 +191,7 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
     expect(container.textContent).toContain('ACTIVE CONTRACTS');
     expect(container.textContent).toContain('AMC-2026-0001');
     expect(container.textContent).toContain('Acme Corporation');
-    expect(container.textContent).toContain('QUARTERLY');
+    expect(container.textContent).not.toContain('Every 3 months');
 
     unmount();
   });
@@ -234,7 +234,7 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
     unmount();
   });
 
-  it('3. Allows filtering by status and frequency', async () => {
+  it('3. Allows filtering by status', async () => {
     const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
       if (url.includes('/metrics')) {
         return { metrics: { totalContracts: 1, activeContracts: 1, expiringSoon: 0, expiredContracts: 0, totalCoveredAssets: 2, pmDueCount: 0, pmOverdueCount: 0 } } as never;
@@ -258,7 +258,7 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
 
     // Find status filter select
     const selects = container.querySelectorAll('select');
-    expect(selects.length).toBeGreaterThanOrEqual(2);
+    expect(selects.length).toBeGreaterThanOrEqual(1);
 
     await act(async () => {
       selects[0].value = 'ACTIVE';
@@ -615,11 +615,10 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
     unmount();
   });
 
-  it('8. Handles contract renewal modal and submits linked renewal for expiring contracts', async () => {
-    const expiringContract: AmcContract = {
+  it('8. Handles contract renewal modal and submits linked renewal for a contract that has ended', async () => {
+    const endedContract: AmcContract = {
       ...sampleContract,
-      status: 'EXPIRING_SOON',
-      isExpiringSoon: true,
+      status: 'EXPIRED',
     };
 
     vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
@@ -636,10 +635,10 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
         return { assets: [] } as never;
       }
       if (url.includes(`/amc-contracts/${sampleContract.id}`)) {
-        return { contract: expiringContract } as never;
+        return { contract: endedContract } as never;
       }
       if (url.includes('/amc-contracts')) {
-        return { contracts: [expiringContract], total: 1, page: 1, pageSize: 15, totalPages: 1 } as never;
+        return { contracts: [endedContract], total: 1, page: 1, pageSize: 15, totalPages: 1 } as never;
       }
       return {} as never;
     });
@@ -1040,12 +1039,13 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
     const endDate = document.body.querySelector('#amc-end-date') as HTMLInputElement;
     await act(async () => {
       setInputValue(startDate, '2026-01-01');
-      setInputValue(endDate, '2027-01-01');
+      setInputValue(endDate, '2026-12-31');
     });
 
-    // Initial state: default 0, 0, 0 with 4 total visits -> submit disabled
-    expect(submitBtn.disabled).toBe(true);
-    expect(document.body.textContent).toContain('4 visit(s) remaining to allocate');
+    // All visits start as Dry, so they add up, and the dates are shown before saving.
+    expect(drySelect.value).toBe('4');
+    expect(submitBtn.disabled).toBe(false);
+    for (const date of ['1 Jan 2026', '1 Apr 2026', '1 Jul 2026', '1 Oct 2026']) expect(document.body.textContent).toContain(date);
 
     // Partial allocation: 2 dry, 1 jet (=3 < 4) -> still disabled
     await act(async () => {
@@ -1065,14 +1065,10 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
     expect(submitBtn.disabled).toBe(true);
     expect(document.body.textContent).toContain('Allocation exceeds by');
 
-    // Exact balanced allocation alone cannot submit until the contract term also produces 4 dates.
+    // Exact balanced allocation -> enabled
     await act(async () => {
       pumpdownSelect.value = '1';
       pumpdownSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    expect(submitBtn.disabled).toBe(true);
-    await act(async () => {
-      setInputValue(endDate, '2026-12-31');
     });
     expect(submitBtn.disabled).toBe(false);
     expect(document.body.textContent).toContain('Allocation balanced');

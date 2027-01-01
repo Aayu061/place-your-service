@@ -25,7 +25,6 @@ export interface AmcContractForPrint {
   planName?: string | null;
   startDate: string;
   endDate: string;
-  frequency: string;
   totalVisits: number;
   dryServiceVisits?: number | null;
   jetServiceVisits?: number | null;
@@ -155,7 +154,7 @@ export function AmcQuotationPrintModal({
                 const msg = [
                   `Extreme Sales & Services — AMC Quotation ${contract.contractNumber}`,
                   `Customer: ${contract.customerName || 'Valued Customer'}`,
-                  `Plan: ${contract.planName || 'Annual Maintenance Contract'} (${contract.frequency})`,
+                  `Plan: ${contract.planName || 'Annual Maintenance Contract'}`,
                   `Period: ${contract.startDate} to ${contract.endDate} (${contract.totalVisits} visits)`,
                   `Total Contract Value: INR ${Number(contract.totalAmount || 0).toLocaleString('en-IN')}`,
                 ].join('\n');
@@ -294,11 +293,10 @@ export function AmcQuotationPrintModal({
 
             <div>
               <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 4 }}>
-                Contract Term &amp; Service Cadence
+                Contract Term &amp; Visits
               </div>
               <div style={{ fontSize: '12.5px', color: '#1e293b', lineHeight: 1.5 }}>
                 <div>Contract Term: <strong>{contract.startDate} to {contract.endDate}</strong></div>
-                <div>Frequency: <strong>{contract.frequency}</strong></div>
                 <div>Total Preventive Visits: <strong>{contract.totalVisits} visits</strong></div>
                 <div style={{ fontSize: '12px', color: '#475569', marginTop: 2 }}>
                   Visit Allocation: {contract.dryServiceVisits ?? 0} Dry Filter Servicing, {contract.jetServiceVisits ?? 0} Pressure Jet Coil Servicing, {contract.pumpdownServiceVisits ?? 0} Seasonal Deep Pumpdown

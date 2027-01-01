@@ -23,6 +23,17 @@ export class ApiError extends Error {
   }
 }
 
+/** "Request validation failed" does not say what to change: name the box and the reason instead. */
+export function validationText(details: unknown): string | null {
+  const first = Array.isArray(details) ? (details[0] as { field?: unknown; message?: unknown } | undefined) : undefined;
+  if (!first || typeof first.message !== 'string' || !first.message) return null;
+  const last = typeof first.field === 'string' ? first.field.split('.').filter((part) => !/^\d+$/.test(part)).pop() || '' : '';
+  const label = last.replace(/Id$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase();
+  const missing = /^(Too small: expected string to have >=1 |Invalid input: expected .*received (undefined|null))/.test(first.message);
+  const reason = missing ? 'this is needed' : first.message;
+  return label ? `${label.charAt(0).toUpperCase()}${label.slice(1)}: ${reason}` : reason;
+}
+
 export function getApiErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.message) {
     return err.message;
@@ -344,7 +355,9 @@ export class ApiClient {
       throw new ApiError(
         response.status,
         errRes.error.code || 'API_ERROR',
-        errRes.error.message || fallbackMessage || `Request failed with status ${response.status}`,
+        (errRes.error.message === 'Request validation failed' && validationText(errRes.error.details)) ||
+          errRes.error.message ||
+          fallbackMessage || `Request failed with status ${response.status}`,
         errRes.error.details
       );
     }

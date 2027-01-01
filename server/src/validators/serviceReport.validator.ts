@@ -3,6 +3,8 @@ import { billTaxChoiceSchema } from './payments.validator.js';
 
 export const visitTypeEnum = z.enum(['PREVENTIVE', 'SERVICE_REQUEST']);
 export const primaryOutcomeEnum = z.enum(['COMPLETED', 'PENDING_PARTS', 'PENDING_REPAIRS']);
+/** What the report form offers. Everything except CASH is stored as ONLINE. */
+const paymentMethodEnum = z.enum(['CASH', 'ONLINE', 'UPI', 'NEFT', 'CHEQUE']);
 export const itemTypeEnum = z.enum(['PART_REQUIRED', 'REPAIR_REQUIRED']);
 
 // Helper preprocessors
@@ -111,7 +113,7 @@ export const createServiceReportSchema = {
       ),
       paymentMethod: z.preprocess(
         (val) => (val === null || val === '' || val === undefined ? undefined : val),
-        z.enum(['CASH', 'ONLINE']).optional()
+        paymentMethodEnum.optional()
       ),
       paymentReference: optionalTrimmedString,
       paymentNotes: optionalTrimmedString,
@@ -231,7 +233,7 @@ export const updateServiceReportSchema = {
     ),
     paymentMethod: z.preprocess(
       (val) => (val === null || val === '' || val === undefined ? undefined : val),
-      z.enum(['CASH', 'ONLINE']).optional()
+      paymentMethodEnum.optional()
     ),
     paymentReference: optionalTrimmedString,
     paymentNotes: optionalTrimmedString,

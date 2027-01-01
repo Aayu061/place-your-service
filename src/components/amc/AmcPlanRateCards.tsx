@@ -19,7 +19,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Textarea } from '@/components/ui/Textarea';
 import { useToast } from '@/components/ui/useToast';
 import { apiClient, ApiError } from '@/services/api/client';
-import { AmcPlan, AmcFrequency } from '@/domain/types';
+import { AmcPlan } from '@/domain/types';
 
 export interface AmcPlanRateCardsProps {
   plans: AmcPlan[];
@@ -32,7 +32,6 @@ interface PlanFormData {
   category: 'SPECIAL_COMPREHENSIVE' | 'SEMI_COMPREHENSIVE' | 'ORDINARY' | 'PREMIUM_JACKET' | 'STANDALONE';
   description: string;
   coverageSummary: string;
-  defaultFrequency: AmcFrequency;
   defaultVisitsPerYear: number;
   pricingModel: 'TIERED_TONNAGE' | 'FLAT_PER_UNIT' | 'PER_SERVICE';
   rateSplitSmall: number;
@@ -54,7 +53,6 @@ const DEFAULT_FORM: PlanFormData = {
   category: 'ORDINARY',
   description: '',
   coverageSummary: '',
-  defaultFrequency: 'QUARTERLY',
   defaultVisitsPerYear: 4,
   pricingModel: 'TIERED_TONNAGE',
   rateSplitSmall: 1000,
@@ -105,7 +103,6 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
       category: plan.category || 'ORDINARY',
       description: plan.description || '',
       coverageSummary: plan.coverageSummary || '',
-      defaultFrequency: plan.defaultFrequency || 'QUARTERLY',
       defaultVisitsPerYear: plan.defaultVisitsPerYear || 4,
       pricingModel: plan.pricingModel || 'TIERED_TONNAGE',
       rateSplitSmall: plan.rateSplitSmall ?? 0,
@@ -353,7 +350,7 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(360px, 100%), 1fr))',
             gap: 'var(--space-4)',
           }}
         >
@@ -529,7 +526,7 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '11px' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', backgroundColor: 'rgba(2, 132, 199, 0.08)', color: '#0284c7', fontWeight: 600 }}>
                   <Calendar size={12} />
-                  {plan.defaultVisitsPerYear} visits / yr ({plan.defaultFrequency.toLowerCase()})
+                  {plan.defaultVisitsPerYear} visits / yr
                 </span>
 
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', backgroundColor: 'rgba(16, 185, 129, 0.08)', color: '#059669', fontWeight: 600 }}>
@@ -597,7 +594,7 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
         title="Add AMC Contract Plan"
-        description="Configure commercial rates, service visit cadence, and technical coverage boundaries."
+        description="Configure commercial rates, number of visits, and technical coverage boundaries."
         maxWidth="680px"
       >
         <form onSubmit={handleCreateSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
@@ -659,27 +656,6 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
                 <option value="TIERED_TONNAGE">Tiered Capacity Tonnage (0.8-1.0T vs 1.5-2.2T)</option>
                 <option value="FLAT_PER_UNIT">Flat Annual Rate Per Unit</option>
                 <option value="PER_SERVICE">Flat Per Service</option>
-              </select>
-            </div>
-
-            <div>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-primary)' }}>
-                Service Cadence Frequency *
-              </label>
-              <select
-                className="input-neomorph"
-                style={{ width: '100%', marginTop: '4px' }}
-                value={formData.defaultFrequency}
-                onChange={(e) => setFormData({ ...formData, defaultFrequency: e.target.value as AmcFrequency })}
-                required
-              >
-                <option value="MONTHLY">Monthly (12 visits)</option>
-                <option value="BI_MONTHLY">Bi-Monthly (6 visits)</option>
-                <option value="QUARTERLY">Quarterly (4 visits)</option>
-                <option value="FOUR_MONTHLY">Four-Monthly (3 visits)</option>
-                <option value="HALF_YEARLY">Half-Yearly (2 visits)</option>
-                <option value="YEARLY">Yearly (1 visit)</option>
-                <option value="ON_DEMAND">On Demand</option>
               </select>
             </div>
 
@@ -918,27 +894,6 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
                 <option value="TIERED_TONNAGE">Tiered Capacity Tonnage (0.8-1.0T vs 1.5-2.2T)</option>
                 <option value="FLAT_PER_UNIT">Flat Annual Rate Per Unit</option>
                 <option value="PER_SERVICE">Flat Per Service</option>
-              </select>
-            </div>
-
-            <div>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--text-primary)' }}>
-                Service Cadence Frequency *
-              </label>
-              <select
-                className="input-neomorph"
-                style={{ width: '100%', marginTop: '4px' }}
-                value={formData.defaultFrequency}
-                onChange={(e) => setFormData({ ...formData, defaultFrequency: e.target.value as AmcFrequency })}
-                required
-              >
-                <option value="MONTHLY">Monthly (12 visits)</option>
-                <option value="BI_MONTHLY">Bi-Monthly (6 visits)</option>
-                <option value="QUARTERLY">Quarterly (4 visits)</option>
-                <option value="FOUR_MONTHLY">Four-Monthly (3 visits)</option>
-                <option value="HALF_YEARLY">Half-Yearly (2 visits)</option>
-                <option value="YEARLY">Yearly (1 visit)</option>
-                <option value="ON_DEMAND">On Demand</option>
               </select>
             </div>
 

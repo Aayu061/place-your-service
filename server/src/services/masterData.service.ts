@@ -16,7 +16,7 @@ import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.j
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
 import { normalizeTechnology } from '../utils/technology.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { sanitizePostgrestFilterTerm, searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawBrandRow {
   id: string;
@@ -113,7 +113,7 @@ export class MasterDataService {
     }
 
     if (query.search && query.search.trim()) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         q = q.or(`name.ilike.%${term}%,code.ilike.%${term}%`);
       }
@@ -435,7 +435,7 @@ export class MasterDataService {
     }
 
     if (query.search && query.search.trim()) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         q = q.or(
           `model_number.ilike.%${term}%,ac_type.ilike.%${term}%,technology.ilike.%${term}%,refrigerant.ilike.%${term}%`

@@ -197,6 +197,7 @@ export interface AcAsset {
   dryWarrantyVisits?: number | null;
   jetWarrantyVisits?: number | null;
   pumpdownWarrantyVisits?: number | null;
+  warrantyFirstVisitDate?: string | null;
   floorLocation?: string | null;
   roomLocation?: string | null;
   locationDetails?: string; // Compatibility alias
@@ -438,6 +439,7 @@ export interface AmcContract {
   startDate: string;
   endDate: string;
   frequency: AmcFrequency;
+  firstVisitDate?: string | null;
   totalVisits: number;
   includedVisits?: number; // Compatibility alias
   dryServiceVisits?: number | null;
@@ -526,6 +528,7 @@ export type ServiceType =
   | 'REPAIR'
   | 'EMERGENCY'
   | 'INSTALLATION'
+  | 'UNINSTALLATION'
   | 'GENERAL_SERVICE'
   | 'INSPECTION'
   | 'PREVENTIVE_MAINTENANCE'
@@ -752,6 +755,7 @@ export interface ServiceSchedule {
   status: ServiceScheduleStatus;
   plannedServiceType?: PlannedServiceType | null;
   isSystemGenerated: boolean;
+  isWarranty?: boolean;
   technicianId?: string | null;
   assignedTechnicianId?: string | null; // Compatibility alias
   technicianName?: string | null;
@@ -893,6 +897,7 @@ export interface UnscheduledWorkItem {
   description?: string;
   amcId?: string;
   amcContractNumber?: string;
+  isWarranty?: boolean;
   visitNumber?: number | null;
   plannedServiceType?: PlannedServiceType | null;
   suggestedDurationMinutes: number;

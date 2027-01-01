@@ -373,7 +373,7 @@ export class OperationsService {
       type: 'WARNING', category: 'AMC_EXPIRY', entityType: 'amc_contract', entityId: row.id,
       dedupe: `AMC_EXPIRY:${row.id}:${row.end_date}`,
     });
-    for (const row of schedules) if (!['COMPLETED', 'CANCELLED', 'RESCHEDULED', 'SKIPPED'].includes(row.status)) events.push({
+    for (const row of schedules) if (!['COMPLETED', 'RESOLVED', 'CANCELLED', 'RESCHEDULED', 'SKIPPED'].includes(row.status)) events.push({
       title: 'Service work is overdue', message: `Schedule ${row.schedule_number} was due on ${row.scheduled_date}.`,
       type: 'ALERT', category: 'SERVICE_OVERDUE', entityType: 'service_schedule', entityId: row.id,
       dedupe: `SERVICE_OVERDUE:${row.id}:${row.scheduled_date}`,

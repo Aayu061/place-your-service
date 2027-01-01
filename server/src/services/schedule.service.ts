@@ -19,7 +19,8 @@ import {
 import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { freeTechnicianIfIdle } from '../utils/technicianIdle.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawScheduleJoinRecord {
   id: string;
@@ -38,6 +39,7 @@ interface RawScheduleJoinRecord {
   status: string;
   planned_service_type?: string | null;
   is_system_generated: boolean;
+  is_warranty?: boolean;
   notes: string | null;
   cancellation_reason: string | null;
   cancelled_at: string | null;
@@ -101,6 +103,18 @@ export function timeStringToMinutes(timeStr: string | null | undefined, defaultM
   const minutes = parseInt(parts[1], 10);
   if (isNaN(hours)) return defaultMinutes;
   return hours * 60 + (isNaN(minutes) ? 0 : minutes);
+}
+
+/** A visit that is booked or going on. */
+const ACTIVE_VISIT_STATUSES = ['SCHEDULED', 'ASSIGNED', 'EN_ROUTE', 'IN_PROGRESS'];
+
+/** The database refused a booking: say why in words the office can act on. */
+export function bookingConflictText(message: string | undefined, other = 'This booking clashes with another one. Refresh the page and try again.'): string {
+  if (message?.includes('uq_amc_asset_schedule')) return 'This AC already has a visit of the same contract on that day. Choose another day.';
+  if (message?.includes('TECHNICIAN_OVERLAP_CONFLICT')) {
+    return 'Technician is already booked for another service during this time window. Overlapping assignments are prohibited.';
+  }
+  return other;
 }
 
 export class ScheduleService {
@@ -172,6 +186,7 @@ export class ScheduleService {
       status: record.status as any,
       plannedServiceType: (record.planned_service_type as any) || null,
       isSystemGenerated: record.is_system_generated,
+      isWarranty: record.is_warranty === true,
       technicianId: record.technician_id,
       technicianName: record.technicians?.name || activeAssignment?.technicianName || null,
       technicianCode: record.technicians?.technician_code || activeAssignment?.technicianCode || null,
@@ -289,7 +304,7 @@ export class ScheduleService {
     }
 
     if (query.search && query.search.trim().length > 0) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         dbQuery = dbQuery.or(`schedule_number.ilike.%${term}%,notes.ilike.%${term}%`);
       }
@@ -409,7 +424,7 @@ export class ScheduleService {
         .from('service_schedules')
         .select('service_request_id')
         .in('service_request_id', requestIds)
-        .in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS']);
+        .in('status', ACTIVE_VISIT_STATUSES);
 
       const scheduledRequestIds = new Set(
         (activeSchedules || []).map((s) => s.service_request_id)
@@ -451,8 +466,8 @@ export class ScheduleService {
     // 2. Unassigned PM Obligations
     const { data: pmSchedules, error: pmErr } = await supabase
       .from('service_schedules')
-      .select('id, schedule_number, amc_id, asset_id, customer_id, site_id, scheduled_date, visit_number, notes, customers(name, phone), customer_sites(site_name, address), ac_assets(asset_tag, brand, model_number, ac_type, site_id, customer_sites(site_name, address, customer_id, customers(name, phone))), amc_contracts(contract_number, customer_id, customers(name, phone))')
-      .not('amc_id', 'is', null)
+      .select('id, schedule_number, amc_id, asset_id, customer_id, site_id, scheduled_date, visit_number, is_warranty, notes, customers(name, phone), customer_sites(site_name, address), ac_assets(asset_tag, brand, model_number, ac_type, site_id, customer_sites(site_name, address, customer_id, customers(name, phone))), amc_contracts(contract_number, customer_id, customers(name, phone))')
+      .or('amc_id.not.is.null,is_warranty.eq.true')
       .is('technician_id', null)
       .in('status', ['SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE', 'RESCHEDULED'])
       .order('scheduled_date', { ascending: true })
@@ -463,7 +478,7 @@ export class ScheduleService {
     } else if (pmSchedules) {
       for (const p of pmSchedules as any[]) {
         const resolvedCustomerId = p.customer_id || p.amc_contracts?.customer_id || p.ac_assets?.customer_sites?.customer_id || null;
-        const resolvedCustomerName = p.customers?.name || p.amc_contracts?.customers?.name || p.ac_assets?.customer_sites?.customers?.name || 'AMC Client';
+        const resolvedCustomerName = p.customers?.name || p.amc_contracts?.customers?.name || p.ac_assets?.customer_sites?.customers?.name || 'Customer';
         const resolvedCustomerPhone = p.customers?.phone || p.amc_contracts?.customers?.phone || p.ac_assets?.customer_sites?.customers?.phone || null;
         const resolvedSiteId = p.site_id || p.ac_assets?.site_id || null;
         const resolvedSiteName = p.customer_sites?.site_name || p.ac_assets?.customer_sites?.site_name || 'Covered Site';
@@ -487,7 +502,8 @@ export class ScheduleService {
           dueDate: p.scheduled_date,
           visitNumber: p.visit_number || null,
           priority: 'MEDIUM',
-          description: `Preventive Maintenance Visit #${p.visit_number || 1}`,
+          description: p.is_warranty ? `Free warranty visit #${p.visit_number}` : `Preventive Maintenance Visit #${p.visit_number || 1}`,
+          isWarranty: p.is_warranty === true,
           amcId: p.amc_id,
           amcContractNumber: p.amc_contracts?.contract_number || null,
           suggestedDurationMinutes: 120,
@@ -511,15 +527,6 @@ export class ScheduleService {
     const startTime = payload.startTime || '09:00';
     const endTime = payload.endTime || '11:00';
     const durationMinutes = payload.durationMinutes || 120;
-
-    if (
-      payload.plannedServiceType &&
-      !['DRY_SERVICE', 'JET_SERVICE', 'PUMPDOWN_SERVICE'].includes(payload.plannedServiceType)
-    ) {
-      throw new BadRequestError(
-        `Invalid planned service type '${payload.plannedServiceType}'. Supported types are DRY_SERVICE, JET_SERVICE, PUMPDOWN_SERVICE.`
-      );
-    }
 
     let targetCustomerId = payload.customerId || null;
     let targetSiteId = payload.siteId || null;
@@ -549,7 +556,7 @@ export class ScheduleService {
           .eq('service_request_id', payload.serviceRequestId);
 
         if (typeof (dupQuery as any).in === 'function') {
-          dupQuery = (dupQuery as any).in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS']);
+          dupQuery = (dupQuery as any).in('status', ACTIVE_VISIT_STATUSES);
         } else if (typeof (dupQuery as any).neq === 'function') {
           dupQuery = (dupQuery as any).neq('status', 'CANCELLED');
         }
@@ -558,7 +565,7 @@ export class ScheduleService {
 
         if (existingActive) {
           const status = (existingActive as any).status;
-          if (!status || ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS'].includes(status)) {
+          if (!status || ACTIVE_VISIT_STATUSES.includes(status)) {
             throw new ConflictError(
               `Service Request already has an active schedule (${existingActive.schedule_number}). Use reschedule instead.`,
               { existingScheduleId: existingActive.id, scheduleNumber: existingActive.schedule_number }
@@ -691,9 +698,7 @@ export class ScheduleService {
               updErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
             ) {
               throw new ConflictError(
-                updErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
-                  ? `Technician is already booked for another service during this time window. Overlapping assignments are prohibited.`
-                  : `PM Obligation already has an active schedule. Use reschedule instead.`,
+                bookingConflictText(updErr.message, `PM Obligation already has an active schedule. Use reschedule instead.`),
                 { error: updErr.message }
               );
             }
@@ -806,12 +811,14 @@ export class ScheduleService {
       if (targetAssetId) {
         const { data: asset } = await supabase
           .from('ac_assets')
-          .select('customer_id, site_id')
+          .select('site_id, customer_sites(customer_id)')
           .eq('id', targetAssetId)
           .maybeSingle();
 
         if (asset) {
-          targetCustomerId = targetCustomerId || asset.customer_id;
+          // ac_assets has no customer of its own: it comes from the site.
+          const site = asset.customer_sites as unknown as { customer_id: string } | null;
+          targetCustomerId = targetCustomerId || site?.customer_id || null;
           targetSiteId = targetSiteId || asset.site_id;
         }
       }
@@ -875,9 +882,7 @@ export class ScheduleService {
         insErr?.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
         throw new ConflictError(
-          insErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
-            ? `Technician is already booked for another service during this time window. Overlapping assignments are prohibited.`
-            : `An active schedule already exists for this service request or PM obligation. Use reschedule instead.`,
+          bookingConflictText(insErr.message, `An active schedule already exists for this service request or PM obligation. Use reschedule instead.`),
           { error: insErr.message }
         );
       }
@@ -950,15 +955,6 @@ export class ScheduleService {
       throw new BadRequestError(`Cannot edit service schedule in terminal status '${existing.status}'`);
     }
 
-    if (
-      payload.plannedServiceType &&
-      !['DRY_SERVICE', 'JET_SERVICE', 'PUMPDOWN_SERVICE'].includes(payload.plannedServiceType)
-    ) {
-      throw new BadRequestError(
-        `Invalid planned service type '${payload.plannedServiceType}'. Supported types are DRY_SERVICE, JET_SERVICE, PUMPDOWN_SERVICE.`
-      );
-    }
-
     const updates: Record<string, any> = {
       updated_by: actorId,
       updated_at: new Date().toISOString(),
@@ -1027,7 +1023,7 @@ export class ScheduleService {
     if (schedule.acType) requiredSkills.push(schedule.acType.toLowerCase());
     if (schedule.brand) requiredSkills.push(schedule.brand.toLowerCase());
     if (schedule.serviceRequestType) requiredSkills.push(schedule.serviceRequestType.toLowerCase());
-    if (schedule.amcId) requiredSkills.push('preventive', 'pm', 'maintenance');
+    if (schedule.amcId || schedule.isWarranty) requiredSkills.push('preventive', 'pm', 'maintenance');
 
     // 1. Fetch all technicians
     const { data: technicians, error: techErr } = await supabase
@@ -1045,7 +1041,7 @@ export class ScheduleService {
       .from('service_schedules')
       .select('id, schedule_number, technician_id, start_time, end_time, status')
       .eq('scheduled_date', targetDate)
-      .in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS'])
+      .in('status', ACTIVE_VISIT_STATUSES)
       .not('technician_id', 'is', null);
 
     const activeDaySchedules = daySchedules || [];
@@ -1264,7 +1260,7 @@ export class ScheduleService {
       .select('id, schedule_number, start_time, end_time')
       .eq('technician_id', technicianId)
       .eq('scheduled_date', scheduledDate)
-      .in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS']);
+      .in('status', ACTIVE_VISIT_STATUSES);
 
     if (excludeScheduleId) {
       conflictQuery = conflictQuery.neq('id', excludeScheduleId);
@@ -1380,7 +1376,7 @@ export class ScheduleService {
         (assignErr as any).code === '23505' ||
         assignErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
-        throw new ConflictError(`Technician conflict: ${assignErr.message}`);
+        throw new ConflictError(bookingConflictText(assignErr.message));
       }
       throw new BadRequestError(`Failed to save assignment: ${assignErr.message}`);
     }
@@ -1407,7 +1403,7 @@ export class ScheduleService {
         (schedUpErr as any).code === '23505' ||
         schedUpErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
-        throw new ConflictError(`Technician conflict: ${schedUpErr.message}`);
+        throw new ConflictError(bookingConflictText(schedUpErr.message));
       }
       throw new BadRequestError(`Failed to update schedule status: ${schedUpErr.message}`);
     }
@@ -1533,7 +1529,7 @@ export class ScheduleService {
         (updErr as any).code === '23505' ||
         updErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
-        throw new ConflictError(`Technician conflict: ${updErr.message}`);
+        throw new ConflictError(bookingConflictText(updErr.message));
       }
       throw new BadRequestError(`Failed to update schedule: ${updErr.message}`);
     }
@@ -1562,10 +1558,12 @@ export class ScheduleService {
           (asgnUpErr as any).code === '23505' ||
           asgnUpErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
         ) {
-          throw new ConflictError(`Technician conflict: ${asgnUpErr.message}`);
+          throw new ConflictError(bookingConflictText(asgnUpErr.message));
         }
       }
     }
+
+    await freeTechnicianIfIdle(existing.technicianId);
 
     await logActivity({
       actorProfileId: actorId,
@@ -1616,8 +1614,8 @@ export class ScheduleService {
         status: 'CANCELLED',
         cancellation_reason: payload.reason.trim(),
         cancelled_at: new Date().toISOString(),
-        cancelled_by: actorId,
-        updated_by: actorId,
+        cancelled_by: actorId || null,
+        updated_by: actorId || null,
       })
       .eq('id', scheduleId);
 
@@ -1666,7 +1664,7 @@ export class ScheduleService {
         .eq('id', existing.serviceRequestId)
         .maybeSingle();
 
-      if (currentSr && !['COMPLETED', 'CLOSED', 'RESOLVED'].includes(currentSr.status)) {
+      if (currentSr && !['COMPLETED', 'CLOSED', 'RESOLVED', 'PAYMENT', 'CANCELLED'].includes(currentSr.status)) {
         await supabase
           .from('service_requests')
           .update({
@@ -1676,6 +1674,8 @@ export class ScheduleService {
           .eq('id', existing.serviceRequestId);
       }
     }
+
+    await freeTechnicianIfIdle(existing.technicianId);
 
     await logActivity({
       actorProfileId: actorId,
