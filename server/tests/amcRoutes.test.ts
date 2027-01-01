@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { app } from '../src/app.js';
 import * as supabaseLib from '../src/lib/supabase.js';
@@ -9,6 +9,10 @@ import {
 } from '../src/services/amc.service.js';
 
 describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', () => {
+  // The sample contract runs through 2026, so these tests always run on a day in that year.
+  beforeAll(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T06:00:00Z') }));
+  afterAll(() => void vi.useRealTimers());
+
   const adminAuthToken = 'Bearer valid-admin-token';
   const staffAuthToken = 'Bearer valid-staff-token';
   const inactiveStaffToken = 'Bearer inactive-staff-token';

@@ -27,7 +27,7 @@ describe('Extreme Sales & Services (ESS) Integration Suite', () => {
         .get('/api/v1/health')
         .set('Origin', 'https://malicious-site.example.com');
 
-      expect(res.status).toBe(500); // Express CORS middleware throws error
+      expect(res.status).toBe(403);
     });
   });
 

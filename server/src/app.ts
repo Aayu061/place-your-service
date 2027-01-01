@@ -6,6 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { env } from './config/env.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { requestLoggerMiddleware } from './middleware/logger.js';
+import { ForbiddenError } from './utils/errors.js';
 import { errorHandlerMiddleware, notFoundHandler } from './middleware/errorHandler.js';
 import apiV1Router from './routes/index.js';
 import webhookRouter from './routes/webhook.routes.js';
@@ -77,7 +78,8 @@ export function createApp(): Express {
           return callback(null, true);
         }
 
-        return callback(new Error(`CORS blocked: Origin ${origin} not permitted.`));
+        // A refusal, not a fault of this server: 403, so it does not fill the crash list.
+        return callback(new ForbiddenError(`CORS blocked: Origin ${origin} not permitted.`));
       },
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
