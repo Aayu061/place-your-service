@@ -1257,9 +1257,9 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
     setAssetFormJetWarrantyVisits(jetStr);
     setAssetFormPumpdownWarrantyVisits(pumpdownStr);
 
-    setAssetFormFloor(FLOOR_OPTIONS.includes(asset.floorLocation || '') ? asset.floorLocation! : (asset.floorLocation ? 'Other' : 'Ground Floor'));
+    setAssetFormFloor(FLOOR_OPTIONS.includes(asset.floorLocation || '') ? asset.floorLocation! : (asset.floorLocation ? 'Other' : ''));
     setAssetFormCustomFloor(FLOOR_OPTIONS.includes(asset.floorLocation || '') ? '' : (asset.floorLocation || ''));
-    setAssetFormRoom(ROOM_OPTIONS.includes(asset.roomLocation || '') ? asset.roomLocation! : (asset.roomLocation ? 'Other' : 'Reception'));
+    setAssetFormRoom(ROOM_OPTIONS.includes(asset.roomLocation || '') ? asset.roomLocation! : (asset.roomLocation ? 'Other' : ''));
     setAssetFormCustomRoom(ROOM_OPTIONS.includes(asset.roomLocation || '') ? '' : (asset.roomLocation || ''));
     setAssetFormRefrigerant(asset.refrigerantType || '');
     setAssetFormWarranty(asset.warrantyStatus);
@@ -3129,6 +3129,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   >
                     <option value="ALL">All Warranties</option>
                     <option value="UNDER_WARRANTY">Under Warranty</option>
+                    <option value="EXPIRING_SOON">Expiring Soon</option>
                     <option value="EXPIRED">Expired</option>
                     <option value="AMC_COVERED">AMC Covered</option>
                     <option value="OUT_OF_WARRANTY">Out of Warranty</option>
@@ -3782,6 +3783,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   required
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {FLOOR_OPTIONS.map((fl) => (
                     <option key={fl} value={fl}>
                       {fl}
@@ -3811,6 +3813,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   required
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {ROOM_OPTIONS.map((rm) => (
                     <option key={rm} value={rm}>
                       {rm}
@@ -4325,6 +4328,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   onChange={(e) => setAssetFormFloor(e.target.value)}
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {FLOOR_OPTIONS.map((fl) => (
                     <option key={fl} value={fl}>
                       {fl}
@@ -4352,6 +4356,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                   onChange={(e) => setAssetFormRoom(e.target.value)}
                   style={{ width: '100%', padding: '8px 12px', fontSize: 'var(--text-sm)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-default)' }}
                 >
+                  <option value="" disabled>Choose…</option>
                   {ROOM_OPTIONS.map((rm) => (
                     <option key={rm} value={rm}>
                       {rm}
@@ -4869,7 +4874,7 @@ export const CustomerManagement: React.FC<{ onNavigate?: (item: string) => void 
                 </div>
                 <div>
                   <div style={{ color: 'var(--text-muted)' }}>Floor Level</div>
-                  <div style={{ fontWeight: 600, marginTop: '2px' }}>{viewingAsset.floorLocation || 'Ground Floor'}</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>{viewingAsset.floorLocation || 'Not set'}</div>
                 </div>
                 <div>
                   <div style={{ color: 'var(--text-muted)' }}>Room / Cabin Location</div>

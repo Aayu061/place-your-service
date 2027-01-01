@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import { app } from '../src/app.js';
 import * as supabaseLib from '../src/lib/supabase.js';
+import { scheduleService } from '../src/services/schedule.service.js';
 
 describe('Service Request Management API (/api/v1/service-requests)', () => {
   const adminAuthToken = 'Bearer valid-admin-token';
@@ -782,6 +783,9 @@ describe('Service Request Management API (/api/v1/service-requests)', () => {
             }),
           };
         }
+        if (table === 'service_schedules') {
+          return { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), in: vi.fn().mockResolvedValue({ data: [{ id: 'visit-1' }], error: null }) };
+        }
         if (table === 'activity_logs') {
           return {
             insert: vi.fn().mockResolvedValue({ data: null, error: null }),
@@ -791,6 +795,7 @@ describe('Service Request Management API (/api/v1/service-requests)', () => {
       }),
     };
     vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(mockSupabase as any);
+    const cancelVisit = vi.spyOn(scheduleService, 'cancelSchedule').mockResolvedValue({} as never);
 
     const res = await request(app)
       .post(`/api/v1/service-requests/${sampleRequestId}/cancel`)
@@ -803,6 +808,9 @@ describe('Service Request Management API (/api/v1/service-requests)', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data.request.status).toBe('CANCELLED');
     expect(res.body.data.request.cancellationReason).toBe('Duplicate request logged by client');
+    expect(cancelVisit).toHaveBeenCalledTimes(1);
+    expect(cancelVisit.mock.calls[0][0]).toBe('visit-1');
+    cancelVisit.mockRestore();
   });
 
   it('17. Repeated cancellation is idempotent: returns 200 without duplicate update', async () => {

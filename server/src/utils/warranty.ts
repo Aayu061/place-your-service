@@ -1,4 +1,5 @@
 import { WarrantyStatus } from '../types/index.js';
+import { getIstTodayIso } from './date.js';
 
 /**
  * Validates if a string matches YYYY-MM-DD calendar format.
@@ -67,8 +68,7 @@ export function calculateWarrantyStatus(
   // Determine reference date (today in local/UTC calendar YYYY-MM-DD or provided string)
   let todayStr = referenceDateStr;
   if (!todayStr || !isValidDateString(todayStr)) {
-    const now = new Date();
-    todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    todayStr = getIstTodayIso();
   }
 
   // Check start date if present

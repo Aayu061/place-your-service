@@ -19,7 +19,7 @@ import {
 import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawScheduleJoinRecord {
   id: string;
@@ -103,6 +103,9 @@ export function timeStringToMinutes(timeStr: string | null | undefined, defaultM
   if (isNaN(hours)) return defaultMinutes;
   return hours * 60 + (isNaN(minutes) ? 0 : minutes);
 }
+
+/** A visit that is booked or going on. */
+const ACTIVE_VISIT_STATUSES = ['SCHEDULED', 'ASSIGNED', 'EN_ROUTE', 'IN_PROGRESS'];
 
 /** The database refused a booking: say why in words the office can act on. */
 export function bookingConflictText(message: string | undefined, other = 'This booking clashes with another one. Refresh the page and try again.'): string {
@@ -300,7 +303,7 @@ export class ScheduleService {
     }
 
     if (query.search && query.search.trim().length > 0) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         dbQuery = dbQuery.or(`schedule_number.ilike.%${term}%,notes.ilike.%${term}%`);
       }
@@ -420,7 +423,7 @@ export class ScheduleService {
         .from('service_schedules')
         .select('service_request_id')
         .in('service_request_id', requestIds)
-        .in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS']);
+        .in('status', ACTIVE_VISIT_STATUSES);
 
       const scheduledRequestIds = new Set(
         (activeSchedules || []).map((s) => s.service_request_id)
@@ -552,7 +555,7 @@ export class ScheduleService {
           .eq('service_request_id', payload.serviceRequestId);
 
         if (typeof (dupQuery as any).in === 'function') {
-          dupQuery = (dupQuery as any).in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS']);
+          dupQuery = (dupQuery as any).in('status', ACTIVE_VISIT_STATUSES);
         } else if (typeof (dupQuery as any).neq === 'function') {
           dupQuery = (dupQuery as any).neq('status', 'CANCELLED');
         }
@@ -561,7 +564,7 @@ export class ScheduleService {
 
         if (existingActive) {
           const status = (existingActive as any).status;
-          if (!status || ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS'].includes(status)) {
+          if (!status || ACTIVE_VISIT_STATUSES.includes(status)) {
             throw new ConflictError(
               `Service Request already has an active schedule (${existingActive.schedule_number}). Use reschedule instead.`,
               { existingScheduleId: existingActive.id, scheduleNumber: existingActive.schedule_number }
@@ -1037,7 +1040,7 @@ export class ScheduleService {
       .from('service_schedules')
       .select('id, schedule_number, technician_id, start_time, end_time, status')
       .eq('scheduled_date', targetDate)
-      .in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS'])
+      .in('status', ACTIVE_VISIT_STATUSES)
       .not('technician_id', 'is', null);
 
     const activeDaySchedules = daySchedules || [];
@@ -1256,7 +1259,7 @@ export class ScheduleService {
       .select('id, schedule_number, start_time, end_time')
       .eq('technician_id', technicianId)
       .eq('scheduled_date', scheduledDate)
-      .in('status', ['SCHEDULED', 'ASSIGNED', 'IN_PROGRESS']);
+      .in('status', ACTIVE_VISIT_STATUSES);
 
     if (excludeScheduleId) {
       conflictQuery = conflictQuery.neq('id', excludeScheduleId);
@@ -1608,8 +1611,8 @@ export class ScheduleService {
         status: 'CANCELLED',
         cancellation_reason: payload.reason.trim(),
         cancelled_at: new Date().toISOString(),
-        cancelled_by: actorId,
-        updated_by: actorId,
+        cancelled_by: actorId || null,
+        updated_by: actorId || null,
       })
       .eq('id', scheduleId);
 
@@ -1658,7 +1661,7 @@ export class ScheduleService {
         .eq('id', existing.serviceRequestId)
         .maybeSingle();
 
-      if (currentSr && !['COMPLETED', 'CLOSED', 'RESOLVED'].includes(currentSr.status)) {
+      if (currentSr && !['COMPLETED', 'CLOSED', 'RESOLVED', 'PAYMENT', 'CANCELLED'].includes(currentSr.status)) {
         await supabase
           .from('service_requests')
           .update({

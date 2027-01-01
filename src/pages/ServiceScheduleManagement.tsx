@@ -1166,7 +1166,10 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
               >
                 <option value="ALL">All Statuses</option>
                 <option value="SCHEDULED">Scheduled</option>
+                <option value="DUE">Due</option>
+                <option value="OVERDUE">Overdue</option>
                 <option value="ASSIGNED">Assigned</option>
+                <option value="EN_ROUTE">On the way</option>
                 <option value="IN_PROGRESS">In Progress</option>
                 <option value="COMPLETED">Completed</option>
                 <option value="RESCHEDULED">Rescheduled</option>

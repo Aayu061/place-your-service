@@ -3,7 +3,7 @@ import { nextBusinessNumber, nextBusinessNumbers } from '../utils/businessNumber
 import { getSupabaseClient } from '../lib/supabase.js';
 import { billingTaxService } from './billingTax.service.js';
 import { addDaysIstIso, getIstTodayIso } from '../utils/date.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 import {
   calculateAmcQuote,
   getPlanBaselineAmount,
@@ -676,7 +676,7 @@ export class AmcService {
     }
 
     if (query.search) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         const s = `%${term}%`;
         dbQuery = dbQuery.or(`contract_number.ilike.${s},notes.ilike.${s}`);
@@ -1391,6 +1391,10 @@ export class AmcService {
     // Idempotent return if already in target status
     if (existing.status === payload.status) {
       return existing;
+    }
+
+    if (payload.status === 'ACTIVE' && existing.endDate < getIstTodayIso()) {
+      throw new BadRequestError('The end date of this contract has passed. Change its dates first, then activate it.');
     }
 
     const { error } = await supabase

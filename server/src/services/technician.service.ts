@@ -14,7 +14,7 @@ import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
 import { redactQuery } from '../utils/safeUrl.js';
 import { hashPin } from '../utils/techAuth.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawTechnicianRecord {
   id: string;
@@ -177,7 +177,7 @@ export class TechnicianService {
 
     // Search filter across code, name, phone, email
     if (query.search && query.search.trim()) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         dbQuery = dbQuery.or(
           `technician_code.ilike.%${term}%,name.ilike.%${term}%,phone.ilike.%${term}%,email.ilike.%${term}%`

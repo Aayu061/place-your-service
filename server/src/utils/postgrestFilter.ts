@@ -8,6 +8,14 @@ export function sanitizePostgrestFilterTerm(value: string): string {
   return value.replace(/[,()"'\\*%_;\r\n]/g, '').trim();
 }
 
+/**
+ * A search word for `column.ilike.%word%` inside `.or(...)`. A character the filter cannot hold (comma, quote,
+ * bracket, %) matches any one character, so "O'Brien" and "Shah & Co, Ltd" are still found.
+ */
+export function searchFilterTerm(value: string): string {
+  const term = value.trim().replace(/[,()"'\\*%;\r\n]/g, '_');
+  return /[^_\s]/.test(term) ? term : '';
+}
 
 /**
  * A value as a literal `.ilike(column, value)` pattern (an exact, case-insensitive match): `%`, `_` and the

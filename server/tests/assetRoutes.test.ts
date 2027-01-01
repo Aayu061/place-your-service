@@ -91,6 +91,7 @@ describe('AC Asset Register API (/api/v1/sites/:siteId/assets & /api/v1/assets)'
   });
 
   it('2. ADMIN can list assets for a site with filters', async () => {
+    const orFilter = vi.fn().mockReturnThis();
     const mockSupabase = {
       auth: {
         getUser: vi.fn().mockResolvedValue({ data: { user: mockAdminUser }, error: null }),
@@ -110,6 +111,7 @@ describe('AC Asset Register API (/api/v1/sites/:siteId/assets & /api/v1/assets)'
           return {
             select: vi.fn().mockReturnThis(),
             eq: vi.fn().mockReturnThis(),
+            or: orFilter,
             order: vi.fn().mockReturnThis(),
             range: vi.fn().mockResolvedValue({
               data: [sampleAsset],
@@ -133,6 +135,8 @@ describe('AC Asset Register API (/api/v1/sites/:siteId/assets & /api/v1/assets)'
     expect(res.body.data.assets[0].assetTag).toBe('AC-100201');
     expect(res.body.data.assets[0].brand).toBe('Daikin');
     expect(res.body.data.assets[0].siteName).toBe('Head Office - Mumbai');
+    // The dates decide the warranty, not the saved word.
+    expect(orFilter.mock.calls[0][0]).toContain('warranty_end_date');
   });
 
   it('3. STAFF can create a new AC asset under site', async () => {

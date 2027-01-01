@@ -523,6 +523,7 @@ export type ServiceRequestType =
   | 'REPAIR'
   | 'EMERGENCY'
   | 'INSTALLATION'
+  | 'UNINSTALLATION'
   | 'GENERAL_SERVICE'
   | 'INSPECTION'
   | 'PREVENTIVE_MAINTENANCE'

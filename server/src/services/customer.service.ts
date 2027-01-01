@@ -11,7 +11,7 @@ import {
 import { ConflictError, NotFoundError, BadRequestError } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
-import { sanitizePostgrestFilterTerm } from '../utils/postgrestFilter.js';
+import { searchFilterTerm } from '../utils/postgrestFilter.js';
 
 interface RawSiteRecord {
   id: string;
@@ -132,7 +132,7 @@ export class CustomerService {
     excludeCustomerId?: string
   ): Promise<void> {
     const cleanPhone = phone.trim();
-    const digits = cleanPhone.replace(/D/g, '');
+    const digits = cleanPhone.replace(/\D/g, '');
     await this.assertContactFree(
       'phone',
       digits.length >= 10 ? { column: 'phone_normalized', value: digits.slice(-10) } : { column: 'phone', value: cleanPhone },
@@ -155,7 +155,7 @@ export class CustomerService {
     // ilike gives a case-insensitive match; its wildcards are escaped so the address is taken literally.
     query =
       match.column === 'email'
-        ? query.ilike('email', match.value.replace(/[\%_]/g, '\$&'))
+        ? query.ilike('email', match.value.replace(/[\\%_]/g, '\\$&'))
         : query.eq(match.column, match.value);
     if (excludeCustomerId) {
       query = query.neq('id', excludeCustomerId);
@@ -217,7 +217,7 @@ export class CustomerService {
 
     // Search: Name, Company, Phone, Email, Customer Code
     if (query.search && query.search.trim().length > 0) {
-      const term = sanitizePostgrestFilterTerm(query.search);
+      const term = searchFilterTerm(query.search);
       if (term) {
         dbQuery = dbQuery.or(
           `name.ilike.%${term}%,company_name.ilike.%${term}%,phone.ilike.%${term}%,email.ilike.%${term}%,customer_code.ilike.%${term}%`

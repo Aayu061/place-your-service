@@ -1,7 +1,8 @@
 import ExcelJS from 'exceljs';
 import { getSupabaseClient } from '../lib/supabase.js';
 import { BadRequestError } from '../utils/errors.js';
-import { addDaysIstIso } from '../utils/date.js';
+import { addDaysIstIso, getIstTodayIso } from '../utils/date.js';
+import { contractStatusOn } from './amc.service.js';
 
 export type ExportKind =
   | 'customers'
@@ -92,7 +93,7 @@ const EXPORTS: Record<ExportKind, ExportDefinition> = {
   'service-reports': {
     table: 'service_reports',
     select:
-      'report_number,service_date,primary_outcome,resolution_status,status,payment_collected,payment_amount,payment_method,work_description,technician_remarks,customers(name),customer_sites(site_name),technicians(name),service_schedules(schedule_number)',
+      'report_number,service_date,primary_outcome,resolution_status,status,payment_collected,payment_amount,payment_method,work_description,technician_remarks,customers(name),customer_sites(site_name),technicians(name),service_schedules!service_reports_service_schedule_id_fkey(schedule_number)',
     dateField: 'service_date',
     searchField: 'report_number',
     hasCustomerId: true,
@@ -124,7 +125,7 @@ const EXPORTS: Record<ExportKind, ExportDefinition> = {
       { key: 'contract_number', header: 'Contract Number', width: 18 },
       { key: 'customer_name', header: 'Customer', width: 24, getValue: (r) => relName(r.customers) },
       { key: 'plan_name', header: 'Plan', width: 20, getValue: (r) => relName(r.amc_plans) },
-      { key: 'status', header: 'Status', width: 14 },
+      { key: 'status', header: 'Status', width: 14, getValue: (r) => contractStatusOn(r.status, r.end_date, getIstTodayIso()) },
       { key: 'start_date', header: 'Start Date', width: 14 },
       { key: 'end_date', header: 'End Date', width: 14 },
       { key: 'total_visits', header: 'Total Visits', width: 12 },
@@ -196,7 +197,7 @@ const EXPORTS: Record<ExportKind, ExportDefinition> = {
   },
   technicians: {
     table: 'technicians',
-    select: 'technician_code,name,phone,email,status,specialization,is_active,created_at',
+    select: 'technician_code,name,phone,email,status,specializations,is_active,created_at',
     dateField: 'created_at',
     searchField: 'name',
     columns: [
@@ -205,7 +206,7 @@ const EXPORTS: Record<ExportKind, ExportDefinition> = {
       { key: 'phone', header: 'Phone', width: 16 },
       { key: 'email', header: 'Email', width: 26 },
       { key: 'status', header: 'Duty Status', width: 14 },
-      { key: 'specialization', header: 'Specialization', width: 24 },
+      { key: 'specializations', header: 'Specialization', width: 24, getValue: (r) => (r.specializations ?? []).join(', ') },
       { key: 'is_active', header: 'Active', width: 10 },
       { key: 'created_at', header: 'Created At', width: 22 },
     ],

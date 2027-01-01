@@ -538,56 +538,20 @@ export class ServiceReportService {
       throw new BadRequestError('Failed to save service visit report.');
     }
 
-    // Synchronize payment collection with Finance / Payments workspace
-    let linkedPaymentId: string | null = null;
-    if (payload.paymentAmount && Number(payload.paymentAmount) > 0) {
-      try {
-        const paymentNumber = `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`;
-        const paymentActorId = await this.resolveOperationalProfileActorId(supabase, normalizedActorId);
-        if (typeof supabase.rpc === 'function') {
-          // S11c: a bill raised at a visit is a service bill (an AMC visit's extra charges included).
-          const tax = await billingTaxService.resolveTax({
-            kind: 'SERVICE',
-            amount: Number(payload.paymentAmount),
-            customerId,
-            choice: parseBillTaxChoice((payload as { paymentTax?: unknown }).paymentTax),
-          });
-          const { data: payId, error: payErr } = await billingTaxService.createBillWithTax({
-            paymentNumber,
-            customerId,
-            serviceRequestId: schedule.service_request_id || null,
-            amcId: schedule.amc_id || null,
-            actorId: paymentActorId,
-            tax,
-          });
-
-          if (!payErr && payId) {
-            linkedPaymentId = payId;
-            const txnMethod = dbPaymentMethod || 'CASH';
-            const trimmedRef = payload.paymentReference?.trim() || null;
-            const canRecordOnline = txnMethod !== 'ONLINE' || Boolean(trimmedRef);
-            if (payload.paymentCollected && paymentActorId && canRecordOnline) {
-              await supabase.rpc('record_payment_transaction', {
-                p_payment_id: linkedPaymentId,
-                p_payment_method: txnMethod,
-                p_amount: Number(payload.paymentAmount),
-                p_external_payment_reference: trimmedRef,
-                p_notes: combinedPaymentNotes || `Collected on-site for Service Report #${trimmedReportNumber}`,
-                p_actor_profile_id: paymentActorId,
-              });
-            }
-            await supabase
-              .from('service_reports')
-              .update({ payment_id: linkedPaymentId })
-              .eq('id', newReport.id);
-          } else if (payErr) {
-            logger.warn('Failed to invoke create_payment_record RPC for service report', { error: payErr });
-          }
-        }
-      } catch (paySyncErr) {
-        logger.warn('Error synchronizing payment record for service report', { error: paySyncErr });
-      }
-    }
+    await this.raiseReportBill({
+      reportId: newReport.id,
+      reportNumber: trimmedReportNumber,
+      customerId,
+      serviceRequestId: schedule.service_request_id || null,
+      amcId: schedule.amc_id || null,
+      collected: Boolean(payload.paymentCollected),
+      amount: Number(payload.paymentAmount ?? 0),
+      method: dbPaymentMethod,
+      reference: payload.paymentReference,
+      notes: combinedPaymentNotes,
+      taxChoice: (payload as { paymentTax?: unknown }).paymentTax,
+      actorId: normalizedActorId,
+    });
 
     // 7. Insert Per-Asset Report Details with immutable equipment snapshot
 
@@ -1202,6 +1166,63 @@ export class ServiceReportService {
     return { reports, total, page, pageSize, totalPages, summary };
   }
 
+  /** The bill for the money on a report, and the payment when it was collected. A failure is logged; the report stays saved. */
+  private async raiseReportBill(r: {
+    reportId: string;
+    reportNumber: string;
+    customerId: string;
+    serviceRequestId: string | null;
+    amcId: string | null;
+    collected: boolean;
+    amount: number;
+    method: 'CASH' | 'ONLINE' | null;
+    reference?: string | null;
+    notes?: string | null;
+    taxChoice?: unknown;
+    actorId: string | null;
+  }): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (!(r.amount > 0) || typeof supabase.rpc !== 'function') return;
+    try {
+      const actorId = await this.resolveOperationalProfileActorId(supabase, r.actorId);
+      // S11c: a bill raised at a visit is a service bill (an AMC visit's extra charges included).
+      const tax = await billingTaxService.resolveTax({
+        kind: 'SERVICE',
+        amount: r.amount,
+        customerId: r.customerId,
+        choice: parseBillTaxChoice(r.taxChoice),
+      });
+      const { data: paymentId, error: billError } = await billingTaxService.createBillWithTax({
+        paymentNumber: `PAY-${new Date().getUTCFullYear()}-${randomUUID().slice(0, 8).toUpperCase()}`,
+        customerId: r.customerId,
+        serviceRequestId: r.serviceRequestId,
+        amcId: r.amcId,
+        actorId,
+        tax,
+      });
+      if (billError || !paymentId) {
+        logger.error('The bill of a service report was not created', { error: billError, reportId: r.reportId });
+        return;
+      }
+      if (r.collected && actorId) {
+        const method = r.method || 'CASH';
+        const { error: payError } = await supabase.rpc('record_payment_transaction', {
+          p_payment_id: paymentId,
+          p_payment_method: method,
+          p_amount: r.amount,
+          // The database wants a reference for online money. Without one the payment was dropped and the bill stayed unpaid.
+          p_external_payment_reference: r.reference?.trim() || (method === 'ONLINE' ? `Report ${r.reportNumber}` : null),
+          p_notes: r.notes || `Collected on-site for Service Report #${r.reportNumber}`,
+          p_actor_profile_id: actorId,
+        });
+        if (payError) logger.error('The payment of a service report was not recorded', { error: payError, reportId: r.reportId });
+      }
+      await supabase.from('service_reports').update({ payment_id: paymentId }).eq('id', r.reportId);
+    } catch (error) {
+      logger.error('The bill of a service report was not created', { error, reportId: r.reportId });
+    }
+  }
+
   /**
    * Update report fields (e.g. technician remarks, customer feedback, corrected details)
    */
@@ -1253,6 +1274,13 @@ export class ServiceReportService {
       throw new BadRequestError('A deviation reason is mandatory when performed service type differs from planned service type.');
     }
 
+    const collected = payload.paymentCollected ?? existing.paymentCollected ?? false;
+    const amount = Number(payload.paymentAmount ?? existing.paymentAmount ?? 0);
+    const moneyChanged = collected !== (existing.paymentCollected ?? false) || amount !== Number(existing.paymentAmount ?? 0);
+    if (moneyChanged && existing.paymentId) {
+      throw new BadRequestError('This report already has a bill, so its amount cannot be changed here. Correct the payment in Payments.');
+    }
+
     const updates: Record<string, unknown> = {
       updated_by: actorId || null,
       updated_at: new Date().toISOString(),
@@ -1287,6 +1315,22 @@ export class ServiceReportService {
     if (error) {
       logger.error('Failed to update service report', { error, id });
       throw new BadRequestError('Failed to update service report.');
+    }
+
+    if (moneyChanged) {
+      await this.raiseReportBill({
+        reportId: id,
+        reportNumber: (updates.report_number as string) || existing.reportNumber,
+        customerId: existing.customerId,
+        serviceRequestId: existing.serviceRequestId || null,
+        amcId: existing.amcId || null,
+        collected,
+        amount,
+        method: normalizeDbPaymentMethod(payload.paymentMethod ?? existing.paymentMethod),
+        reference: payload.paymentReference ?? existing.paymentReference,
+        notes: payload.paymentNotes ?? existing.paymentNotes,
+        actorId,
+      });
     }
 
     await this.recordAudit(actorId, 'SERVICE_REPORT_UPDATED', id, {
