@@ -225,7 +225,7 @@ export class ServiceReportService {
       .from('service_schedules')
       .select(`
         id, schedule_number, status, scheduled_date, start_time, end_time,
-        amc_id, service_request_id, pm_obligation_id,
+        amc_id, service_request_id, pm_obligation_id, is_warranty,
         customer_id, site_id, asset_id, technician_id,
         planned_service_type, rescheduled_from_id
       `)
@@ -255,9 +255,9 @@ export class ServiceReportService {
 
     // 4. Validate Visit Type Compatibility
     if (payload.visitType === 'PREVENTIVE') {
-      if (!schedule.amc_id && !schedule.pm_obligation_id) {
+      if (!schedule.amc_id && !schedule.pm_obligation_id && !schedule.is_warranty) {
         throw new BadRequestError(
-          'Cannot submit a PREVENTIVE visit report for an appointment not linked to an AMC contract or PM obligation.'
+          'Cannot submit a PREVENTIVE visit report for an appointment not linked to an AMC contract, a warranty or a planned visit.'
         );
       }
     } else if (payload.visitType === 'SERVICE_REQUEST') {
@@ -1425,7 +1425,8 @@ export class ServiceReportService {
       schedule_number: scheduleNumber,
       amc_id: report.amcId || null,
       service_request_id: report.serviceRequestId || null,
-      pm_obligation_id: report.pmObligationId || null,
+      // A planned visit without a contract is a warranty visit: link the revisit to it, or its report would be refused.
+      pm_obligation_id: report.pmObligationId || (isPm && !report.amcId ? report.scheduleId : null) || null,
       customer_id: report.customerId,
       site_id: report.siteId,
       asset_id: targetAssetId,

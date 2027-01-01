@@ -273,7 +273,7 @@ export const ServiceVisitReportModal: React.FC<ServiceVisitReportModalProps> = (
         setPrimaryOutcome('COMPLETED');
         const initialPlanned = schedule.plannedServiceType || null;
         setPlannedServiceType(initialPlanned);
-        setPerformedServiceType(initialPlanned || (schedule.amcId ? 'DRY_SERVICE' : ''));
+        setPerformedServiceType(initialPlanned || (schedule.amcId || schedule.isWarranty ? 'DRY_SERVICE' : ''));
         setServiceTypeDeviationReason('');
         setOriginatingReportId(null);
         setDeviationError(null);
@@ -403,7 +403,7 @@ export const ServiceVisitReportModal: React.FC<ServiceVisitReportModalProps> = (
 
   const visitType: ServiceVisitType =
     initialReport?.visitType ||
-    (schedule?.scheduleType === 'PREVENTIVE' || schedule?.amcId || schedule?.pmObligationId
+    (schedule?.scheduleType === 'PREVENTIVE' || schedule?.amcId || schedule?.isWarranty || schedule?.pmObligationId
       ? 'PREVENTIVE'
       : 'SERVICE_REQUEST');
 
@@ -925,7 +925,7 @@ export const ServiceVisitReportModal: React.FC<ServiceVisitReportModalProps> = (
                 border: `1px solid ${visitType === 'PREVENTIVE' ? 'var(--color-amc-border)' : 'var(--color-info-border)'}`,
               }}
             >
-              {visitType === 'PREVENTIVE' ? 'AMC Preventive Maintenance' : 'Customer Service Request'}
+              {visitType === 'PREVENTIVE' ? (schedule?.isWarranty ? 'Free Warranty Visit' : 'AMC Preventive Maintenance') : 'Customer Service Request'}
             </span>
           </div>
 

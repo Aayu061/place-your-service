@@ -10,6 +10,7 @@ import { telemetryLogService } from './services/telemetryLog.service.js';
 import { requestMetrics } from './services/requestMetrics.service.js';
 import { outboxService } from './services/outbox.service.js';
 import { customerAccountService } from './services/customerAccount.service.js';
+import { warrantyVisitsService } from './services/warrantyVisits.service.js';
 import { privacyHousekeepingService } from './services/privacyHousekeeping.service.js';
 import { registerCustomerNotifier } from './services/notifications/customerNotifier.js';
 import { registerEssRevalidate } from './services/notifications/essRevalidate.js';
@@ -22,6 +23,14 @@ let outboxEmailWorker: NodeJS.Timeout | null = null;
 let notificationWorker: NodeJS.Timeout | null = null;
 let outboundEventWorker: NodeJS.Timeout | null = null;
 let latencyWorker: NodeJS.Timeout | null = null;
+let warrantyVisitsWorker: NodeJS.Timeout | null = null;
+
+/** Free warranty visits for ACs saved before PYS planned them, or whose visits could not be made at the time. */
+function planWarrantyVisits(): void {
+  void warrantyVisitsService.planMissing().catch((error) => logger.error('Planning warranty visits failed', {
+    error: error instanceof Error ? error.message : 'Unknown worker error',
+  }));
+}
 
 function startServer(): void {
   const port = env.PORT;
@@ -72,6 +81,9 @@ function startServer(): void {
     outboundEventWorker.unref();
     latencyWorker = setInterval(() => requestMetrics.checkAlerts(), 60 * 1000);
     latencyWorker.unref();
+    planWarrantyVisits();
+    warrantyVisitsWorker = setInterval(planWarrantyVisits, 6 * 60 * 60 * 1000);
+    warrantyVisitsWorker.unref();
     void operationsService.generateNotifications().catch((error) => logger.error('Initial notification generation failed', {
       error: error instanceof Error ? error.message : 'Unknown worker error',
     }));
@@ -85,6 +97,7 @@ function startServer(): void {
     if (notificationWorker) clearInterval(notificationWorker);
     if (outboundEventWorker) clearInterval(outboundEventWorker);
     if (latencyWorker) clearInterval(latencyWorker);
+    if (warrantyVisitsWorker) clearInterval(warrantyVisitsWorker);
 
     if (server) {
       server.close((err) => {

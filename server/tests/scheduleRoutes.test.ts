@@ -799,6 +799,7 @@ describe('Phase 9: Scheduling & Technician Assignment API (/api/v1/service-sched
         if (table === 'service_schedules') {
           return {
             select: vi.fn().mockReturnThis(),
+            or: vi.fn().mockReturnThis(),
             in: vi.fn().mockReturnThis(),
             neq: vi.fn().mockResolvedValue({ data: [], error: null }),
             not: vi.fn().mockReturnThis(),

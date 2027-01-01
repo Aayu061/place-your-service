@@ -49,7 +49,7 @@ function formatAmcQuotationEmail(
     `GSTIN: 27ANTPP9778J1ZO | Phone: +91 7977805245 / +91 9969423500`,
     `Dear ${customerName},`,
     `Thank you for choosing Extreme Sales & Services. Here is the official AMC quotation for your air conditioning systems:`,
-    `Term: ${contract.startDate || contract.start_date} to ${contract.endDate || contract.end_date} (${contract.frequency})`,
+    `Term: ${contract.startDate || contract.start_date} to ${contract.endDate || contract.end_date}`,
     `Total Scheduled Visits: ${contract.totalVisits || contract.total_visits} (Dry: ${contract.dryServiceVisits || contract.dry_service_visits || 0}, Jet: ${contract.jetServiceVisits || contract.jet_service_visits || 0}, Pumpdown: ${contract.pumpdownServiceVisits || contract.pumpdown_service_visits || 0})`,
     `Total Quotation Amount: INR ${amountStr}`,
     assetRows.length ? `Covered Units:\n${assetRows.map((x) => `• ${x}`).join('\n')}` : '',
@@ -90,8 +90,8 @@ function formatAmcQuotationEmail(
           <td style="padding:4px 0;font-weight:600;text-align:right;">${escapeHtml(contract.startDate || contract.start_date)} to ${escapeHtml(contract.endDate || contract.end_date)}</td>
         </tr>
         <tr>
-          <td style="padding:4px 0;color:#64748b;">Cadence &amp; Visits:</td>
-          <td style="padding:4px 0;font-weight:600;text-align:right;">${escapeHtml(contract.frequency)} (${escapeHtml(contract.totalVisits || contract.total_visits)} total visits)</td>
+          <td style="padding:4px 0;color:#64748b;">Included visits:</td>
+          <td style="padding:4px 0;font-weight:600;text-align:right;">${escapeHtml(contract.totalVisits || contract.total_visits)}</td>
         </tr>
         <tr>
           <td style="padding:4px 0;color:#64748b;">Service Allocation:</td>

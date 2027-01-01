@@ -534,7 +534,7 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
       startTime: '09:00',
       endTime: '11:00',
       durationMinutes: item.suggestedDurationMinutes || 120,
-      plannedServiceType: item.type === 'PM_OBLIGATION' ? 'DRY_SERVICE' : 'DIAGNOSTIC_INSPECTION',
+      plannedServiceType: item.plannedServiceType || (item.type === 'PM_OBLIGATION' ? 'DRY_SERVICE' : 'DIAGNOSTIC_INSPECTION'),
       notes: item.description ? `Source: ${item.identifier} — ${item.description}` : '',
     });
     setIsCreateModalOpen(true);
@@ -1026,6 +1026,8 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
                       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', marginTop: '2px' }}>
                         {schedule.serviceRequestNumber ? (
                           <span>Ticket: <strong>{schedule.serviceRequestNumber}</strong> ({schedule.serviceRequestType || 'General'})</span>
+                        ) : schedule.isWarranty ? (
+                          <span>Free warranty visit #{schedule.visitNumber || 1}</span>
                         ) : schedule.amcContractNumber ? (
                           <span>AMC: <strong>{schedule.amcContractNumber}</strong> (Visit #{schedule.visitNumber || 1})</span>
                         ) : (
@@ -1180,7 +1182,7 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
             </div>
           ) : schedules.filter((s) => {
               if (scheduleTypeFilter === 'ALL') return true;
-              const isPM = !!s.amcId || s.scheduleType === 'PREVENTIVE';
+              const isPM = !!s.amcId || !!s.isWarranty || s.scheduleType === 'PREVENTIVE';
               return scheduleTypeFilter === 'PREVENTIVE' ? isPM : !isPM;
             }).length === 0 ? (
             <div className="card" style={{ padding: 'var(--space-10)', textAlign: 'center' }}>
@@ -1209,7 +1211,7 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
                 <tbody>
                   {schedules.filter((s) => {
                     if (scheduleTypeFilter === 'ALL') return true;
-                    const isPM = !!s.amcId || s.scheduleType === 'PREVENTIVE';
+                    const isPM = !!s.amcId || !!s.isWarranty || s.scheduleType === 'PREVENTIVE';
                     return scheduleTypeFilter === 'PREVENTIVE' ? isPM : !isPM;
                   }).map((schedule) => (
                     <tr key={schedule.id} style={{ borderBottom: '1px solid var(--border-neutral)' }}>
@@ -1217,8 +1219,8 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
                         {schedule.scheduleNumber}
                       </td>
                       <td style={{ padding: 'var(--space-3) var(--space-4)' }}>
-                        <Badge variant={schedule.amcId || schedule.scheduleType === 'PREVENTIVE' ? 'amc' : 'info'}>
-                          {schedule.amcId || schedule.scheduleType === 'PREVENTIVE' ? 'Preventive (PM)' : 'Service Request'}
+                        <Badge variant={schedule.amcId || schedule.isWarranty || schedule.scheduleType === 'PREVENTIVE' ? 'amc' : 'info'}>
+                          {schedule.isWarranty ? 'Warranty visit' : schedule.amcId || schedule.scheduleType === 'PREVENTIVE' ? 'Preventive (PM)' : 'Service Request'}
                         </Badge>
                       </td>
                       <td style={{ padding: 'var(--space-3) var(--space-4)' }}>
@@ -1917,7 +1919,7 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
                 {!activeUnscheduledItem && <option value="">-- Choose pending service ticket or PM obligation --</option>}
                 {unscheduledItems.map((u) => (
                   <option key={u.id} value={u.id}>
-                    [{u.type === 'SERVICE_REQUEST' ? 'Ticket' : 'AMC PM'}] {u.identifier} — {u.customerName} ({u.siteName})
+                    [{u.type === 'SERVICE_REQUEST' ? 'Ticket' : u.isWarranty ? 'Warranty visit' : 'AMC visit'}] {u.identifier} — {u.customerName} ({u.siteName})
                   </option>
                 ))}
               </select>
@@ -1949,7 +1951,7 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
               <div><strong>Customer:</strong> {activeUnscheduledItem.customerName}</div>
               <div><strong>Site:</strong> {activeUnscheduledItem.siteName} • {activeUnscheduledItem.siteAddress}</div>
               {activeUnscheduledItem.assetTag && <div><strong>Asset Tag:</strong> {activeUnscheduledItem.assetTag}</div>}
-              <div><strong>Source:</strong> {activeUnscheduledItem.identifier} ({activeUnscheduledItem.type === 'SERVICE_REQUEST' ? 'Service Ticket' : 'AMC PM Obligation'})</div>
+              <div><strong>Source:</strong> {activeUnscheduledItem.identifier} ({activeUnscheduledItem.type === 'SERVICE_REQUEST' ? 'Service Ticket' : activeUnscheduledItem.isWarranty ? 'Free warranty visit' : 'AMC visit'})</div>
             </div>
           )}
 
@@ -2189,6 +2191,10 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
                 {detailSchedule.serviceRequestNumber ? (
                   <div>
                     <strong>Service Request:</strong> {detailSchedule.serviceRequestNumber} ({detailSchedule.serviceRequestType || 'General'})
+                  </div>
+                ) : detailSchedule.isWarranty ? (
+                  <div>
+                    <strong>Free warranty visit</strong> #{detailSchedule.visitNumber || 1}
                   </div>
                 ) : detailSchedule.amcContractNumber ? (
                   <div>

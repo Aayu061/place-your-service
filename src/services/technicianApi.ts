@@ -21,6 +21,7 @@ export interface TechJob {
   planned_service_type?: string | null;
   notes?: string | null;
   amc_id?: string | null;
+  is_warranty?: boolean;
   service_request_id?: string | null;
   service_requests?: {
     id: string;

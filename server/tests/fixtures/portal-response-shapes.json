@@ -111,7 +111,6 @@
       "$.recommendations[].text"
     ],
     "nullOrEmpty": [
-      "$.ac.warranty.visitsUsed",
       "$.history[].faultReported",
       "$.history[].parts[]"
     ]

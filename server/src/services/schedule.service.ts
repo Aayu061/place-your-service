@@ -38,6 +38,7 @@ interface RawScheduleJoinRecord {
   status: string;
   planned_service_type?: string | null;
   is_system_generated: boolean;
+  is_warranty?: boolean;
   notes: string | null;
   cancellation_reason: string | null;
   cancelled_at: string | null;
@@ -172,6 +173,7 @@ export class ScheduleService {
       status: record.status as any,
       plannedServiceType: (record.planned_service_type as any) || null,
       isSystemGenerated: record.is_system_generated,
+      isWarranty: record.is_warranty === true,
       technicianId: record.technician_id,
       technicianName: record.technicians?.name || activeAssignment?.technicianName || null,
       technicianCode: record.technicians?.technician_code || activeAssignment?.technicianCode || null,
@@ -451,8 +453,8 @@ export class ScheduleService {
     // 2. Unassigned PM Obligations
     const { data: pmSchedules, error: pmErr } = await supabase
       .from('service_schedules')
-      .select('id, schedule_number, amc_id, asset_id, customer_id, site_id, scheduled_date, visit_number, notes, customers(name, phone), customer_sites(site_name, address), ac_assets(asset_tag, brand, model_number, ac_type, site_id, customer_sites(site_name, address, customer_id, customers(name, phone))), amc_contracts(contract_number, customer_id, customers(name, phone))')
-      .not('amc_id', 'is', null)
+      .select('id, schedule_number, amc_id, asset_id, customer_id, site_id, scheduled_date, visit_number, is_warranty, notes, customers(name, phone), customer_sites(site_name, address), ac_assets(asset_tag, brand, model_number, ac_type, site_id, customer_sites(site_name, address, customer_id, customers(name, phone))), amc_contracts(contract_number, customer_id, customers(name, phone))')
+      .or('amc_id.not.is.null,is_warranty.eq.true')
       .is('technician_id', null)
       .in('status', ['SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE', 'RESCHEDULED'])
       .order('scheduled_date', { ascending: true })
@@ -463,7 +465,7 @@ export class ScheduleService {
     } else if (pmSchedules) {
       for (const p of pmSchedules as any[]) {
         const resolvedCustomerId = p.customer_id || p.amc_contracts?.customer_id || p.ac_assets?.customer_sites?.customer_id || null;
-        const resolvedCustomerName = p.customers?.name || p.amc_contracts?.customers?.name || p.ac_assets?.customer_sites?.customers?.name || 'AMC Client';
+        const resolvedCustomerName = p.customers?.name || p.amc_contracts?.customers?.name || p.ac_assets?.customer_sites?.customers?.name || 'Customer';
         const resolvedCustomerPhone = p.customers?.phone || p.amc_contracts?.customers?.phone || p.ac_assets?.customer_sites?.customers?.phone || null;
         const resolvedSiteId = p.site_id || p.ac_assets?.site_id || null;
         const resolvedSiteName = p.customer_sites?.site_name || p.ac_assets?.customer_sites?.site_name || 'Covered Site';
@@ -487,7 +489,8 @@ export class ScheduleService {
           dueDate: p.scheduled_date,
           visitNumber: p.visit_number || null,
           priority: 'MEDIUM',
-          description: `Preventive Maintenance Visit #${p.visit_number || 1}`,
+          description: p.is_warranty ? `Free warranty visit #${p.visit_number}` : `Preventive Maintenance Visit #${p.visit_number || 1}`,
+          isWarranty: p.is_warranty === true,
           amcId: p.amc_id,
           amcContractNumber: p.amc_contracts?.contract_number || null,
           suggestedDurationMinutes: 120,
@@ -806,12 +809,14 @@ export class ScheduleService {
       if (targetAssetId) {
         const { data: asset } = await supabase
           .from('ac_assets')
-          .select('customer_id, site_id')
+          .select('site_id, customer_sites(customer_id)')
           .eq('id', targetAssetId)
           .maybeSingle();
 
         if (asset) {
-          targetCustomerId = targetCustomerId || asset.customer_id;
+          // ac_assets has no customer of its own: it comes from the site.
+          const site = asset.customer_sites as unknown as { customer_id: string } | null;
+          targetCustomerId = targetCustomerId || site?.customer_id || null;
           targetSiteId = targetSiteId || asset.site_id;
         }
       }
@@ -1027,7 +1032,7 @@ export class ScheduleService {
     if (schedule.acType) requiredSkills.push(schedule.acType.toLowerCase());
     if (schedule.brand) requiredSkills.push(schedule.brand.toLowerCase());
     if (schedule.serviceRequestType) requiredSkills.push(schedule.serviceRequestType.toLowerCase());
-    if (schedule.amcId) requiredSkills.push('preventive', 'pm', 'maintenance');
+    if (schedule.amcId || schedule.isWarranty) requiredSkills.push('preventive', 'pm', 'maintenance');
 
     // 1. Fetch all technicians
     const { data: technicians, error: techErr } = await supabase

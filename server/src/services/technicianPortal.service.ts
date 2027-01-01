@@ -259,7 +259,7 @@ export class TechnicianPortalService {
 
     const fullSelect = `
       id, schedule_number, status, scheduled_date, start_time, end_time,
-      planned_service_type, notes, amc_id, service_request_id,
+      planned_service_type, notes, amc_id, is_warranty, service_request_id,
       customers ( id, name, phone, customer_code, city ),
       sites:customer_sites ( id, site_name, address ),
       ac_assets ( id, brand, model_number, room_location, asset_tag, serial_number, tonnage:capacity_tons, refrigerant_type ),
@@ -292,7 +292,7 @@ export class TechnicianPortalService {
       });
       const baseSelect = `
         id, schedule_number, status, scheduled_date, start_time, end_time,
-        planned_service_type, notes, amc_id, service_request_id,
+        planned_service_type, notes, amc_id, is_warranty, service_request_id,
         customers ( id, name, phone, customer_code, city ),
         sites:customer_sites ( id, site_name, address ),
         ac_assets ( id, brand, model_number, room_location, asset_tag, serial_number, tonnage:capacity_tons, refrigerant_type ),
@@ -354,7 +354,7 @@ export class TechnicianPortalService {
 
     const fullDetailSelect = `
       id, schedule_number, status, scheduled_date, start_time, end_time,
-      planned_service_type, notes, amc_id, service_request_id,
+      planned_service_type, notes, amc_id, is_warranty, service_request_id,
       customers ( id, name, phone, email, customer_code, city ),
       sites:customer_sites ( id, site_name, address ),
       ac_assets ( id, brand, model_number, room_location, asset_tag, serial_number, tonnage:capacity_tons, refrigerant_type ),
@@ -376,7 +376,7 @@ export class TechnicianPortalService {
       });
       const baseDetailSelect = `
         id, schedule_number, status, scheduled_date, start_time, end_time,
-        planned_service_type, notes, amc_id, service_request_id,
+        planned_service_type, notes, amc_id, is_warranty, service_request_id,
         customers ( id, name, phone, email, customer_code, city ),
         sites:customer_sites ( id, site_name, address ),
         ac_assets ( id, brand, model_number, room_location, asset_tag, serial_number, tonnage:capacity_tons, refrigerant_type ),
@@ -455,7 +455,7 @@ export class TechnicianPortalService {
     // Verify schedule belongs to this technician
     const { data: schedule, error: schedErr } = await supabase
       .from('service_schedules')
-      .select('id, technician_id, amc_id, service_request_id, start_time, end_time, schedule_number')
+      .select('id, technician_id, amc_id, pm_obligation_id, is_warranty, service_request_id, start_time, end_time, schedule_number')
       .eq('id', payload.scheduleId)
       .maybeSingle();
 
@@ -468,7 +468,7 @@ export class TechnicianPortalService {
     }
 
     // Determine visitType automatically
-    const visitType: ServiceVisitType = schedule.amc_id ? 'PREVENTIVE' : 'SERVICE_REQUEST';
+    const visitType: ServiceVisitType = schedule.amc_id || schedule.pm_obligation_id || schedule.is_warranty ? 'PREVENTIVE' : 'SERVICE_REQUEST';
 
     // Auto-generate deterministic serial report number if technician left it empty
     let reportNumber = (payload.manualReportNumber || '').trim();

@@ -161,7 +161,6 @@ describe('AMC Plans CRUD & Technician PIN Management API', () => {
         planCode: 'CUSTOM-PROMO',
         name: 'Custom Promotional Plan',
         category: 'ORDINARY',
-        defaultFrequency: 'QUARTERLY',
         defaultVisitsPerYear: 4,
         rateSplitSmall: 2000,
         rateSplitLarge: 2500,

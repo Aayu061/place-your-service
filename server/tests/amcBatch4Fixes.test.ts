@@ -1,10 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import { app } from '../src/app.js';
 import * as supabaseLib from '../src/lib/supabase.js';
 import { amcService } from '../src/services/amc.service.js';
 
 describe('Batch 4 AMC Integrity, Activation, and Renewal Regression Suite', () => {
+  // The sample contract runs through 2026; after its end date it reads as EXPIRED, so these tests run on a day in 2026.
+  beforeAll(() => void vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-15T06:00:00Z') }));
+  afterAll(() => void vi.useRealTimers());
+
   const adminAuthToken = 'Bearer valid-admin-token';
   const staffAuthToken = 'Bearer valid-staff-token';
   const mockAdminUser = { id: 'admin-auth-id' };
@@ -451,7 +455,6 @@ describe('Batch 4 AMC Integrity, Activation, and Renewal Regression Suite', () =
       .send({
         startDate: '2027-01-01',
         endDate: '2027-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 32000,
         totalVisits: 4,
       });
@@ -475,7 +478,6 @@ describe('Batch 4 AMC Integrity, Activation, and Renewal Regression Suite', () =
       .send({
         startDate: '2027-01-01',
         endDate: '2027-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 35000,
         totalVisits: 4,
         dryServiceVisits: 1,
@@ -501,7 +503,6 @@ describe('Batch 4 AMC Integrity, Activation, and Renewal Regression Suite', () =
       .send({
         startDate: '2027-01-01',
         endDate: '2027-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 35000,
         totalVisits: 4,
         dryServiceVisits: 1,
@@ -525,23 +526,6 @@ describe('Batch 4 AMC Integrity, Activation, and Renewal Regression Suite', () =
       });
 
     expect(negativeRes.status).toBe(422);
-
-    // Allocation matches the requested total, but the requested total does not match cadence slots.
-    const cadenceMismatchRes = await request(app)
-      .post(`/api/v1/amc-contracts/${sampleContractId}/renew`)
-      .set('Authorization', staffAuthToken)
-      .send({
-        startDate: '2027-01-01',
-        endDate: '2027-12-31',
-        frequency: 'QUARTERLY',
-        totalVisits: 3,
-        dryServiceVisits: 1,
-        jetServiceVisits: 1,
-        pumpdownServiceVisits: 1,
-      });
-
-    expect(cadenceMismatchRes.status).toBe(400);
-    expect(cadenceMismatchRes.body.error.message).toContain('cadence dates');
   });
 
   /* ============================================================================
@@ -671,7 +655,6 @@ describe('Batch 4 AMC Integrity, Activation, and Renewal Regression Suite', () =
       .send({
         startDate: '2027-01-01',
         endDate: '2027-12-31',
-        frequency: 'HALF_YEARLY',
         totalVisits: 2,
         dryServiceVisits: 1,
         jetServiceVisits: 1,

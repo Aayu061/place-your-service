@@ -45,6 +45,7 @@ interface RawAssetJoinRecord {
   dry_warranty_visits?: number | null;
   jet_warranty_visits?: number | null;
   pumpdown_warranty_visits?: number | null;
+  warranty_first_visit_date?: string | null;
   floor_location: string | null;
   room_location: string | null;
   refrigerant_type: string | null;
@@ -67,6 +68,20 @@ interface RawAssetJoinRecord {
 
 export { calculateWarrantyStatus, calculateDefaultWarrantyEndDate } from '../utils/warranty.js';
 import { calculateWarrantyStatus, validateWarrantyAllocation } from '../utils/warranty.js';
+import { contractStatusOn } from './amc.service.js';
+import { warrantyVisitsService } from './warrantyVisits.service.js';
+
+/** What the free visits are worked out from. When one of these changes, the visits nobody has planned yet follow. */
+const WARRANTY_VISIT_FIELDS = [
+  'is_active', 'warranty_start_date', 'warranty_end_date', 'warranty_first_visit_date', 'total_warranty_services',
+  'dry_warranty_visits', 'jet_warranty_visits', 'pumpdown_warranty_visits',
+] as const;
+
+function assertFirstVisitInsideWarranty(first?: string | null, start?: string | null, end?: string | null): void {
+  if (first && (!start || !end || first < start || first > end)) {
+    throw new BadRequestError('The first free visit must be inside the warranty dates.');
+  }
+}
 
 export class AssetService {
   /**
@@ -235,6 +250,7 @@ export class AssetService {
       dryWarrantyVisits: record.dry_warranty_visits !== undefined && record.dry_warranty_visits !== null ? Number(record.dry_warranty_visits) : null,
       jetWarrantyVisits: record.jet_warranty_visits !== undefined && record.jet_warranty_visits !== null ? Number(record.jet_warranty_visits) : null,
       pumpdownWarrantyVisits: record.pumpdown_warranty_visits !== undefined && record.pumpdown_warranty_visits !== null ? Number(record.pumpdown_warranty_visits) : null,
+      warrantyFirstVisitDate: record.warranty_first_visit_date ?? null,
       floorLocation: record.floor_location,
       roomLocation: record.room_location,
       refrigerantType: record.refrigerant_type,
@@ -520,7 +536,7 @@ export class AssetService {
         return {
           id: c.id,
           contractNumber: c.contract_number,
-          status: c.status,
+          status: contractStatusOn(c.status, c.end_date, getIstTodayIso()),
           startDate: c.start_date,
           endDate: c.end_date,
           frequency: c.frequency,
@@ -988,6 +1004,8 @@ export class AssetService {
       }
     }
 
+    assertFirstVisitInsideWarranty(payload.warrantyFirstVisitDate, payload.warrantyStartDate, payload.warrantyEndDate);
+
     // 6. Warranty Status Calculation
     const calculatedWarranty = calculateWarrantyStatus(
       payload.warrantyEndDate,
@@ -1021,6 +1039,7 @@ export class AssetService {
         dry_warranty_visits: payload.dryWarrantyVisits !== undefined && payload.dryWarrantyVisits !== null ? payload.dryWarrantyVisits : null,
         jet_warranty_visits: payload.jetWarrantyVisits !== undefined && payload.jetWarrantyVisits !== null ? payload.jetWarrantyVisits : null,
         pumpdown_warranty_visits: payload.pumpdownWarrantyVisits !== undefined && payload.pumpdownWarrantyVisits !== null ? payload.pumpdownWarrantyVisits : null,
+        warranty_first_visit_date: payload.warrantyFirstVisitDate || null,
         floor_location: payload.floorLocation?.trim() || null,
         room_location: payload.roomLocation?.trim() || null,
         refrigerant_type: payload.refrigerantType?.trim() || null,
@@ -1056,6 +1075,8 @@ export class AssetService {
       ipAddress,
     });
 
+    if (newAsset.total_warranty_services) await warrantyVisitsService.syncQuietly(newAsset.id, 'fill', actorProfileId);
+
     logger.info('AC asset created successfully', {
       assetId: newAsset.id,
       assetTag: newAsset.asset_tag,
@@ -1090,6 +1111,11 @@ export class AssetService {
     const warrantyEndDate = payload.warrantyEndDate !== undefined ? payload.warrantyEndDate : existing.warrantyEndDate;
     if (warrantyStartDate && warrantyEndDate && warrantyEndDate < warrantyStartDate) {
       throw new BadRequestError('Warranty end date cannot be earlier than warranty start date.');
+    }
+
+    const firstVisit = payload.warrantyFirstVisitDate !== undefined ? payload.warrantyFirstVisitDate : existing.warrantyFirstVisitDate;
+    if (payload.warrantyFirstVisitDate !== undefined || payload.warrantyStartDate !== undefined || payload.warrantyEndDate !== undefined) {
+      assertFirstVisitInsideWarranty(firstVisit, warrantyStartDate, warrantyEndDate);
     }
 
     // 3. Duplicate serial checks if changed
@@ -1254,6 +1280,7 @@ export class AssetService {
     if (payload.pumpdownWarrantyVisits !== undefined) {
       updates.pumpdown_warranty_visits = payload.pumpdownWarrantyVisits !== null ? payload.pumpdownWarrantyVisits : null;
     }
+    if (payload.warrantyFirstVisitDate !== undefined) updates.warranty_first_visit_date = payload.warrantyFirstVisitDate || null;
     if (payload.floorLocation !== undefined) updates.floor_location = payload.floorLocation?.trim() || null;
     if (payload.roomLocation !== undefined) updates.room_location = payload.roomLocation?.trim() || null;
     if (payload.refrigerantType !== undefined) updates.refrigerant_type = payload.refrigerantType?.trim() || null;
@@ -1288,6 +1315,20 @@ export class AssetService {
     if (error || !updated) {
       logger.error('Failed to update AC asset', { assetId, error: error?.message });
       throw new BadRequestError(`Failed to update AC asset: ${error?.message}`);
+    }
+
+    const visitsBefore: Record<(typeof WARRANTY_VISIT_FIELDS)[number], unknown> = {
+      is_active: existing.isActive,
+      warranty_start_date: existing.warrantyStartDate,
+      warranty_end_date: existing.warrantyEndDate,
+      warranty_first_visit_date: existing.warrantyFirstVisitDate,
+      total_warranty_services: existing.totalWarrantyServices,
+      dry_warranty_visits: existing.dryWarrantyVisits,
+      jet_warranty_visits: existing.jetWarrantyVisits,
+      pumpdown_warranty_visits: existing.pumpdownWarrantyVisits,
+    };
+    if (WARRANTY_VISIT_FIELDS.some((field) => field in updates && (updates[field] ?? null) !== (visitsBefore[field] ?? null))) {
+      await warrantyVisitsService.syncQuietly(assetId, 'change', actorProfileId);
     }
 
     // 5. Audit log
@@ -1332,6 +1373,10 @@ export class AssetService {
     if (error || !updated) {
       logger.error('Failed to update AC asset status', { assetId, error: error?.message });
       throw new BadRequestError(`Failed to update AC asset status: ${error?.message}`);
+    }
+
+    if (existing.totalWarrantyServices && existing.isActive !== isActive) {
+      await warrantyVisitsService.syncQuietly(assetId, 'change', actorProfileId);
     }
 
     // 3. Audit log

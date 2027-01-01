@@ -38,7 +38,7 @@ import {
 } from '../utils/errors.js';
 import { logActivity } from './audit.service.js';
 import { logger } from '../utils/logger.js';
-import { calculateAmcCadenceDates } from '../utils/amcCadence.js';
+import { calculateVisitDates, describeFrequency } from '../utils/visitPlan.js';
 
 /**
  * Calendar and UTC-aware month addition handling varying month lengths safely (e.g. Jan 31 -> Feb 28/29).
@@ -54,18 +54,12 @@ export function addMonthsSafeUtc(date: Date, months: number): Date {
   return result;
 }
 
-/**
- * Pure, deterministic date generator for contract-bound preventive maintenance visits.
- */
-export function calculateScheduleDatesUtc(
-  startDateStr: string,
-  endDateStr: string,
-  frequency: AmcFrequency
-): string[] {
+/** Visit dates of a contract from its number of included visits; a wrong combination is the sender's mistake (400). */
+export function planVisitDates(startDate: string, endDate: string, visits: number, firstVisitDate?: string | null): string[] {
   try {
-    return calculateAmcCadenceDates(startDateStr, endDateStr, frequency);
+    return calculateVisitDates(startDate, endDate, visits, firstVisitDate);
   } catch (error) {
-    throw new BadRequestError(error instanceof Error ? error.message : 'Invalid AMC cadence');
+    throw new BadRequestError(error instanceof Error ? error.message : 'The visit dates cannot be worked out');
   }
 }
 
@@ -120,6 +114,16 @@ export function computePlannedServiceTypes(
 
   return result;
 }
+
+/** Visits nobody has started or been sent to. RESCHEDULED is a moved visit that still waits for a technician. */
+/** Nothing writes EXPIRED when a contract ends, so it is worked out from the end date each time a contract is read. */
+export const contractStatusOn = (status: string, endDate: string, today: string): AmcStatus =>
+  ((status === 'ACTIVE' || status === 'EXPIRING_SOON') && endDate < today ? 'EXPIRED' : status) as AmcStatus;
+
+const OPEN_VISIT_STATUSES = ['SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE', 'RESCHEDULED'];
+
+/** The word kept with a plan for its number of visits in a (non-leap) year. */
+const planFrequency = (visitsPerYear: number): AmcFrequency => describeFrequency('2027-01-01', '2027-12-31', visitsPerYear);
 
 export class AmcService {
   /**
@@ -219,7 +223,7 @@ export class AmcService {
   /**
    * Generate collision-safe PM schedule number (PM-YYYY-XXXXXX)
    */
-  private async generateScheduleNumbers(count: number): Promise<string[]> {
+  async generateScheduleNumbers(count: number): Promise<string[]> {
     return nextBusinessNumbers('PM_SCHEDULE', count, async (n) => {
       const { prefix, nextSeq } = await this.getNextScheduleSequence();
       return Array.from({ length: n }, (_, i) => `${prefix}${String(nextSeq + i).padStart(6, '0')}`);
@@ -389,7 +393,7 @@ export class AmcService {
       category: payload.category || 'ORDINARY',
       description: payload.description ? payload.description.trim() : null,
       coverage_summary: payload.coverageSummary ? payload.coverageSummary.trim() : null,
-      default_frequency: payload.defaultFrequency,
+      default_frequency: planFrequency(payload.defaultVisitsPerYear),
       default_visits_per_year: payload.defaultVisitsPerYear,
       pricing_model: payload.pricingModel || 'TIERED_TONNAGE',
       rate_split_small: payload.rateSplitSmall != null ? Number(payload.rateSplitSmall) : null,
@@ -435,8 +439,10 @@ export class AmcService {
     if (payload.category !== undefined) updateData.category = payload.category;
     if (payload.description !== undefined) updateData.description = payload.description ? payload.description.trim() : null;
     if (payload.coverageSummary !== undefined) updateData.coverage_summary = payload.coverageSummary ? payload.coverageSummary.trim() : null;
-    if (payload.defaultFrequency !== undefined) updateData.default_frequency = payload.defaultFrequency;
-    if (payload.defaultVisitsPerYear !== undefined) updateData.default_visits_per_year = payload.defaultVisitsPerYear;
+    if (payload.defaultVisitsPerYear !== undefined) {
+      updateData.default_visits_per_year = payload.defaultVisitsPerYear;
+      updateData.default_frequency = planFrequency(payload.defaultVisitsPerYear);
+    }
     if (payload.pricingModel !== undefined) updateData.pricing_model = payload.pricingModel;
     if (payload.rateSplitSmall !== undefined) updateData.rate_split_small = payload.rateSplitSmall != null ? Number(payload.rateSplitSmall) : null;
     if (payload.rateSplitLarge !== undefined) updateData.rate_split_large = payload.rateSplitLarge != null ? Number(payload.rateSplitLarge) : null;
@@ -635,7 +641,7 @@ export class AmcService {
       .select(
         `
         id, contract_number, customer_id, plan_id, start_date, end_date, frequency,
-        total_amount, total_visits, dry_service_visits, jet_service_visits, pumpdown_service_visits,
+        total_amount, total_visits, first_visit_date, dry_service_visits, jet_service_visits, pumpdown_service_visits,
         status, notes, cancellation_reason, cancelled_at,
         cancelled_by, previous_contract_id, created_by, updated_by, created_at, updated_at,
         customers (id, name, customer_code, phone),
@@ -644,14 +650,21 @@ export class AmcService {
         { count: 'exact' }
       );
 
+    const today = getIstTodayIso();
+    const thirtyDaysLater = addDaysIstIso(today, 30);
+    const ended = `and(status.in.(ACTIVE,EXPIRING_SOON),end_date.lt.${today})`;
+
+    // The same rule as contractStatusOn and the numbers on the tabs.
     if (query.status === 'HISTORY') {
-      dbQuery = dbQuery.in('status', ['RENEWED', 'EXPIRED', 'CANCELLED']);
+      dbQuery = dbQuery.or(`status.in.(RENEWED,EXPIRED,CANCELLED),${ended}`);
+    } else if (query.status === 'EXPIRED') {
+      dbQuery = dbQuery.or(`status.eq.EXPIRED,${ended}`);
+    } else if (query.status === 'ACTIVE') {
+      dbQuery = dbQuery.in('status', ['ACTIVE', 'EXPIRING_SOON']).gte('end_date', today);
+    } else if (query.status === 'EXPIRING_SOON') {
+      dbQuery = dbQuery.in('status', ['ACTIVE', 'EXPIRING_SOON']).gte('end_date', today).lte('end_date', thirtyDaysLater);
     } else if (query.status && query.status !== 'ALL') {
       dbQuery = dbQuery.eq('status', query.status);
-    }
-
-    if (query.frequency && query.frequency !== 'ALL') {
-      dbQuery = dbQuery.eq('frequency', query.frequency);
     }
 
     if (query.planId) {
@@ -669,9 +682,6 @@ export class AmcService {
         dbQuery = dbQuery.or(`contract_number.ilike.${s},notes.ilike.${s}`);
       }
     }
-
-    const today = getIstTodayIso();
-    const thirtyDaysLater = addDaysIstIso(today, 30);
 
     if (query.isExpiringSoon) {
       dbQuery = dbQuery.gte('end_date', today).lte('end_date', thirtyDaysLater).eq('status', 'ACTIVE');
@@ -804,10 +814,11 @@ export class AmcService {
         frequency: row.frequency as AmcFrequency,
         totalAmount: Number(row.total_amount),
         totalVisits: row.total_visits,
+        firstVisitDate: row.first_visit_date ?? null,
         dryServiceVisits: row.dry_service_visits != null ? Number(row.dry_service_visits) : null,
         jetServiceVisits: row.jet_service_visits != null ? Number(row.jet_service_visits) : null,
         pumpdownServiceVisits: row.pumpdown_service_visits != null ? Number(row.pumpdown_service_visits) : null,
-        status: row.status as AmcStatus,
+        status: contractStatusOn(row.status, row.end_date, today),
         notes: row.notes,
         cancellationReason: row.cancellation_reason,
         cancelledAt: row.cancelled_at,
@@ -851,7 +862,7 @@ export class AmcService {
       .select(
         `
         id, contract_number, customer_id, plan_id, start_date, end_date, frequency,
-        total_amount, total_visits, dry_service_visits, jet_service_visits, pumpdown_service_visits,
+        total_amount, total_visits, first_visit_date, dry_service_visits, jet_service_visits, pumpdown_service_visits,
         status, notes, cancellation_reason, cancelled_at,
         cancelled_by, previous_contract_id, created_by, updated_by, created_at, updated_at,
         customers (id, name, customer_code, phone),
@@ -978,10 +989,11 @@ export class AmcService {
       frequency: row.frequency as AmcFrequency,
       totalAmount: Number(row.total_amount),
       totalVisits: row.total_visits,
+      firstVisitDate: row.first_visit_date ?? null,
       dryServiceVisits: row.dry_service_visits != null ? Number(row.dry_service_visits) : null,
       jetServiceVisits: row.jet_service_visits != null ? Number(row.jet_service_visits) : null,
       pumpdownServiceVisits: row.pumpdown_service_visits != null ? Number(row.pumpdown_service_visits) : null,
-      status: row.status as AmcStatus,
+      status: contractStatusOn(row.status, row.end_date, today),
       notes: row.notes,
       cancellationReason: row.cancellation_reason,
       cancelledAt: row.cancelled_at,
@@ -1137,26 +1149,18 @@ export class AmcService {
 
     const contractNumber = await this.generateContractNumber();
 
-    const cadenceSlotCount = calculateScheduleDatesUtc(
-      payload.startDate,
-      payload.endDate,
-      payload.frequency
-    ).length;
-    if (payload.totalVisits !== cadenceSlotCount) {
-      throw new BadRequestError(
-        `Included visits (${payload.totalVisits}) must match the ${cadenceSlotCount} cadence dates in this contract term.`
-      );
-    }
+    planVisitDates(payload.startDate, payload.endDate, payload.totalVisits, payload.firstVisitDate);
+    const frequency = describeFrequency(payload.startDate, payload.endDate, payload.totalVisits);
 
-    // Allocation is per covered asset and must fully account for each cadence slot.
+    // Allocation is per covered asset and must add up to the included visits.
     let dryVisits = payload.dryServiceVisits != null ? Number(payload.dryServiceVisits) : null;
     let jetVisits = payload.jetServiceVisits != null ? Number(payload.jetServiceVisits) : null;
     let pumpdownVisits = payload.pumpdownServiceVisits != null ? Number(payload.pumpdownServiceVisits) : null;
 
     const allocationCount = (dryVisits ?? 0) + (jetVisits ?? 0) + (pumpdownVisits ?? 0);
-    if (allocationCount !== cadenceSlotCount) {
+    if (allocationCount !== payload.totalVisits) {
       throw new BadRequestError(
-        `Dry, Jet, and Pumpdown allocation (${allocationCount}) must match the ${cadenceSlotCount} cadence slots.`
+        `Dry, Jet and Pumpdown visits add up to ${allocationCount}, but the contract includes ${payload.totalVisits}.`
       );
     }
 
@@ -1169,9 +1173,10 @@ export class AmcService {
         plan_id: payload.planId || null,
         start_date: payload.startDate,
         end_date: payload.endDate,
-        frequency: payload.frequency,
+        frequency,
         total_amount: payload.totalAmount,
         total_visits: payload.totalVisits,
+        first_visit_date: payload.firstVisitDate || null,
         dry_service_visits: dryVisits,
         jet_service_visits: jetVisits,
         pumpdown_service_visits: pumpdownVisits,
@@ -1237,7 +1242,6 @@ export class AmcService {
     await this.recordAudit(actorId, 'AMC_CREATED', inserted.id, {
       contractNumber,
       customerId: payload.customerId,
-      frequency: payload.frequency,
       totalAmount: payload.totalAmount,
       totalVisits: payload.totalVisits,
       assetsCount: assetIds.length,
@@ -1263,8 +1267,8 @@ export class AmcService {
 
     const newStart = payload.startDate || existing.startDate;
     const newEnd = payload.endDate || existing.endDate;
-    const newFrequency = payload.frequency || existing.frequency;
     const newTotalVisits = payload.totalVisits ?? existing.totalVisits;
+    const newFirstVisit = payload.firstVisitDate !== undefined ? payload.firstVisitDate || null : existing.firstVisitDate ?? null;
     const newDryVisits = payload.dryServiceVisits !== undefined
       ? payload.dryServiceVisits
       : existing.dryServiceVisits;
@@ -1275,29 +1279,24 @@ export class AmcService {
       ? payload.pumpdownServiceVisits
       : existing.pumpdownServiceVisits;
 
-    const cadenceSlotCount = calculateScheduleDatesUtc(newStart, newEnd, newFrequency).length;
-    if (newTotalVisits !== cadenceSlotCount) {
-      throw new BadRequestError(
-        `Included visits (${newTotalVisits}) must match the ${cadenceSlotCount} cadence dates in this contract term.`
-      );
-    }
+    planVisitDates(newStart, newEnd, newTotalVisits, newFirstVisit);
     const allocationCount =
       (newDryVisits ?? 0) + (newJetVisits ?? 0) + (newPumpdownVisits ?? 0);
-    if (allocationCount !== cadenceSlotCount) {
+    if (allocationCount !== newTotalVisits) {
       throw new BadRequestError(
-        `Dry, Jet, and Pumpdown allocation (${allocationCount}) must match the ${cadenceSlotCount} cadence slots.`
+        `Dry, Jet and Pumpdown visits add up to ${allocationCount}, but the contract includes ${newTotalVisits}.`
       );
     }
 
-    const cadenceTermsChanged =
+    const visitTermsChanged =
       newStart !== existing.startDate ||
       newEnd !== existing.endDate ||
-      newFrequency !== existing.frequency ||
+      newFirstVisit !== (existing.firstVisitDate ?? null) ||
       newTotalVisits !== existing.totalVisits ||
       newDryVisits !== existing.dryServiceVisits ||
       newJetVisits !== existing.jetServiceVisits ||
       newPumpdownVisits !== existing.pumpdownServiceVisits;
-    if (cadenceTermsChanged) {
+    if (visitTermsChanged) {
       const { data: existingObligations, error: obligationsError } = await supabase
         .from('service_schedules')
         .select('id')
@@ -1308,11 +1307,11 @@ export class AmcService {
           id,
           error: obligationsError,
         });
-        throw new BadRequestError('Could not verify whether this AMC cadence can be amended');
+        throw new BadRequestError('Could not check whether the visits of this contract can still be changed');
       }
       if (existingObligations?.length) {
         throw new BadRequestError(
-          'Cadence and visit allocation are locked after PM obligations exist. Renew the contract to preserve its schedule history.'
+          'The visits of this contract are already planned, so its dates and number of visits cannot be changed here. Move a single visit in Schedules, or renew the contract.'
         );
       }
     }
@@ -1341,7 +1340,10 @@ export class AmcService {
     if (payload.planId !== undefined) updatePayload.plan_id = payload.planId;
     if (payload.startDate) updatePayload.start_date = payload.startDate;
     if (payload.endDate) updatePayload.end_date = payload.endDate;
-    if (payload.frequency) updatePayload.frequency = payload.frequency;
+    if (payload.startDate || payload.endDate || payload.totalVisits !== undefined) {
+      updatePayload.frequency = describeFrequency(newStart, newEnd, newTotalVisits);
+    }
+    if (payload.firstVisitDate !== undefined) updatePayload.first_visit_date = newFirstVisit;
     if (payload.totalAmount !== undefined) updatePayload.total_amount = payload.totalAmount;
     if (payload.totalVisits !== undefined) updatePayload.total_visits = payload.totalVisits;
     if (payload.dryServiceVisits !== undefined) updatePayload.dry_service_visits = payload.dryServiceVisits;
@@ -1561,7 +1563,7 @@ export class AmcService {
         updated_at: now,
       })
       .eq('amc_id', id)
-      .in('status', ['SCHEDULED', 'PLANNED', 'DUE']);
+      .in('status', OPEN_VISIT_STATUSES);
 
     await this.recordAudit(actorId, 'AMC_CANCELLED', id, {
       reason: payload.reason,
@@ -1669,7 +1671,7 @@ export class AmcService {
       })
       .eq('amc_id', id)
       .eq('asset_id', assetId)
-      .in('status', ['SCHEDULED', 'PLANNED', 'DUE']);
+      .in('status', OPEN_VISIT_STATUSES);
 
     await this.recordAudit(actorId, 'AMC_ASSET_REMOVED', id, {
       assetId,
@@ -1716,25 +1718,15 @@ export class AmcService {
       };
     }
 
-    // Calculate dates deterministically within contract boundaries
-    const dates = calculateScheduleDatesUtc(
-      contract.startDate,
-      contract.endDate,
-      contract.frequency
-    );
+    const dates = planVisitDates(contract.startDate, contract.endDate, contract.totalVisits, contract.firstVisitDate);
 
-    if (contract.totalVisits !== dates.length) {
-      throw new BadRequestError(
-        `AMC included visits (${contract.totalVisits}) do not match the ${dates.length} cadence dates for this contract.`
-      );
-    }
     const allocationCount =
       (contract.dryServiceVisits ?? 0) +
       (contract.jetServiceVisits ?? 0) +
       (contract.pumpdownServiceVisits ?? 0);
     if (allocationCount !== dates.length) {
       throw new BadRequestError(
-        `AMC service allocation (${allocationCount}) does not match the ${dates.length} cadence slots.`
+        `Dry, Jet and Pumpdown visits add up to ${allocationCount}, but the contract includes ${dates.length}.`
       );
     }
 
@@ -1875,7 +1867,7 @@ export class AmcService {
       generatedCount: actuallyInsertedCount,
       existingCount,
       targetAssetsCount: targetAssets.length,
-      frequency: contract.frequency,
+      visits: contract.totalVisits,
     });
 
     const refreshedSchedules = await this.getSchedulesForContract(id);
@@ -2015,9 +2007,9 @@ export class AmcService {
     // 4. Generate successor contract number
     const contractNumber = await this.generateContractNumber();
 
-    const frequency = payload.frequency || existing.frequency;
     const totalAmount = payload.totalAmount !== undefined ? payload.totalAmount : existing.totalAmount;
     const totalVisits = payload.totalVisits !== undefined ? payload.totalVisits : existing.totalVisits;
+    const firstVisitDate = payload.firstVisitDate || null;
     const planId = payload.planId !== undefined ? payload.planId : existing.planId;
     const notes = payload.notes !== undefined ? payload.notes : (existing.notes || null);
 
@@ -2071,20 +2063,12 @@ export class AmcService {
       }
     }
 
-    const cadenceSlotCount = calculateScheduleDatesUtc(
-      payload.startDate,
-      payload.endDate,
-      frequency
-    ).length;
-    if (totalVisits !== cadenceSlotCount) {
-      throw new BadRequestError(
-        `Included visits (${totalVisits}) must match the ${cadenceSlotCount} cadence dates in the renewal term.`
-      );
-    }
+    planVisitDates(payload.startDate, payload.endDate, totalVisits, firstVisitDate);
+    const frequency = describeFrequency(payload.startDate, payload.endDate, totalVisits);
     const renewalAllocationCount = (dryVisits ?? 0) + (jetVisits ?? 0) + (pumpdownVisits ?? 0);
-    if (renewalAllocationCount !== cadenceSlotCount) {
+    if (renewalAllocationCount !== totalVisits) {
       throw new BadRequestError(
-        `Dry, Jet, and Pumpdown allocation (${renewalAllocationCount}) must match the ${cadenceSlotCount} renewal cadence slots.`
+        `Dry, Jet and Pumpdown visits add up to ${renewalAllocationCount}, but the contract includes ${totalVisits}.`
       );
     }
 
@@ -2095,7 +2079,7 @@ export class AmcService {
       .eq('amc_id', existing.id);
 
     const { data: eligibleRaw, error: schedQueryErr } = typeof schedQuery.in === 'function'
-      ? await schedQuery.in('status', ['SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE'])
+      ? await schedQuery.in('status', OPEN_VISIT_STATUSES)
       : await schedQuery;
 
     if (schedQueryErr) {
@@ -2103,7 +2087,7 @@ export class AmcService {
       throw new BadRequestError('Failed to inspect predecessor service schedules');
     }
 
-    const unperformedStatuses = ['SCHEDULED', 'PLANNED', 'DUE', 'OVERDUE'];
+    const unperformedStatuses = OPEN_VISIT_STATUSES;
     const eligibleSchedules = (eligibleRaw || []).filter((s: any) =>
       unperformedStatuses.includes(s.status)
     );
@@ -2143,6 +2127,7 @@ export class AmcService {
           frequency,
           total_amount: totalAmount,
           total_visits: totalVisits,
+          first_visit_date: firstVisitDate,
           dry_service_visits: dryVisits,
           jet_service_visits: jetVisits,
           pumpdown_service_visits: pumpdownVisits,

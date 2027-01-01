@@ -116,7 +116,7 @@ const EXPORTS: Record<ExportKind, ExportDefinition> = {
   'amc-expiry': {
     table: 'amc_contracts',
     select:
-      'contract_number,status,frequency,start_date,end_date,total_visits,total_amount,customers(name),amc_plans(name)',
+      'contract_number,status,start_date,end_date,total_visits,total_amount,customers(name),amc_plans(name)',
     dateField: 'end_date',
     searchField: 'contract_number',
     hasCustomerId: true,
@@ -125,7 +125,6 @@ const EXPORTS: Record<ExportKind, ExportDefinition> = {
       { key: 'customer_name', header: 'Customer', width: 24, getValue: (r) => relName(r.customers) },
       { key: 'plan_name', header: 'Plan', width: 20, getValue: (r) => relName(r.amc_plans) },
       { key: 'status', header: 'Status', width: 14 },
-      { key: 'frequency', header: 'Frequency', width: 14 },
       { key: 'start_date', header: 'Start Date', width: 14 },
       { key: 'end_date', header: 'End Date', width: 14 },
       { key: 'total_visits', header: 'Total Visits', width: 12 },

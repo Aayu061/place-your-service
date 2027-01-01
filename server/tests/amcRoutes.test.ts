@@ -3,9 +3,9 @@ import request from 'supertest';
 import { app } from '../src/app.js';
 import * as supabaseLib from '../src/lib/supabase.js';
 import {
-  calculateScheduleDatesUtc,
   addMonthsSafeUtc,
   computePlannedServiceTypes,
+  contractStatusOn,
 } from '../src/services/amc.service.js';
 
 describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', () => {
@@ -484,7 +484,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         planId: samplePlanId,
         startDate: '2026-01-01',
         endDate: '2026-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 30000,
         totalVisits: 4,
         dryServiceVisits: 2,
@@ -507,7 +506,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         customerId: sampleCustomerId,
         startDate: '2026-06-01',
         endDate: '2027-05-31',
-        frequency: 'MONTHLY',
         totalAmount: 48000,
         totalVisits: 12,
         dryServiceVisits: 12,
@@ -527,7 +525,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         customerId: sampleCustomerId,
         startDate: '2026-12-31',
         endDate: '2026-01-01', // Precedes start
-        frequency: 'QUARTERLY',
         totalAmount: 10000,
         totalVisits: 4,
         dryServiceVisits: 2,
@@ -546,7 +543,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         customerId: '00000000-0000-0000-0000-000000000000',
         startDate: '2026-01-01',
         endDate: '2026-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 10000,
         totalVisits: 4,
         dryServiceVisits: 2,
@@ -565,7 +561,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         customerId: sampleCustomerId,
         startDate: '2026-01-01',
         endDate: '2026-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 10000,
         totalVisits: 4,
         dryServiceVisits: 2,
@@ -612,7 +607,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         customerId: sampleCustomerId,
         startDate: '2026-06-01',
         endDate: '2027-05-31',
-        frequency: 'QUARTERLY',
         totalAmount: 10000,
         totalVisits: 4,
         dryServiceVisits: 2,
@@ -676,10 +670,10 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
       .send({ dryServiceVisits: 3 });
 
     expect(res.status).toBe(400);
-    expect(res.body.error.message).toContain('allocation');
+    expect(res.body.error.message).toContain('add up to 5');
   });
 
-  it('15b. Locks cadence changes after obligations exist so generated history cannot drift', async () => {
+  it('15b. Locks the dates and the number of visits after obligations exist so generated history cannot drift', async () => {
     const res = await request(app)
       .patch(`/api/v1/amc-contracts/${sampleContractId}`)
       .set('Authorization', staffAuthToken)
@@ -692,7 +686,7 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
       });
 
     expect(res.status).toBe(400);
-    expect(res.body.error.message).toContain('Renew the contract');
+    expect(res.body.error.message).toContain('renew the contract');
   });
 
   it('16. Updates contract status with PATCH', async () => {
@@ -777,7 +771,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         customerId: sampleCustomerId,
         startDate: '2027-01-01',
         endDate: '2027-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 32000,
         totalVisits: 4,
         dryServiceVisits: 2,
@@ -793,31 +786,12 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
   /* --------------------------------------------------
    * PURE ALGORITHM & DATE EDGE CASES
    * -------------------------------------------------- */
-  it('23. Pure Algorithm: Calculates monthly, quarterly, half-yearly, and yearly schedules', () => {
-    // 1-year monthly: 12 visits
-    const monthly = calculateScheduleDatesUtc('2026-01-01', '2026-12-31', 'MONTHLY');
-    expect(monthly).toHaveLength(12);
-    expect(monthly[0]).toBe('2026-01-01');
-    expect(monthly[11]).toBe('2026-12-01');
-
-    // 1-year quarterly: 4 visits
-    const quarterly = calculateScheduleDatesUtc('2026-01-01', '2026-12-31', 'QUARTERLY');
-    expect(quarterly).toHaveLength(4);
-    expect(quarterly[0]).toBe('2026-01-01');
-    expect(quarterly[1]).toBe('2026-04-01');
-    expect(quarterly[2]).toBe('2026-07-01');
-    expect(quarterly[3]).toBe('2026-10-01');
-
-    // 1-year half-yearly: 2 visits
-    const halfYearly = calculateScheduleDatesUtc('2026-01-01', '2026-12-31', 'HALF_YEARLY');
-    expect(halfYearly).toHaveLength(2);
-    expect(halfYearly[0]).toBe('2026-01-01');
-    expect(halfYearly[1]).toBe('2026-07-01');
-
-    // 1-year yearly: 1 visit
-    const yearly = calculateScheduleDatesUtc('2026-01-01', '2026-12-31', 'YEARLY');
-    expect(yearly).toHaveLength(1);
-    expect(yearly[0]).toBe('2026-01-01');
+  it('23. A contract reads as EXPIRED after its end date, because nothing writes that word', () => {
+    expect(contractStatusOn('ACTIVE', '2026-12-31', '2026-12-31')).toBe('ACTIVE');
+    expect(contractStatusOn('ACTIVE', '2026-12-31', '2027-01-01')).toBe('EXPIRED');
+    expect(contractStatusOn('EXPIRING_SOON', '2026-12-31', '2027-01-01')).toBe('EXPIRED');
+    expect(contractStatusOn('RENEWED', '2026-12-31', '2027-01-01')).toBe('RENEWED');
+    expect(contractStatusOn('CANCELLED', '2026-12-31', '2027-01-01')).toBe('CANCELLED');
   });
 
   it('24. Pure Algorithm: Safely handles month length boundaries (Jan 31 -> Feb 28 in 2026, Feb 29 in 2028)', () => {
@@ -832,15 +806,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
     const feb_2028 = addMonthsSafeUtc(jan31_2028, 1);
     expect(feb_2028.getUTCMonth()).toBe(1); // February
     expect(feb_2028.getUTCDate()).toBe(29);
-  });
-
-  it('25. Pure Algorithm: Never generates visits outside contract boundaries', () => {
-    // Short 5-month contract with quarterly visits
-    const dates = calculateScheduleDatesUtc('2026-01-15', '2026-06-15', 'QUARTERLY');
-    expect(dates).toHaveLength(2);
-    expect(dates[0]).toBe('2026-01-15');
-    expect(dates[1]).toBe('2026-04-15');
-    // Month 7 would be July 15, which is strictly > June 15, so omitted
   });
 
   it('26. Pure Algorithm: computePlannedServiceTypes deterministically distributes configured service visits', () => {
@@ -873,7 +838,6 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
         customerId: sampleCustomerId,
         startDate: '2026-01-01',
         endDate: '2026-12-31',
-        frequency: 'QUARTERLY',
         totalAmount: 25000,
         totalVisits: 4,
         dryServiceVisits: 2,
@@ -886,23 +850,24 @@ describe('AMC Contracts & Preventive Maintenance API (/api/v1/amc-contracts)', (
     expect(JSON.stringify(res.body.error.details || res.body.error)).toContain('must exactly equal total included visits');
   });
 
-  it('29. API Validation: Rejects an included visit count that differs from contract cadence slots', async () => {
-    const res = await request(app)
-      .post('/api/v1/amc-contracts')
-      .set('Authorization', adminAuthToken)
-      .send({
-        customerId: sampleCustomerId,
-        startDate: '2026-01-01',
-        endDate: '2026-12-31',
-        frequency: 'QUARTERLY',
-        totalAmount: 25000,
-        totalVisits: 3,
-        dryServiceVisits: 1,
-        jetServiceVisits: 1,
-        pumpdownServiceVisits: 1,
-      });
+  it('29. Accepts any number of visits when Dry, Jet and Pumpdown add up (no frequency)', async () => {
+    const body = {
+      customerId: sampleCustomerId,
+      startDate: '2026-01-01',
+      endDate: '2026-12-31',
+      totalAmount: 25000,
+      totalVisits: 5,
+      dryServiceVisits: 3,
+      jetServiceVisits: 1,
+      pumpdownServiceVisits: 1,
+    };
+    const send = (extra: object) => request(app).post('/api/v1/amc-contracts').set('Authorization', adminAuthToken).send({ ...body, ...extra });
 
-    expect(res.status).toBe(422);
-    expect(JSON.stringify(res.body.error.details || res.body.error)).toContain('cadence dates within the contract term');
+    expect((await send({})).status).toBe(201);
+    expect((await send({ firstVisitDate: '2026-02-10' })).status).toBe(201);
+
+    const outside = await send({ firstVisitDate: '2027-02-10' });
+    expect([400, 422]).toContain(outside.status);
+    expect(JSON.stringify(outside.body.error)).toContain('first visit date');
   });
 });
