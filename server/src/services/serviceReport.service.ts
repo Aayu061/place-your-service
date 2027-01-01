@@ -13,7 +13,7 @@ import {
 import { NotFoundError, BadRequestError, ConflictError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
 import { redactQuery } from '../utils/safeUrl.js';
-import { scheduleService } from './schedule.service.js';
+import { bookingConflictText, scheduleService } from './schedule.service.js';
 import { normalizeTechnology } from '../utils/technology.js';
 import { logActivity } from './audit.service.js';
 import { billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
@@ -1456,6 +1456,7 @@ export class ServiceReportService {
         if (rpcErr.code === '23P01' || rpcErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')) {
           throw new ConflictError('Technician is already booked for another service during this time window. Overlapping assignments are prohibited.');
         }
+        if (rpcErr.message?.includes('uq_amc_asset_schedule')) throw new ConflictError(bookingConflictText(rpcErr.message));
         if (rpcErr.code === '23505' || rpcErr.message?.includes('duplicate key')) {
           throw new ConflictError('A follow-up appointment is already active or the generated schedule number is already in use.');
         }

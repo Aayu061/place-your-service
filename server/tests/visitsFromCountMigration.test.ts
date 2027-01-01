@@ -18,6 +18,24 @@ CREATE TABLE public.service_schedules (id uuid PRIMARY KEY DEFAULT gen_random_uu
   visit_number integer, status text NOT NULL DEFAULT 'SCHEDULED');
 ${read('migrations', '20261105150632_amc_cadence_invariants.sql')}
 `;
+const FOLLOW_UP_BASE = `
+CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+ALTER TABLE service_schedules ADD schedule_number text, ADD service_request_id uuid, ADD pm_obligation_id uuid, ADD customer_id uuid,
+  ADD site_id uuid, ADD scheduled_date date, ADD start_time text, ADD end_time text, ADD duration_minutes integer, ADD technician_id uuid,
+  ADD rescheduled_from_id uuid, ADD planned_service_type text, ADD is_system_generated boolean, ADD notes text, ADD created_by uuid, ADD updated_by uuid;
+CREATE TABLE service_reports (id uuid PRIMARY KEY, resolution_status text, customer_id uuid, site_id uuid, follow_up_schedule_id uuid,
+  service_request_id uuid, report_number text, updated_by uuid, updated_at timestamptz);
+CREATE TABLE service_report_items (id uuid PRIMARY KEY, report_id uuid, asset_id uuid, is_revisit_required boolean, is_resolved boolean);
+CREATE TABLE service_report_assets (report_id uuid, asset_id uuid, asset_outcome text);
+CREATE TABLE service_report_follow_up_scopes (follow_up_schedule_id uuid, source_report_id uuid, source_item_id uuid, asset_id uuid, created_by uuid);
+CREATE TABLE service_assignments (service_schedule_id uuid, service_request_id uuid, technician_id uuid, assigned_by uuid, assigned_at timestamptz,
+  scheduled_start_time timestamptz, scheduled_end_time timestamptz, status text);
+CREATE TABLE service_requests (id uuid, status text, notes text, updated_by uuid, updated_at timestamptz);
+CREATE TABLE activity_logs (actor_profile_id uuid, action text, entity_type text, entity_id uuid, details jsonb);
+INSERT INTO service_reports VALUES ('A', 'AWAITING_PARTS', 'A', 'A', NULL, NULL, 'R1');
+INSERT INTO service_report_items VALUES ('A', 'A', 'A', true, false);
+INSERT INTO service_report_assets VALUES ('A', 'A', 'PENDING_PARTS');
+`;
 const A = '11111111-1111-4111-8111-111111111111';
 
 describe('visits from the included number: migration', () => {
@@ -34,6 +52,7 @@ describe('visits from the included number: migration', () => {
   beforeAll(async () => {
     db = new PGlite();
     await db.exec(BASE);
+    await db.exec(FOLLOW_UP_BASE.replaceAll("'A'", `'${A}'`));
   }, 60_000);
   afterAll(() => db.close());
 
@@ -71,6 +90,17 @@ describe('visits from the included number: migration', () => {
     await visit(1);
     await expect(visit(null)).rejects.toThrow('chk_schedule_warranty_visit');
     await expect(visit(2, 'SCHEDULED', A)).rejects.toThrow('chk_schedule_warranty_visit');
+  });
+
+  it('books a follow-up visit with a technician, at the chosen times', async () => {
+    const visitRow = { schedule_number: 'S1', customer_id: A, site_id: A, asset_id: A, technician_id: A, scheduled_date: '2027-01-05',
+      start_time: '18:00', end_time: '18:45', status: 'ASSIGNED', is_warranty: false };
+    await db.query('BEGIN');
+    await db.query(`SELECT create_service_report_follow_up($1, $2, $3, $1)`, [A, JSON.stringify(visitRow), [A]]);
+    const { rows } = await db.query(`SELECT to_char(scheduled_start_time AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') s,
+      to_char(scheduled_end_time AT TIME ZONE 'UTC', 'HH24:MI') e FROM service_assignments`);
+    await db.query('ROLLBACK');
+    expect(rows).toEqual([{ s: '2027-01-05 18:00', e: '18:45' }]);
   });
 
   it('the undo stops while it would lose something, then brings the old rule back', async () => {

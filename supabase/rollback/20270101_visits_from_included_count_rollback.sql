@@ -2,6 +2,7 @@
 -- Put the older PYS server back FIRST: the new one reads these columns.
 -- It stops by itself when a contract exists that the old rule would refuse, or when warranty visits exist:
 -- removing those would lose information, so decide about them first.
+-- The follow-up visit function keeps its repair: the older server works with it, and the old text only failed.
 
 BEGIN;
 

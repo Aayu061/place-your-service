@@ -31,6 +31,9 @@ function setup(assets: Row[], schedules: Row[] = []) {
     from: (table: string) => {
       const q = from(table);
       q.not = (col: string) => (q.gt(col, ''), q);
+      // Like the real table: a new visit gets a start time by itself.
+      const insert = q.insert;
+      q.insert = (rows: Row[]) => insert(Array.isArray(rows) ? rows.map((r) => ({ start_time: '09:00', ...r })) : rows);
       return q;
     },
   };
@@ -97,7 +100,7 @@ describe('warranty visits', () => {
   it('moves open visits after a change, but leaves one that staff have planned', async () => {
     setup([asset()]);
     await warrantyVisitsService.sync(AC, 'change');
-    Object.assign(db.service_schedules[0], { technician_id: 'tech-1', start_time: '10:00', scheduled_date: '2027-03-20', status: 'ASSIGNED' });
+    Object.assign(db.service_schedules[0], { technician_id: 'tech-1', updated_by: 'staff-1', start_time: '10:00', scheduled_date: '2027-03-20', status: 'ASSIGNED' });
     Object.assign(db.ac_assets[0], { total_warranty_services: 3, dry_warranty_visits: 2, jet_warranty_visits: 1 });
     await warrantyVisitsService.sync(AC, 'change');
     expect(live().map((v) => v.slice(0, 2))).toEqual([

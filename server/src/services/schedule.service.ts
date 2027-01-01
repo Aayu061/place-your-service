@@ -104,6 +104,15 @@ export function timeStringToMinutes(timeStr: string | null | undefined, defaultM
   return hours * 60 + (isNaN(minutes) ? 0 : minutes);
 }
 
+/** The database refused a booking: say why in words the office can act on. */
+export function bookingConflictText(message: string | undefined, other = 'This booking clashes with another one. Refresh the page and try again.'): string {
+  if (message?.includes('uq_amc_asset_schedule')) return 'This AC already has a visit of the same contract on that day. Choose another day.';
+  if (message?.includes('TECHNICIAN_OVERLAP_CONFLICT')) {
+    return 'Technician is already booked for another service during this time window. Overlapping assignments are prohibited.';
+  }
+  return other;
+}
+
 export class ScheduleService {
   /**
    * Generates a collision-resistant unique Service Schedule number (e.g. SCH-2026-10492).
@@ -515,15 +524,6 @@ export class ScheduleService {
     const endTime = payload.endTime || '11:00';
     const durationMinutes = payload.durationMinutes || 120;
 
-    if (
-      payload.plannedServiceType &&
-      !['DRY_SERVICE', 'JET_SERVICE', 'PUMPDOWN_SERVICE'].includes(payload.plannedServiceType)
-    ) {
-      throw new BadRequestError(
-        `Invalid planned service type '${payload.plannedServiceType}'. Supported types are DRY_SERVICE, JET_SERVICE, PUMPDOWN_SERVICE.`
-      );
-    }
-
     let targetCustomerId = payload.customerId || null;
     let targetSiteId = payload.siteId || null;
     let targetAssetId = payload.assetId || null;
@@ -694,9 +694,7 @@ export class ScheduleService {
               updErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
             ) {
               throw new ConflictError(
-                updErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
-                  ? `Technician is already booked for another service during this time window. Overlapping assignments are prohibited.`
-                  : `PM Obligation already has an active schedule. Use reschedule instead.`,
+                bookingConflictText(updErr.message, `PM Obligation already has an active schedule. Use reschedule instead.`),
                 { error: updErr.message }
               );
             }
@@ -880,9 +878,7 @@ export class ScheduleService {
         insErr?.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
         throw new ConflictError(
-          insErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
-            ? `Technician is already booked for another service during this time window. Overlapping assignments are prohibited.`
-            : `An active schedule already exists for this service request or PM obligation. Use reschedule instead.`,
+          bookingConflictText(insErr.message, `An active schedule already exists for this service request or PM obligation. Use reschedule instead.`),
           { error: insErr.message }
         );
       }
@@ -953,15 +949,6 @@ export class ScheduleService {
 
     if (existing.status === 'CANCELLED' || existing.status === 'COMPLETED') {
       throw new BadRequestError(`Cannot edit service schedule in terminal status '${existing.status}'`);
-    }
-
-    if (
-      payload.plannedServiceType &&
-      !['DRY_SERVICE', 'JET_SERVICE', 'PUMPDOWN_SERVICE'].includes(payload.plannedServiceType)
-    ) {
-      throw new BadRequestError(
-        `Invalid planned service type '${payload.plannedServiceType}'. Supported types are DRY_SERVICE, JET_SERVICE, PUMPDOWN_SERVICE.`
-      );
     }
 
     const updates: Record<string, any> = {
@@ -1385,7 +1372,7 @@ export class ScheduleService {
         (assignErr as any).code === '23505' ||
         assignErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
-        throw new ConflictError(`Technician conflict: ${assignErr.message}`);
+        throw new ConflictError(bookingConflictText(assignErr.message));
       }
       throw new BadRequestError(`Failed to save assignment: ${assignErr.message}`);
     }
@@ -1412,7 +1399,7 @@ export class ScheduleService {
         (schedUpErr as any).code === '23505' ||
         schedUpErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
-        throw new ConflictError(`Technician conflict: ${schedUpErr.message}`);
+        throw new ConflictError(bookingConflictText(schedUpErr.message));
       }
       throw new BadRequestError(`Failed to update schedule status: ${schedUpErr.message}`);
     }
@@ -1538,7 +1525,7 @@ export class ScheduleService {
         (updErr as any).code === '23505' ||
         updErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
       ) {
-        throw new ConflictError(`Technician conflict: ${updErr.message}`);
+        throw new ConflictError(bookingConflictText(updErr.message));
       }
       throw new BadRequestError(`Failed to update schedule: ${updErr.message}`);
     }
@@ -1567,7 +1554,7 @@ export class ScheduleService {
           (asgnUpErr as any).code === '23505' ||
           asgnUpErr.message?.includes('TECHNICIAN_OVERLAP_CONFLICT')
         ) {
-          throw new ConflictError(`Technician conflict: ${asgnUpErr.message}`);
+          throw new ConflictError(bookingConflictText(asgnUpErr.message));
         }
       }
     }

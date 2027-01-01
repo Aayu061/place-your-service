@@ -1302,7 +1302,7 @@ describe('Phase 9: Scheduling & Technician Assignment API (/api/v1/service-sched
 
     expect(res.status).toBe(409);
     expect(res.body.success).toBe(false);
-    expect(res.body.error.message).toContain('Technician conflict');
+    expect(res.body.error.message).toContain('Technician is already booked');
   });
 
   it('20. Rescheduling to a conflicting slot returns 409 Conflict', async () => {

@@ -23,7 +23,7 @@ interface VisitRow {
   planned_service_type: string | null;
   status: string;
   technician_id: string | null;
-  start_time: string | null;
+  updated_by: string | null;
   is_system_generated: boolean;
   cancellation_reason: string | null;
 }
@@ -52,9 +52,9 @@ export interface WarrantyVisit {
   technicianName: string | null;
 }
 
-/** Nobody has planned it yet: PYS may still move it. */
+/** No member of staff has changed it: PYS may still move it. (The start time says nothing: the database fills in 09:00.) */
 const isUntouched = (v: VisitRow): boolean =>
-  v.is_system_generated && OPEN.includes(v.status) && !v.technician_id && !v.start_time;
+  v.is_system_generated && OPEN.includes(v.status) && !v.technician_id && !v.updated_by;
 
 const statusFor = (date: string, today: string): string => (date < today ? 'OVERDUE' : date === today ? 'DUE' : 'SCHEDULED');
 
@@ -82,7 +82,7 @@ class WarrantyVisitsService {
 
     const { data: rowData, error: rowsError } = await db
       .from('service_schedules')
-      .select('id, visit_number, scheduled_date, planned_service_type, status, technician_id, start_time, is_system_generated, cancellation_reason')
+      .select('id, visit_number, scheduled_date, planned_service_type, status, technician_id, updated_by, is_system_generated, cancellation_reason')
       .eq('asset_id', assetId)
       .eq('is_warranty', true);
     fail('Read warranty visits', rowsError);
@@ -123,13 +123,13 @@ class WarrantyVisitsService {
       if (date) {
         const type = types[visit.visit_number - 1] ?? null;
         if (date === visit.scheduled_date && type === visit.planned_service_type) continue;
-        // start_time and technician are checked again, so a visit staff plan at this moment is left alone.
+        // Checked again here, so a visit staff plan at this moment is left alone. updated_by stays empty: it means staff.
         const { error: moveError } = await db
           .from('service_schedules')
-          .update({ scheduled_date: date, planned_service_type: type, status: statusFor(date, today), updated_by: actorId, updated_at: now })
+          .update({ scheduled_date: date, planned_service_type: type, status: statusFor(date, today), updated_at: now })
           .eq('id', visit.id)
           .is('technician_id', null)
-          .is('start_time', null);
+          .is('updated_by', null);
         fail('Move warranty visit', moveError);
         moved++;
       } else {
@@ -140,12 +140,12 @@ class WarrantyVisitsService {
             cancellation_reason: WARRANTY_CHANGED,
             cancelled_at: now,
             notes: 'Removed because the warranty details of the AC changed',
-            updated_by: actorId,
+            cancelled_by: actorId,
             updated_at: now,
           })
           .eq('id', visit.id)
           .is('technician_id', null)
-          .is('start_time', null);
+          .is('updated_by', null);
         fail('Remove warranty visit', removeError);
         removed++;
       }
