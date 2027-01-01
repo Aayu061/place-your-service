@@ -85,10 +85,7 @@ class TelemetryLogService {
    * Asynchronously persists errors and fatal logs into Supabase system_error_logs.
    */
   public addLog(entry: LogEntry): void {
-    if (this.ringBuffer.length >= this.maxBufferSize) {
-      this.ringBuffer.shift();
-    }
-    this.ringBuffer.push(entry);
+    this.remember(entry);
 
     if (entry.level === 'ERROR' || entry.level === 'FATAL') {
       this.persistToSupabase(entry).catch((err) => {
@@ -96,6 +93,13 @@ class TelemetryLogService {
         console.error('[Telemetry] Failed to persist error log to Supabase:', err.message);
       });
     }
+  }
+
+  private remember(entry: LogEntry): void {
+    if (this.ringBuffer.length >= this.maxBufferSize) {
+      this.ringBuffer.shift();
+    }
+    this.ringBuffer.push(entry);
   }
 
   /** ISO time this process started (the in-memory log buffer is empty before this). */
@@ -170,7 +174,8 @@ class TelemetryLogService {
       stack: report.stack,
     };
 
-    this.addLog(entry);
+    // Not addLog: that would store the same crash in the database a second time.
+    this.remember(entry);
 
     let persisted = false;
     try {
