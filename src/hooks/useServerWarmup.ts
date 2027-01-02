@@ -30,7 +30,8 @@ export function useServerWarmup(): UseServerWarmupResult {
     try {
       await healthApi.getHealth({ retries: 2, retryDelayMs: 2500 });
       clearTimeout(warmupTimer);
-      setStatus('ready');
+      // A server that was awake already needs no message.
+      setStatus((before) => (before === 'warming' ? 'ready' : 'idle'));
 
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {

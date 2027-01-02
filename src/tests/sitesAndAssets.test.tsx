@@ -5,6 +5,7 @@ import { act } from 'react';
 // @ts-expect-error global React flag
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 import { createRoot } from 'react-dom/client';
+import { fillAssetStepsOneAndTwo, pressNext } from './assetFormSteps';
 import { CustomerManagement } from '@/pages/CustomerManagement';
 import { AuthContext, AuthContextType } from '@/context/authContextDef';
 import { ToastProvider } from '@/components/ui/Toast';
@@ -530,6 +531,8 @@ describe('Phase 5 Frontend Site + AC Asset Management Suite', () => {
       if (endpoint.includes('/sites/site-2/assets')) {
         return { assets: [sampleAssets[1]], total: 1 };
       }
+      if (endpoint.includes('/ac-brands')) return { brands: [{ id: 'brand-1', name: 'Daikin', code: 'DAIKIN', isActive: true }], total: 1 };
+      if (endpoint.includes('/ac-models') && !endpoint.includes('/variants')) return { models: [{ id: 'model-1', brandId: 'brand-1', modelNumber: 'FTKM50', acType: 'Split AC', isActive: true }], total: 1 };
       return {};
     });
 
@@ -559,6 +562,12 @@ describe('Phase 5 Frontend Site + AC Asset Management Suite', () => {
     await act(async () => {
       addAssetBtn?.click();
     });
+
+    // Nothing can be saved before the last step, and no step can be left with an empty required box.
+    expect(document.body.textContent).not.toContain('Register Asset');
+    await pressNext();
+    expect(document.body.textContent).toContain('Please fill in: Brand, Model Number.');
+    await fillAssetStepsOneAndTwo();
 
     // Click submit
     const submitBtn = Array.from(document.body.querySelectorAll('button')).find(
