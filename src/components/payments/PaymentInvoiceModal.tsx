@@ -3,6 +3,7 @@ import { Printer, Mail, Send, FileText, X, MessageCircle } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { PrintedUpiPayment } from '@/components/common/UpiQrCode';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 import { LEGAL_DISCLAIMERS } from '@/config/legalTerms';
 import { operationsApi, PaymentRecord, PaymentTransactionRecord } from '@/services/operationsApi';
@@ -109,7 +110,7 @@ export function PaymentInvoiceModal({
                   `Paid: INR ${totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
                   `Balance Due: INR ${balanceDue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
                   balanceDue > 0
-                    ? `UPI ID: 7977805245-1@okbizaxis`
+                    ? `UPI ID: ${COMPANY_BANK_DETAILS.upiId}`
                     : 'Status: Paid in full. Thank you!',
                 ].join('\n');
                 window.open(buildWhatsAppShareUrl(payment.customers?.phone, msg), '_blank', 'noopener,noreferrer');
@@ -361,9 +362,9 @@ export function PaymentInvoiceModal({
           )}
 
           {/* Banking Particulars & Rubber Stamp + Sign Section */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 16, borderTop: '2px solid #e2e8f0', paddingTop: 16, alignItems: 'flex-start' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, borderTop: '2px solid #e2e8f0', paddingTop: 16, alignItems: 'flex-start', breakInside: 'avoid' }}>
             {/* Left: Bank Details */}
-            <div style={{ background: '#f8fafc', padding: 12, borderRadius: 6, border: '1px solid #e2e8f0', fontSize: '12px' }}>
+            <div style={{ flex: '1 1 280px', background: '#f8fafc', padding: 12, borderRadius: 6, border: '1px solid #e2e8f0', fontSize: '12px' }}>
               <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 4 }}>
                 Bank Particulars for Remittance:
               </div>
@@ -379,27 +380,13 @@ export function PaymentInvoiceModal({
                 <span style={{ color: '#64748b' }}>UPI VPA:</span>
                 <strong style={{ color: '#0284c7', fontFamily: 'monospace' }}>{COMPANY_BANK_DETAILS.upiId}</strong>
               </div>
-              <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 12 }}>
-                <img
-                  src={COMPANY_BANK_DETAILS.fixedQrImageUrl}
-                  alt="Official Extreme Sales & Services UPI QR Standee"
-                  style={{ width: 76, height: 106, objectFit: 'contain', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', padding: 2, flexShrink: 0 }}
-                />
-                <div style={{ fontSize: '11px', color: '#475569', lineHeight: 1.45 }}>
-                  <div style={{ fontWeight: 700, color: '#0f172a' }}>Official UPI QR Code</div>
-                  <div>UPI ID: <strong style={{ color: '#0284c7', fontFamily: 'monospace' }}>{COMPANY_BANK_DETAILS.upiId}</strong></div>
-                  <div>Accepted: GPay, PhonePe, Paytm, BHIM</div>
-                  {balanceDue > 0 && (
-                    <div style={{ marginTop: 4, color: '#0f172a', fontWeight: 600 }}>
-                      Remaining Balance: <span style={{ color: '#0284c7' }}>₹{balanceDue.toFixed(2)}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
             </div>
 
+            {/* Middle: scan to pay */}
+            <PrintedUpiPayment amount={balanceDue} note={`Invoice ${payment.payment_number}`} />
+
             {/* Right: Stamp & Signature */}
-            <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ flex: '1 1 160px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
               <div style={{ position: 'relative', width: 140, height: 110, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <img
                   src={COMPANY_BANK_DETAILS.stampImageUrl}

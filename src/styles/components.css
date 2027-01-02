@@ -1901,40 +1901,81 @@
   }
 }
 
-/* Print Rules for Official Tax Invoices & Quotations */
+/*
+ * Printing a bill, an AMC quotation, the terms or a service report ("Print / Save as PDF"): only the sheet itself.
+ * These sheets sit inside a pop-up window that is fixed to the screen, 90% of its height and cuts off the rest, so
+ * everything around the sheet is opened up (or the PDF holds only the top strip) and everything beside it is removed.
+ */
 @media print {
-  /* Hide all navigation, topbars, buttons and modals backdrops */
-  body * {
-    visibility: hidden;
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  body:has(.invoice-printable-sheet, .quotation-printable-sheet, .legal-printable-sheet, .pys-print-document)
+    *:not(
+      :has(.invoice-printable-sheet, .quotation-printable-sheet, .legal-printable-sheet, .pys-print-document),
+      .invoice-printable-sheet, .invoice-printable-sheet *,
+      .quotation-printable-sheet, .quotation-printable-sheet *,
+      .legal-printable-sheet, .legal-printable-sheet *,
+      .pys-print-document, .pys-print-document *
+    ) {
+    display: none !important;
+  }
+
+  body *:has(.invoice-printable-sheet, .quotation-printable-sheet, .legal-printable-sheet, .pys-print-document) {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: none !important;
+    box-shadow: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
+    filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
 
   .invoice-printable-sheet,
-  .invoice-printable-sheet *,
   .quotation-printable-sheet,
-  .quotation-printable-sheet *,
   .legal-printable-sheet,
-  .legal-printable-sheet *,
-  .pys-print-document,
-  .pys-print-document * {
-    visibility: visible;
+  .pys-print-document {
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .invoice-printable-sheet,
   .quotation-printable-sheet,
   .legal-printable-sheet {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100% !important;
-    max-width: 100% !important;
-    margin: 0 !important;
-    padding: 24px !important;
+    padding: 0 !important;
     border: none !important;
     box-shadow: none !important;
     background: #ffffff !important;
     color: #0f172a !important;
     font-size: 11pt !important;
-    page-break-after: avoid;
   }
 
   .legal-printable-sheet .legal-print-body {

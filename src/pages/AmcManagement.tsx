@@ -1619,12 +1619,13 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                       <div><strong>Bank:</strong> {COMPANY_BANK_DETAILS.bankName} (A/C: {COMPANY_BANK_DETAILS.accountNumber})</div>
                       <div><strong>IFSC:</strong> {COMPANY_BANK_DETAILS.ifscCode} | <strong>UPI:</strong> {COMPANY_BANK_DETAILS.upiId}</div>
                     </div>
-                    <UpiQrCode
-                      amount={detailContract.paymentBalanceDue ?? detailContract.totalAmount}
-                      note={`AMC ${detailContract.contractNumber}`}
-                      size={72}
-                      showScanText={true}
-                    />
+                    {Number(detailContract.paymentBalanceDue ?? detailContract.totalAmount) > 0 && (
+                      <UpiQrCode
+                        amount={detailContract.paymentBalanceDue ?? detailContract.totalAmount}
+                        note={detailContract.contractNumber}
+                        size={110}
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -2326,7 +2327,7 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
                   <UpiQrCode
                     amount={Number(formTotalAmount) || 0}
                     note={`AMC Quotation - ${customersList.find((c) => c.id === formCustomerId)?.name || 'Agreement'}`}
-                    size={88}
+                    size={110}
                     showScanText={true}
                     showDetails={false}
                   />
