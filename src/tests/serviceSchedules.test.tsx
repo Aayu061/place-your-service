@@ -382,6 +382,33 @@ describe('Phase 9 Frontend Service Scheduling & Technician Assignment Suite', ()
     unmount();
   });
 
+  it('5b. Saves a new time chosen in the assign window before assigning', async () => {
+    vi.spyOn(scheduleApi, 'getSchedules').mockResolvedValue({ schedules: [sampleSchedule], total: 1, page: 1, pageSize: 15, totalPages: 1 } as never);
+    vi.spyOn(scheduleApi, 'getUnscheduledWork').mockResolvedValue({ items: [] } as never);
+    vi.spyOn(scheduleApi, 'getEligibleTechnicians').mockResolvedValue({ recommendations: [sampleRecommendation] } as never);
+    const order: string[] = [];
+    const update = vi.spyOn(scheduleApi, 'updateSchedule').mockImplementation(async () => { order.push('time'); return {} as never; });
+    vi.spyOn(scheduleApi, 'assignTechnician').mockImplementation(async () => { order.push('assign'); return { schedule: sampleAssignedSchedule } as never; });
+
+    const { container, unmount } = await renderComponent();
+    const button = (text: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(text));
+    await act(async () => { button('Assign')?.click(); });
+    await act(async () => { (container.querySelector('input[type="radio"]') as HTMLInputElement).click(); });
+    const times = Array.from(container.querySelectorAll('input[type="time"]')) as HTMLInputElement[];
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(times[0], '15:00');
+      times[0].dispatchEvent(new Event('input', { bubbles: true }));
+      setValue.call(times[1], '16:30');
+      times[1].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { button('Confirm Assignment')?.click(); });
+
+    expect(update).toHaveBeenCalledWith('sched-101', { scheduledDate: sampleSchedule.scheduledDate, startTime: '15:00', endTime: '16:30' });
+    expect(order).toEqual(['time', 'assign']);
+    unmount();
+  });
+
   it('6. Opens Detail drawer displaying complete asset, contract, and audit information', async () => {
     vi.spyOn(scheduleApi, 'getSchedules').mockResolvedValue({
       schedules: [sampleAssignedSchedule],

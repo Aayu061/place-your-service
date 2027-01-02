@@ -112,6 +112,9 @@ export interface PaymentInvoiceEmailInput {
   totalPaid: number;
   balance: number;
   customerName: string;
+  /** Business customers: their company and GST number go on the invoice. */
+  companyName?: string | null;
+  gstNumber?: string | null;
   customerCode: string;
   customerPhone: string;
   customerAddress: string;
@@ -189,7 +192,8 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
     `Billing: ${ESS_ADDRESS}`,
     `Tel: +91 7977805245 / 9969423500 | Email: extremess0121@gmail.com | GSTIN: 27ANTPP9778J1ZO`,
     `---`,
-    `Billed To: ${customerName} (${customerCode})`,
+    `Billed To: ${input.companyName ? `${input.companyName}, attn. ` : ''}${customerName} (${customerCode})`,
+    input.gstNumber ? `Customer GSTIN: ${input.gstNumber}` : '',
     `Phone: ${customerPhone}`,
     `Address: ${customerAddress}`,
     `---`,
@@ -220,7 +224,9 @@ export function buildPaymentInvoiceTemplate(input: PaymentInvoiceEmailInput) {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:14px;margin-bottom:20px;">
       <div>
         <p style="margin:0 0 4px;font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;">Customer / Billed To</p>
-        <p style="margin:0;font-size:13.5px;font-weight:600;color:#0f172a;">${escapeEmailHtml(customerName)}</p>
+        <p style="margin:0;font-size:13.5px;font-weight:600;color:#0f172a;">${escapeEmailHtml(input.companyName || customerName)}</p>
+        ${input.companyName ? `<p style="margin:2px 0 0;font-size:12px;color:#475569;">Attn: ${escapeEmailHtml(customerName)}</p>` : ''}
+        ${input.gstNumber ? `<p style="margin:2px 0 0;font-size:12px;color:#0f172a;">GSTIN: <strong>${escapeEmailHtml(input.gstNumber)}</strong></p>` : ''}
         <p style="margin:2px 0 0;font-size:12px;color:#475569;">Code: ${escapeEmailHtml(customerCode)} | Phone: ${escapeEmailHtml(customerPhone)}</p>
         <p style="margin:4px 0 0;font-size:11.5px;color:#64748b;">${escapeEmailHtml(customerAddress)}</p>
       </div>

@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto';
 import { nextBusinessNumber, nextBusinessNumbers } from '../utils/businessNumber.js';
 import { getSupabaseClient } from '../lib/supabase.js';
 import { billingTaxService } from './billingTax.service.js';
+import { taxFromSnapshot } from '../domain/gst.js';
+import { roundMoney } from '../utils/money.js';
 import { addDaysIstIso, getIstTodayIso } from '../utils/date.js';
 import { searchFilterTerm } from '../utils/postgrestFilter.js';
 import {
@@ -776,7 +778,7 @@ export class AmcService {
               paymentNumber: p.payment_number,
               status: p.status,
               totalPaid: paid,
-              balance: Math.max(0, due - paid),
+              balance: Math.max(0, roundMoney(due - paid)),
             };
           });
         }
@@ -865,7 +867,7 @@ export class AmcService {
         total_amount, total_visits, first_visit_date, dry_service_visits, jet_service_visits, pumpdown_service_visits,
         status, notes, cancellation_reason, cancelled_at,
         cancelled_by, previous_contract_id, created_by, updated_by, created_at, updated_at,
-        customers (id, name, customer_code, phone),
+        customers (id, name, company_name, gst_number, customer_code, phone),
         amc_plans (id, name, plan_code)
       `
       )
@@ -876,7 +878,7 @@ export class AmcService {
       throw new NotFoundError(`AMC contract with ID '${id}' was not found`);
     }
 
-    const customer = row.customers as unknown as { id: string; name: string; customer_code: string; phone: string } | null;
+    const customer = row.customers as unknown as { id: string; name: string; company_name?: string | null; gst_number?: string | null; customer_code: string; phone: string } | null;
     const plan = row.amc_plans as unknown as { id: string; name: string; plan_code: string } | null;
 
     // Fetch covered assets with unit details
@@ -960,7 +962,7 @@ export class AmcService {
       const payQuery = supabase.from('payments');
       if (payQuery && typeof payQuery.select === 'function') {
         const { data } = await payQuery
-          .select('id, payment_number, total_amount_due, total_amount_paid, status')
+          .select('id, payment_number, total_amount_due, total_amount_paid, status, tax_treatment, gst_rate_percent, supply_type, taxable_value, cgst_amount, sgst_amount, igst_amount')
           .eq('amc_id', id)
           .maybeSingle();
         paymentRow = data;
@@ -971,7 +973,7 @@ export class AmcService {
 
     const totalPaid = paymentRow ? Number(paymentRow.total_amount_paid || 0) : 0;
     const balanceDue = paymentRow
-      ? Math.max(0, Number(paymentRow.total_amount_due || 0) - totalPaid)
+      ? Math.max(0, roundMoney(Number(paymentRow.total_amount_due || 0) - totalPaid))
       : Number(row.total_amount || 0);
 
     return {
@@ -1019,6 +1021,9 @@ export class AmcService {
       paymentStatus: paymentRow?.status || 'PENDING',
       totalAmountPaid: totalPaid,
       paymentBalanceDue: balanceDue,
+      billTax: paymentRow ? taxFromSnapshot(paymentRow) : null,
+      customerCompanyName: customer?.company_name || null,
+      customerGstNumber: customer?.gst_number || null,
       createdBy: row.created_by,
       updatedBy: row.updated_by,
       createdAt: row.created_at,

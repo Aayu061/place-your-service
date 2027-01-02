@@ -161,6 +161,10 @@ describe('customer status mapping', () => {
 
   it('combines request and latest visit', () => {
     expect(customerStatusFor({ status: 'ASSIGNED' }, { status: 'EN_ROUTE', technician_id: 't' }).code).toBe('ON_THE_WAY');
+    // Setting off moves the request to IN_PROGRESS at once; the customer must still see "on the way".
+    expect(customerStatusFor({ status: 'IN_PROGRESS' }, { status: 'EN_ROUTE', technician_id: 't' }).code).toBe('ON_THE_WAY');
+    expect(customerStatusFor({ status: 'IN_PROGRESS' }, { status: 'IN_PROGRESS', technician_id: 't' }).code).toBe('IN_PROGRESS');
+    expect(customerStatusFor({ status: 'ON_HOLD' }, { status: 'EN_ROUTE', technician_id: 't' }).code).toBe('ON_HOLD');
     expect(customerStatusFor({ status: 'PENDING' }, { status: 'SCHEDULED', technician_id: 't' }).code).toBe('TECHNICIAN_ASSIGNED');
     expect(customerStatusFor({ status: 'CANCELLED' }, { status: 'EN_ROUTE' }).code).toBe('CANCELLED');
     expect(customerStatusFor({ status: 'AWAITING_PARTS' }, { status: 'IN_PROGRESS' }).code).toBe('AWAITING_PARTS');

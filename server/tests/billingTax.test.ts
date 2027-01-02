@@ -150,6 +150,15 @@ describe('invoice email tax lines', () => {
     expect(mail.html).toContain('SGST @ 9%');
   });
 
+  it('a business customer: company and GST number are on the invoice, and safe in the html', () => {
+    const mail = buildPaymentInvoiceTemplate({ ...base, totalDue: 1180, balance: 1180, companyName: 'Rao <Cooling>', gstNumber: '27AAPFU0939F1ZV' });
+    expect(mail.text).toContain('Billed To: Rao <Cooling>, attn. A (C1)');
+    expect(mail.text).toContain('Customer GSTIN: 27AAPFU0939F1ZV');
+    expect(mail.html).toContain('Rao &lt;Cooling&gt;');
+    expect(mail.html).toContain('27AAPFU0939F1ZV');
+    expect(buildPaymentInvoiceTemplate({ ...base, totalDue: 1180, balance: 1180 }).text).not.toContain('Customer GSTIN');
+  });
+
   it('inter-state: IGST; GST added says so', () => {
     const tax = computeBillTax({ amount: 1000, treatment: 'EXCLUSIVE', ratePercent: 5, supplyType: 'INTER' }, DEFAULT_GST_SETTINGS);
     expect(invoiceTaxLines(tax)).toEqual([

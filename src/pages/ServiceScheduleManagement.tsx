@@ -367,7 +367,26 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
     try {
       setIsSubmittingAssignment(true);
       const isReassignment = Boolean(scheduleToAssign.technicianId);
-      if (isReassignment) {
+      // The date and times can be changed in this window too. Assigning alone keeps the old slot, so a new
+      // slot is saved with it (the server checks the technician is free then).
+      const newSlot = { scheduledDate: assignSlotDate, startTime: assignSlotStart.slice(0, 5), endTime: assignSlotEnd.slice(0, 5) };
+      const slotChanged =
+        newSlot.scheduledDate !== scheduleToAssign.scheduledDate ||
+        newSlot.startTime !== (scheduleToAssign.startTime || '09:00').slice(0, 5) ||
+        newSlot.endTime !== (scheduleToAssign.endTime || '11:00').slice(0, 5);
+      if (isReassignment && slotChanged) {
+        await scheduleApi.reschedule(scheduleToAssign.id, {
+          ...newSlot,
+          technicianId: selectedTechId,
+          isOverride,
+          overrideReason: isOverride ? overrideReason.trim() : undefined,
+        });
+        showToast({
+          type: 'success',
+          title: 'Visit Moved and Assigned',
+          message: `${scheduleToAssign.scheduleNumber} is now on ${formatDate(newSlot.scheduledDate)}, ${newSlot.startTime} – ${newSlot.endTime}`,
+        });
+      } else if (isReassignment) {
         await scheduleApi.reassignTechnician(scheduleToAssign.id, {
           technicianId: selectedTechId,
           scheduledStartTime: assignSlotStart,
@@ -382,6 +401,7 @@ export const ServiceScheduleManagement: React.FC<ServiceScheduleManagementProps>
           message: `Technician reassigned successfully for ${scheduleToAssign.scheduleNumber}`,
         });
       } else {
+        if (slotChanged) await scheduleApi.updateSchedule(scheduleToAssign.id, newSlot);
         await scheduleApi.assignTechnician(scheduleToAssign.id, {
           technicianId: selectedTechId,
           scheduledStartTime: assignSlotStart,

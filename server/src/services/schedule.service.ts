@@ -955,6 +955,13 @@ export class ScheduleService {
       throw new BadRequestError(`Cannot edit service schedule in terminal status '${existing.status}'`);
     }
 
+    // Only one of the two times sent: compare it with the one already saved.
+    if (payload.startTime !== undefined || payload.endTime !== undefined) {
+      const start = (payload.startTime ?? existing.startTime ?? '').slice(0, 5);
+      const end = (payload.endTime ?? existing.endTime ?? '').slice(0, 5);
+      if (start && end && end <= start) throw new BadRequestError('The end time must be after the start time.');
+    }
+
     const updates: Record<string, any> = {
       updated_by: actorId,
       updated_at: new Date().toISOString(),

@@ -8,6 +8,8 @@ import { buildPaymentInvoiceTemplate } from './email/emailTemplates.service.js';
 import { emailOutboxService } from './email/emailOutbox.service.js';
 import { billingTaxService, parseBillTaxChoice } from './billingTax.service.js';
 import { taxFromSnapshot } from '../domain/gst.js';
+import { joinAddress } from '../utils/address.js';
+import { roundMoney } from '../utils/money.js';
 import { getResolvedEmailConfig } from './email/emailTransport.service.js';
 
 type PageQuery = { page?: number; pageSize?: number };
@@ -108,7 +110,7 @@ export class OperationsService {
 
   async listPayments(query: PageQuery & { status?: string; customerId?: string; search?: string }) {
     const supabase = getSupabaseClient();
-    let request = supabase.from('payments').select('*, customers(id,name,customer_code,phone,email,address,city,state,postal_code), service_requests(id,request_number,request_type,priority,status,description,reported_date,created_at), amc_contracts(id,contract_number,status,start_date,end_date,total_amount)', { count: 'exact' });
+    let request = supabase.from('payments').select('*, customers(id,name,company_name,gst_number,customer_code,phone,email,address,city,state,postal_code), service_requests(id,request_number,request_type,priority,status,description,reported_date,created_at), amc_contracts(id,contract_number,status,start_date,end_date,total_amount,amc_plans(name))', { count: 'exact' });
     if (query.status) request = request.eq('status', query.status);
     if (query.customerId) request = request.eq('customer_id', query.customerId);
     if (query.search) request = request.ilike('payment_number', `%${query.search}%`);
@@ -222,7 +224,7 @@ export class OperationsService {
     const supabase = getSupabaseClient();
     const { data: payment, error } = await supabase
       .from('payments')
-      .select('*, customers(id,name,customer_code,phone,email,address,city,state,postal_code), service_requests(id,request_number,request_type,priority,status,description,reported_date,created_at), amc_contracts(id,contract_number,status,start_date,end_date,total_amount)')
+      .select('*, customers(id,name,company_name,gst_number,customer_code,phone,email,address,city,state,postal_code), service_requests(id,request_number,request_type,priority,status,description,reported_date,created_at), amc_contracts(id,contract_number,status,start_date,end_date,total_amount)')
       .eq('id', paymentId)
       .maybeSingle();
 
@@ -237,16 +239,14 @@ export class OperationsService {
 
     const totalDue = Number(payment.total_amount_due || 0);
     const totalPaid = Number(payment.total_amount_paid || 0);
-    const balance = Math.max(0, totalDue - totalPaid);
+    const balance = Math.max(0, roundMoney(totalDue - totalPaid));
     const customerName = payment.customers?.name || 'Valued Customer';
+    const companyName = payment.customers?.company_name || null;
+    const gstNumber = payment.customers?.gst_number || null;
     const customerPhone = payment.customers?.phone || '-';
     const customerCode = payment.customers?.customer_code || '-';
-    const customerAddress = [
-      payment.customers?.address,
-      payment.customers?.city,
-      payment.customers?.state,
-      payment.customers?.postal_code,
-    ].filter(Boolean).join(', ') || 'N/A';
+    const customerAddress =
+      joinAddress(payment.customers?.address, payment.customers?.city, payment.customers?.state, payment.customers?.postal_code) || 'N/A';
     const paymentNumber = payment.payment_number;
 
     const serviceInfo = payment.service_requests
@@ -263,6 +263,8 @@ export class OperationsService {
       totalPaid,
       balance,
       customerName,
+      companyName,
+      gstNumber,
       customerCode,
       customerPhone,
       customerAddress,

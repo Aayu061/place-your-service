@@ -3,6 +3,8 @@
  * Derived strictly from DOCS/PRD.md, DOCS/TRD.md, DOCS/ARCHITECTURE.md, DOCS/RULES.md.
  */
 
+import type { BillTaxView } from './billTax';
+
 /* --------------------------------------------------
  * 1. Identity & Application Roles
  * -------------------------------------------------- */
@@ -472,6 +474,8 @@ export interface AmcContract {
   externalReferenceId?: string | null;
   createdAt: string;
   updatedAt: string;
+  /** The GST stored on the contract's bill (single contract only). */
+  billTax?: BillTaxView | null;
 }
 
 export interface CreateAmcContractPayload {
