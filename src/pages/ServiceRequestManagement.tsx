@@ -1804,7 +1804,7 @@ export const ServiceRequestManagement: React.FC<ServiceRequestManagementProps> =
               color: 'var(--text-strong)',
             }}
           >
-            <strong>Warning:</strong> The service request will be marked as cancelled. Historical and audit information will remain available, but no further service scheduling will occur.
+            <strong>Warning:</strong> The service request will be marked as cancelled. Its open visits are cancelled too. After 30 days the request is deleted for good, unless it has a bill, a service report or a sale.
           </div>
 
           <div>
