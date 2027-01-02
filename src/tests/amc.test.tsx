@@ -467,6 +467,37 @@ describe('Phase 8 Frontend AMC Management Suite', () => {
     unmount();
   });
 
+  it('5b. Opens a second contract after the first is closed, without swapping between them forever', async () => {
+    const second = { ...sampleContract, id: 'amc-second', contractNumber: 'AMC-2026-0002' };
+    const get = vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/metrics')) return { metrics: {} } as never;
+      if (url.includes('/plans')) return { plans: [samplePlan] } as never;
+      if (url.includes('/schedules')) return { schedules: [] } as never;
+      if (url.includes('/amc-contracts/amc-second')) return { contract: second } as never;
+      if (url.includes(`/amc-contracts/${sampleContract.id}`)) return { contract: sampleContract } as never;
+      if (url.includes('/amc-contracts')) return { contracts: [sampleContract, second], total: 2, page: 1, pageSize: 15, totalPages: 1 } as never;
+      return {} as never;
+    });
+    window.history.replaceState(null, '', '/?workspace=amc');
+    const { container, unmount } = await renderComponent();
+    const views = () => Array.from(container.querySelectorAll('tbody button')).filter((b) => b.textContent?.trim() === 'View') as HTMLButtonElement[];
+    expect(views()).toHaveLength(2);
+
+    await act(async () => { views()[0].click(); });
+    expect(window.location.search).toContain(`recordId=${sampleContract.id}`);
+    const close = document.querySelector('[aria-label="Close drawer"]') as HTMLButtonElement;
+    await act(async () => { close.click(); });
+    expect(window.location.search).not.toContain('recordId');
+
+    get.mockClear();
+    await act(async () => { views()[1].click(); });
+    expect(document.body.textContent).toContain('Contract: AMC-2026-0002');
+    expect(window.location.search).toContain('recordId=amc-second');
+    expect(get.mock.calls.map(([url]) => url)).toEqual(['/amc-contracts/amc-second', '/amc-contracts/amc-second/schedules']);
+    unmount();
+    window.history.replaceState(null, '', '/');
+  });
+
   it('6. Triggers idempotent PM generation from PM Schedule view', async () => {
     vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
       if (url.includes('/metrics')) {

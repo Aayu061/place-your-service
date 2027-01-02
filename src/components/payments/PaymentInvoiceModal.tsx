@@ -7,6 +7,10 @@ import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 import { LEGAL_DISCLAIMERS } from '@/config/legalTerms';
 import { operationsApi, PaymentRecord, PaymentTransactionRecord } from '@/services/operationsApi';
 import { buildWhatsAppShareUrl } from '@/services/emailApi';
+import { joinAddress } from '@/domain/address';
+import { roundMoney } from '@/domain/money';
+import { billTaxFromRecord } from '@/domain/billTax';
+import { InvoiceGstAmountCells, InvoiceGstHeadCells } from './InvoiceGstCells';
 import { EmailDeliveryHistoryPanel } from '@/components/email/EmailDeliveryHistoryPanel';
 import { useToast } from '@/components/ui/useToast';
 
@@ -35,19 +39,10 @@ export function PaymentInvoiceModal({
 
   const totalDue = Number(payment.total_amount_due || 0);
   const totalPaid = Number(payment.total_amount_paid || 0);
-  const balanceDue = payment.status === 'PAID' ? 0 : Math.max(0, totalDue - totalPaid);
+  const balanceDue = payment.status === 'PAID' ? 0 : Math.max(0, roundMoney(totalDue - totalPaid));
 
-  // Dynamic GST calculation based on linked AMC plan or standard services
-  const isSamc = Boolean(
-    payment.amc_contracts?.plan_name?.toLowerCase().includes('special comprehensive') ||
-    payment.amc_contracts?.plan_name?.toLowerCase().includes('samc')
-  );
-  const gstRatePercent = isSamc ? 28 : 18;
-  const baseAmount = Math.round((totalDue / (1 + gstRatePercent / 100)) * 100) / 100;
-  const gstAmount = Math.round((totalDue - baseAmount) * 100) / 100;
-  const cgst = Math.round((gstAmount / 2) * 100) / 100;
-  const sgst = Math.round((gstAmount - cgst) * 100) / 100;
-  const halfGstRate = gstRatePercent / 2;
+  // The GST stored on the bill, same as the emailed invoice
+  const tax = billTaxFromRecord(payment);
 
   const handlePrint = () => {
     window.print();
@@ -241,7 +236,7 @@ export function PaymentInvoiceModal({
               )}
               {payment.customers?.address && (
                 <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: 3 }}>
-                  {[payment.customers.address, payment.customers.city, payment.customers.state, payment.customers.postal_code].filter(Boolean).join(', ')}
+                  {joinAddress(payment.customers.address, payment.customers.city, payment.customers.state, payment.customers.postal_code)}
                 </div>
               )}
             </div>
@@ -268,7 +263,7 @@ export function PaymentInvoiceModal({
               ) : amc ? (
                 <div style={{ fontSize: '12.5px', color: '#1e293b', lineHeight: 1.45 }}>
                   <div>AMC Contract: <strong style={{ color: '#0284c7' }}>{amc.contract_number}</strong></div>
-                  <div>Plan: <strong>{amc.plan_name || 'Annual Maintenance Contract'}</strong></div>
+                  <div>Plan: <strong>{amc.amc_plans?.name || 'Annual Maintenance Contract'}</strong></div>
                   <div style={{ fontSize: '12px', color: '#64748b', marginTop: 2 }}>
                     Term: {amc.start_date} to {amc.end_date}
                   </div>
@@ -288,8 +283,7 @@ export function PaymentInvoiceModal({
                 <th style={{ padding: '8px 10px', color: '#475569' }}>Description of Service / Goods</th>
                 <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'center' }}>HSN / SAC</th>
                 <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>Taxable Amt</th>
-                <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>CGST ({halfGstRate}%)</th>
-                <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>SGST ({halfGstRate}%)</th>
+                <InvoiceGstHeadCells tax={tax} />
                 <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>Total (₹)</th>
               </tr>
             </thead>
@@ -304,9 +298,8 @@ export function PaymentInvoiceModal({
                   </div>
                 </td>
                 <td style={{ padding: '10px', textAlign: 'center', color: '#64748b' }}>998719</td>
-                <td style={{ padding: '10px', textAlign: 'right' }}>₹{baseAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                <td style={{ padding: '10px', textAlign: 'right', color: '#64748b' }}>₹{cgst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                <td style={{ padding: '10px', textAlign: 'right', color: '#64748b' }}>₹{sgst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <td style={{ padding: '10px', textAlign: 'right' }}>₹{tax.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <InvoiceGstAmountCells tax={tax} />
                 <td style={{ padding: '10px', textAlign: 'right', fontWeight: 700 }}>₹{totalDue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
               </tr>
             </tbody>

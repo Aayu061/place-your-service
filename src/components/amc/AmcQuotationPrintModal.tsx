@@ -7,6 +7,8 @@ import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 import { LEGAL_DISCLAIMERS } from '@/config/legalTerms';
 import { apiClient } from '@/services/api/client';
 import { buildWhatsAppShareUrl } from '@/services/emailApi';
+import { amcQuotationTax, type BillTaxView } from '@/domain/billTax';
+import { InvoiceGstAmountCells, InvoiceGstHeadCells } from '@/components/payments/InvoiceGstCells';
 import { EmailDeliveryHistoryPanel } from '@/components/email/EmailDeliveryHistoryPanel';
 import { useToast } from '@/components/ui/useToast';
 
@@ -33,7 +35,8 @@ export interface AmcContractForPrint {
   paymentBalanceDue?: number | null;
   status: string;
   notes?: string | null;
-  gstRatePercent?: number | null;
+  /** The GST stored on the contract's bill. */
+  tax?: BillTaxView | null;
   coveredAssets?: Array<{
     assetTag?: string | null;
     brand?: string | null;
@@ -63,33 +66,9 @@ export function AmcQuotationPrintModal({
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [emailRefreshTick, setEmailRefreshTick] = useState(0);
 
-  const isSamc = Boolean(
-    contract.planName?.toLowerCase().includes('special comprehensive') ||
-    contract.planName?.toLowerCase().includes('samc')
-  );
-  const isBasicRate = Boolean(
-    contract.planName?.toLowerCase().includes('ordinary') ||
-    contract.planName?.toLowerCase().includes('jacket') ||
-    contract.planName?.toLowerCase().includes('pump down') ||
-    contract.planName?.toLowerCase().includes('jet wash')
-  );
-
-  const gstRatePercent = contract.gstRatePercent != null
-    ? Number(contract.gstRatePercent)
-    : isSamc
-      ? 28
-      : isBasicRate
-        ? 0
-        : 18;
-
-  const totalAmount = Number(contract.totalAmount || 0);
-  const baseAmount = gstRatePercent > 0
-    ? Math.round((totalAmount / (1 + gstRatePercent / 100)) * 100) / 100
-    : totalAmount;
-  const gstAmount = Math.round((totalAmount - baseAmount) * 100) / 100;
-  const cgst = Math.round((gstAmount / 2) * 100) / 100;
-  const sgst = Math.round((gstAmount - cgst) * 100) / 100;
-  const halfGstRate = gstRatePercent / 2;
+  // The GST stored on the contract's own bill, never a guess from the plan name
+  const tax = amcQuotationTax(Number(contract.totalAmount || 0), contract.tax);
+  const totalAmount = tax.total;
 
   const handlePrint = () => {
     window.print();
@@ -346,8 +325,7 @@ export function AmcQuotationPrintModal({
                 <th style={{ padding: '8px 10px', color: '#475569' }}>Scope of Comprehensive AMC Coverage</th>
                 <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'center' }}>SAC</th>
                 <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>Taxable Base</th>
-                <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>CGST ({halfGstRate}%)</th>
-                <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>SGST ({halfGstRate}%)</th>
+                <InvoiceGstHeadCells tax={tax} />
                 <th style={{ padding: '8px 10px', color: '#475569', textAlign: 'right' }}>Total (₹)</th>
               </tr>
             </thead>
@@ -360,9 +338,8 @@ export function AmcQuotationPrintModal({
                   </div>
                 </td>
                 <td style={{ padding: '10px', textAlign: 'center', color: '#64748b' }}>998719</td>
-                <td style={{ padding: '10px', textAlign: 'right' }}>₹{baseAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                <td style={{ padding: '10px', textAlign: 'right', color: '#64748b' }}>₹{cgst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                <td style={{ padding: '10px', textAlign: 'right', color: '#64748b' }}>₹{sgst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <td style={{ padding: '10px', textAlign: 'right' }}>₹{tax.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                <InvoiceGstAmountCells tax={tax} />
                 <td style={{ padding: '10px', textAlign: 'right', fontWeight: 700 }}>₹{totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
               </tr>
             </tbody>

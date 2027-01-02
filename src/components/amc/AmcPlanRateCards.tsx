@@ -269,7 +269,7 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
               Extreme Sales &amp; Services — Official AMC Rate Chart
             </h2>
             <p style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', margin: 0 }}>
-              Authorized maintenance tiers with tonnage capacity splits (0.8–1.0 TR vs 1.5–2.2 TR), statutory GST rates (28% SAMC, 18% Others), and spare parts eligibility rules.
+              Authorized maintenance tiers with tonnage capacity splits (0.8–1.0 TR vs 1.5–2.2 TR), 18% GST, and spare parts eligibility rules.
             </p>
           </div>
 
@@ -531,9 +531,7 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
 
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '4px', backgroundColor: 'rgba(16, 185, 129, 0.08)', color: '#059669', fontWeight: 600 }}>
                   <Percent size={12} />
-                  {plan.gstRatePercent === 28
-                    ? 'GST Extra 28% (SAMC)'
-                    : plan.gstRatePercent && plan.gstRatePercent > 0
+                  {plan.gstRatePercent && plan.gstRatePercent > 0
                     ? `GST ${plan.gstRatePercent}%`
                     : 'Basic Rate (GST 18% as req.)'}
                 </span>
@@ -747,7 +745,7 @@ export const AmcPlanRateCards: React.FC<AmcPlanRateCardsProps> = ({
                 value={formData.gstRatePercent}
                 onChange={(e) => setFormData({ ...formData, gstRatePercent: Number(e.target.value) })}
               />
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>28% for SAMC, 18% for standard plans</span>
+              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>18% for all AMC plans</span>
             </div>
 
             <div>

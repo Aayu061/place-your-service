@@ -1,3 +1,4 @@
+import { roundMoney } from '@/domain/money';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, CheckCircle, ChevronDown, ChevronUp, Copy, CreditCard, FileText, Link2, Plus, Printer, RotateCcw, Wallet } from 'lucide-react';
 import { apiClient, ApiError } from '@/services/api/client';
@@ -70,12 +71,12 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
   const selectedRecord = useMemo(() => records.find((r) => r.id === selected) || null, [records, selected]);
   const balanceDue = useMemo(() => {
     if (!selectedRecord || selectedRecord.status === 'PAID') return 0;
-    return Math.max(0, Number(selectedRecord.total_amount_due || 0) - Number(selectedRecord.total_amount_paid || 0));
+    return Math.max(0, roundMoney(Number(selectedRecord.total_amount_due || 0) - Number(selectedRecord.total_amount_paid || 0)));
   }, [selectedRecord]);
 
   useEffect(() => {
     if (selectedRecord) {
-      const bal = selectedRecord.status === 'PAID' ? 0 : Math.max(0, Number(selectedRecord.total_amount_due || 0) - Number(selectedRecord.total_amount_paid || 0));
+      const bal = selectedRecord.status === 'PAID' ? 0 : Math.max(0, roundMoney(Number(selectedRecord.total_amount_due || 0) - Number(selectedRecord.total_amount_paid || 0)));
       setReceiptForm({ paymentMethod: 'CASH', amount: bal > 0 ? String(bal) : '', externalPaymentReference: '', notes: '' });
     }
   }, [selectedRecord]);
@@ -89,8 +90,14 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const page = await operationsApi.listPayments({ page: 1, pageSize: 100, status: status || undefined, search: debouncedSearch.trim() || undefined });
-      setRecords(page.items);
+      // All pages: the totals at the top add up every bill in the list, not just the newest 100.
+      const all: PaymentRecord[] = [];
+      for (let pageNo = 1; ; pageNo += 1) {
+        const page = await operationsApi.listPayments({ page: pageNo, pageSize: 100, status: status || undefined, search: debouncedSearch.trim() || undefined });
+        all.push(...page.items);
+        if (page.items.length < 100) break;
+      }
+      setRecords(all);
     } catch (error) {
       showToast({ type: 'error', title: 'Payments unavailable', message: error instanceof Error ? error.message : 'Could not load payment records.' });
     } finally {

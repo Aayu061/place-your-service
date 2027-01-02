@@ -2,6 +2,8 @@
  * Place Your Service — Server Type Definitions
  */
 
+import type { BillTax } from '../domain/gst.js';
+
 export type UserRole = 'ADMIN' | 'STAFF';
 
 export interface AuthenticatedUser {
@@ -1101,6 +1103,10 @@ export interface AmcContractResponse {
   paymentStatus?: string | null;
   totalAmountPaid?: number;
   paymentBalanceDue?: number;
+  /** The GST stored on the contract's bill (single contract only); null when it has no bill. */
+  billTax?: BillTax | null;
+  customerCompanyName?: string | null;
+  customerGstNumber?: string | null;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt: string;

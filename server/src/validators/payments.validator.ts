@@ -1,3 +1,4 @@
+import { roundMoney } from '../utils/money.js';
 import { z } from 'zod';
 
 export const listPaymentsSchema = {
@@ -50,7 +51,7 @@ export const createPaymentTransactionSchema = {
   params: z.object({ id: z.string().guid() }),
   body: z.object({
     paymentMethod: z.enum(['CASH', 'ONLINE']),
-    amount: z.coerce.number().positive(),
+    amount: z.coerce.number().positive().transform(roundMoney),
     externalPaymentReference: z.string().trim().min(2).max(150).optional(),
     notes: z.string().trim().max(500).optional(),
   }).refine((value) => value.paymentMethod !== 'ONLINE' || Boolean(value.externalPaymentReference),
@@ -60,7 +61,7 @@ export const createPaymentTransactionSchema = {
 export const createPaymentReversalSchema = {
   params: z.object({ transactionId: z.string().guid() }),
   body: z.object({
-    amount: z.coerce.number().positive(),
+    amount: z.coerce.number().positive().transform(roundMoney),
     reason: z.string().trim().min(3).max(500),
   }),
 };

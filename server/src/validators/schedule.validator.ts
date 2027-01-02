@@ -124,6 +124,9 @@ export const createScheduleSchema = {
     return Boolean(data.serviceRequestId || data.pmObligationId || data.amcId || (data.customerId && data.siteId));
   }, {
     message: 'Schedule must be linked to either a Service Request, an AMC/PM obligation, or a customer and site.',
+  }).refine((data) => !data.startTime || !data.endTime || data.endTime > data.startTime, {
+    message: 'The end time must be after the start time.',
+    path: ['endTime'],
   }),
 };
 
@@ -139,6 +142,9 @@ export const updateScheduleSchema = {
     plannedServiceType: plannedServiceTypeEnum.nullable().optional(),
     notes: optionalTrimmedString,
     assistantName: optionalTrimmedString,
+  }).refine((data) => !data.startTime || !data.endTime || data.endTime > data.startTime, {
+    message: 'The end time must be after the start time.',
+    path: ['endTime'],
   }),
 };
 
@@ -197,6 +203,9 @@ export const rescheduleSchema = {
     reason: optionalTrimmedString,
     isOverride: optionalBoolean,
     overrideReason: optionalTrimmedString,
+  }).refine((data) => !data.startTime || !data.endTime || data.endTime > data.startTime, {
+    message: 'The end time must be after the start time.',
+    path: ['endTime'],
   }),
 };
 

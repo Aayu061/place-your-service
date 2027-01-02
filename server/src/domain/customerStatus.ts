@@ -194,7 +194,7 @@ export interface CustomerStatusScheduleInput {
 /**
  * The customer-facing status for a request plus its latest visit.
  * Request side/terminal statuses win; otherwise the visit wins when it is at least as far along
- * (the visit carries the finer detail, e.g. ON_THE_WAY). Unknown statuses fall back to RECEIVED
+ * (the visit carries the finer detail). A technician on the way always shows. Unknown statuses fall back to RECEIVED
  * for the request and are ignored for the visit.
  */
 export function customerStatusFor(
@@ -205,6 +205,10 @@ export function customerStatusFor(
   const fromRequest = requestStatus ? fromRequestStatus(requestStatus) : CUSTOMER_STATUSES.RECEIVED;
   if (requestStatus && REQUEST_STATUS_WINS.has(requestStatus)) return fromRequest;
   if (!latestSchedule || !isScheduleStatus(latestSchedule.status)) return fromRequest;
+
+  // When the technician sets off, the request itself already moves to IN_PROGRESS. Until the technician
+  // starts the work, the customer should still see (and be emailed) "on the way".
+  if (latestSchedule.status === 'EN_ROUTE') return CUSTOMER_STATUSES.ON_THE_WAY;
 
   const fromSchedule = fromScheduleStatus(latestSchedule.status, {
     technicianAssigned: Boolean(latestSchedule.technician_id),

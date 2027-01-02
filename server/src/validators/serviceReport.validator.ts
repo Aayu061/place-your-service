@@ -1,3 +1,4 @@
+import { roundMoney } from '../utils/money.js';
 import { z } from 'zod';
 import { billTaxChoiceSchema } from './payments.validator.js';
 
@@ -109,7 +110,7 @@ export const createServiceReportSchema = {
       paymentCollected: z.boolean().default(false),
       paymentAmount: z.preprocess(
         (val) => (val === null || val === '' || val === undefined ? 0 : Number(val)),
-        z.number().min(0, 'Payment amount cannot be negative').default(0)
+        z.number().min(0, 'Payment amount cannot be negative').default(0).transform(roundMoney)
       ),
       paymentMethod: z.preprocess(
         (val) => (val === null || val === '' || val === undefined ? undefined : val),

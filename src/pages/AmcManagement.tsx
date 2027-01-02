@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   FileCheck2,
   Plus,
@@ -277,19 +277,20 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
   }, [search, statusFilter]);
 
+  // Open the contract named in the address once, when the page opens. After that the chosen contract writes
+  // the address, never the other way round: reading it again made two contracts swap forever and froze the page.
+  const hasOpenedUrlContractRef = useRef(false);
   useEffect(() => {
+    if (hasOpenedUrlContractRef.current) return;
+    hasOpenedUrlContractRef.current = true;
     const params = new URLSearchParams(window.location.search);
     const recordId = params.get('workspace') === 'amc' && params.get('recordType') === 'amc' ? params.get('recordId') : null;
-    if (!recordId || selectedContractId === recordId) return;
-    const contract = contracts.find((item) => item.id === recordId);
-    if (contract) handleOpenDetail(contract);
-    else {
-      setSelectedContractId(recordId);
-      setIsDetailOpen(true);
-      fetchDetailContract(recordId);
-      fetchSchedules(recordId);
-    }
-  }, [contracts, selectedContractId, fetchDetailContract, fetchSchedules, handleOpenDetail]);
+    if (!recordId) return;
+    setSelectedContractId(recordId);
+    setIsDetailOpen(true);
+    fetchDetailContract(recordId);
+    fetchSchedules(recordId);
+  }, [fetchDetailContract, fetchSchedules]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -1354,7 +1355,10 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
       {/* 5. Detail Drawer */}
       <Drawer
         isOpen={isDetailOpen}
-        onClose={() => setIsDetailOpen(false)}
+        onClose={() => {
+          setIsDetailOpen(false);
+          setSelectedContractId(null);
+        }}
         title={detailContract ? `Contract: ${detailContract.contractNumber}` : 'AMC Details'}
         width="640px"
         onBack={detailTab !== 'overview' ? () => setDetailTab('overview') : undefined}
@@ -3318,6 +3322,9 @@ export const AmcManagement: React.FC<AmcManagementProps> = ({
             customerPhone: detailContract.customerPhone,
             customerEmail: detailContract.customerEmail,
             customerAddress: detailContract.customerAddress,
+            customerCompanyName: detailContract.customerCompanyName,
+            customerGstNumber: detailContract.customerGstNumber,
+            tax: detailContract.billTax,
             planName: detailContract.planName,
             startDate: detailContract.startDate,
             endDate: detailContract.endDate,

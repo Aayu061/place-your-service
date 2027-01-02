@@ -1,3 +1,4 @@
+import { roundMoney } from '../utils/money.js';
 import { z } from 'zod';
 import { calculateVisitDates } from '../utils/visitPlan.js';
 
@@ -247,7 +248,7 @@ export const sendQuotationSchema = z.object({
 
 export const clearPaymentSchema = z.object({
   paymentMethod: z.enum(['CASH', 'ONLINE', 'CHEQUE']),
-  amount: z.coerce.number().positive('Payment amount must be greater than zero'),
+  amount: z.coerce.number().positive('Payment amount must be greater than zero').transform(roundMoney),
   externalPaymentReference: z.string().max(100).optional().nullable(),
   notes: z.string().max(1000).optional().nullable(),
 });

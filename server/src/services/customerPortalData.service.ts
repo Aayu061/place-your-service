@@ -14,6 +14,7 @@ import {
 import { isCountedAmcVisit, visitsFromCounted } from './customerAccount.service.js';
 import { buildUpiPayLink } from './email/emailTemplates.service.js';
 import { taxFromSnapshot } from '../domain/gst.js';
+import { joinAddress } from '../utils/address.js';
 import { OFFICE_ADDRESS } from '../config/businessAddresses.js';
 import { essSiteService } from './essSite.service.js';
 import { SERVICE_REPORT_MEDIA_BUCKET } from './mediaStorage.service.js';
@@ -215,7 +216,7 @@ const BILL_TAX_COLUMNS = 'tax_treatment, gst_rate_percent, supply_type, taxable_
 
 async function loadScope(customerId: string): Promise<Scope | null> {
   const [customer] = await rows(
-    db().from('customers').select('id, customer_code, name, company_name, email, phone, address, city, state, postal_code').eq('id', customerId).maybeSingle(),
+    db().from('customers').select('id, customer_code, name, company_name, gst_number, email, phone, address, city, state, postal_code').eq('id', customerId).maybeSingle(),
     'customer'
   );
   if (!customer) return null;
@@ -994,9 +995,11 @@ export const customerPortalDataService = {
         contractNumber: p.amc_id ? (scope.contractById.get(p.amc_id)?.contract_number ?? null) : null,
         customer: {
           name: c.name,
+          companyName: c.company_name ?? null,
+          gstNumber: c.gst_number ?? null,
           code: c.customer_code ?? null,
           phone: c.phone ?? null,
-          address: [c.address, c.city, c.state, c.postal_code].filter((v) => str(v)).join(', ') || null,
+          address: joinAddress(c.address, c.city, c.state, c.postal_code) || null,
         },
         total: n.total,
         tax: {

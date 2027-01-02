@@ -32,6 +32,14 @@ export interface PaymentRecord {
   total_amount_paid: number;
   status: string;
   created_at: string;
+  /** S11c: the GST stored when the bill was made. */
+  tax_treatment?: string | null;
+  gst_rate_percent?: number | null;
+  supply_type?: string | null;
+  taxable_value?: number | null;
+  cgst_amount?: number | null;
+  sgst_amount?: number | null;
+  igst_amount?: number | null;
   customers?: {
     id?: string;
     name: string;
@@ -58,7 +66,7 @@ export interface PaymentRecord {
   amc_contracts?: {
     id?: string;
     contract_number: string;
-    plan_name?: string | null;
+    amc_plans?: { name: string } | null;
     status?: string | null;
     start_date?: string | null;
     end_date?: string | null;
