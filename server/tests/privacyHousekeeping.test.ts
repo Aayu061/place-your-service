@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { getSupabaseClient } from '../src/lib/supabase.js';
 import {
+  CANCELLED_REQUEST_DAYS,
   INTAKE_IP_FINGERPRINT_DAYS,
   REJECTED_REQUEST_DAYS,
   TRACKING_FAILURE_DAYS,
@@ -156,5 +157,106 @@ describe('rejected website requests are deleted 30 days after the rejection', ()
   it('nothing to delete: 0', async () => {
     realDb([row('today', 'REJECTED', 0)]);
     expect(await privacyHousekeepingService.purgeRejectedRequests(now)).toBe(0);
+  });
+});
+
+describe('cancelled service requests are deleted 30 days after the cancelling', () => {
+  const now = new Date('2027-02-15T10:00:00.000Z');
+  const request = (id: string, days: number | null, status = 'CANCELLED') => ({
+    id,
+    status,
+    cancelled_at: days === null ? null : new Date(now.getTime() - days * 86_400_000).toISOString(),
+  });
+  const visit = (id: string, service_request_id: string, more = {}) => ({ id, service_request_id, status: 'CANCELLED', amc_id: null, is_warranty: false, ...more });
+  const form = (id: string, service_request_id: string, ...types: string[]) => ({ id, service_request_id, items: types.map((item_type) => ({ item_type })) });
+
+  /** Tables that really filter and delete. `fail` names one "table:read" or "table:delete" that answers with an error. */
+  function tables(start: Record<string, any[]>, fail = '') {
+    const db: Record<string, any[]> = {
+      service_requests: [], service_schedules: [], service_reports: [], payments: [], web_intakes: [], service_report_follow_up_scopes: [], ...start,
+    };
+    const hooks = { afterRead: () => {} };
+    const from = (table: string) => {
+      const tests: Array<(r: any) => boolean> = [];
+      let op = 'read';
+      const chain: any = {
+        select: () => chain,
+        order: () => chain,
+        limit: () => chain,
+        delete: () => ((op = 'delete'), chain),
+        eq: (c: string, v: unknown) => (tests.push((r) => r[c] === v), chain),
+        lt: (c: string, v: string) => (tests.push((r) => r[c] !== null && r[c] < v), chain),
+        in: (c: string, v: unknown[]) => (tests.push((r) => v.includes(r[c])), chain),
+        then: (done: (r: unknown) => unknown) => {
+          if (fail === `${table}:${op}`) return done({ data: null, error: { message: 'down' } });
+          const hit = db[table].filter((r) => tests.every((t) => t(r)));
+          if (op === 'delete') db[table] = db[table].filter((r) => !hit.includes(r));
+          else if (table === 'service_requests') hooks.afterRead();
+          return done({ data: hit, error: null });
+        },
+      };
+      return chain;
+    };
+    vi.mocked(getSupabaseClient).mockReturnValue({ from: vi.fn(from) } as never);
+    return { db, hooks, left: (t: string) => db[t].map((r) => r.id) };
+  }
+
+  it('deletes only CANCELLED ones, cancelled more than 30 days ago', async () => {
+    expect(CANCELLED_REQUEST_DAYS).toBe(30);
+    const t = tables({
+      service_requests: [
+        request('old', 31), request('almost', 29.9), request('no-date', null),
+        ...['REQUESTED', 'PENDING', 'SCHEDULED', 'COMPLETED', 'CLOSED', 'ON_HOLD'].map((s) => request(s, 400, s)),
+      ],
+    });
+    expect(await privacyHousekeepingService.purgeCancelledRequests(now)).toBe(1);
+    expect(t.left('service_requests')).toEqual(['almost', 'no-date', 'REQUESTED', 'PENDING', 'SCHEDULED', 'COMPLETED', 'CLOSED', 'ON_HOLD']);
+  });
+
+  it('takes its cancelled visits and its website form along, and nothing of other requests', async () => {
+    const t = tables({
+      service_requests: [request('old', 31), request('new', 2)],
+      service_schedules: [visit('v1', 'old'), visit('v2', 'old', { status: 'RESCHEDULED' }), visit('v3', 'new')],
+      web_intakes: [form('f1', 'old', 'SERVICE'), form('f2', 'new', 'SERVICE')],
+    });
+    expect(await privacyHousekeepingService.purgeCancelledRequests(now)).toBe(1);
+    expect([t.left('service_requests'), t.left('service_schedules'), t.left('web_intakes')]).toEqual([['new'], ['v3'], ['f2']]);
+  });
+
+  it.each<[string, Record<string, any[]>]>([
+    ['a bill', { payments: [{ id: 'p', service_request_id: 'kept' }] }],
+    ['a service report', { service_reports: [{ id: 'r', service_request_id: 'kept', service_schedule_id: null }] }],
+    ['a report on its visit only', { service_reports: [{ id: 'r', service_request_id: null, service_schedule_id: 'v' }] }],
+    ['a visit that a report asked for', { service_report_follow_up_scopes: [{ id: 's', follow_up_schedule_id: 'v' }] }],
+    ['a completed visit', { service_schedules: [visit('v', 'kept', { status: 'COMPLETED' })] }],
+    ['an AMC visit', { service_schedules: [visit('v', 'kept', { amc_id: 'amc' })] }],
+    ['a warranty visit', { service_schedules: [visit('v', 'kept', { is_warranty: true })] }],
+    ['a product on the website form', { web_intakes: [form('f', 'kept', 'SERVICE', 'PRODUCT')] }],
+    ['an AMC plan on the website form', { web_intakes: [form('f', 'kept', 'AMC')] }],
+  ])('keeps a request with %s whole, and still deletes the others', async (_what, extra) => {
+    const t = tables({
+      service_requests: [request('kept', 60), request('old', 60)],
+      service_schedules: [visit('v', 'kept')],
+      web_intakes: [form('f', 'kept', 'SERVICE')],
+      ...extra,
+    });
+    expect(await privacyHousekeepingService.purgeCancelledRequests(now)).toBe(1);
+    expect([t.left('service_requests'), t.left('service_schedules'), t.left('web_intakes')]).toEqual([['kept'], ['v'], ['f']]);
+  });
+
+  it('checks the status again when it deletes', async () => {
+    const t = tables({ service_requests: [request('changed', 60)] });
+    t.hooks.afterRead = () => (t.db.service_requests = [request('changed', 60, 'PENDING')]);
+    expect(await privacyHousekeepingService.purgeCancelledRequests(now)).toBe(0);
+    expect(t.left('service_requests')).toEqual(['changed']);
+  });
+
+  it.each([
+    'service_requests:read', 'service_schedules:read', 'service_reports:read', 'payments:read', 'web_intakes:read',
+    'service_report_follow_up_scopes:read', 'web_intakes:delete', 'service_schedules:delete', 'service_requests:delete',
+  ])('keeps the request and says null when %s fails', async (fail) => {
+    const t = tables({ service_requests: [request('old', 60)], service_schedules: [visit('v', 'old')], web_intakes: [form('f', 'old', 'SERVICE')] }, fail);
+    expect(await privacyHousekeepingService.purgeCancelledRequests(now)).toBeNull();
+    expect(t.left('service_requests')).toEqual(['old']);
   });
 });

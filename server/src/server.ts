@@ -76,6 +76,8 @@ function startServer(): void {
         void privacyHousekeepingService.purgeOldIpFingerprints().catch(() => logger.warn('Fingerprint housekeeping failed'));
         // Rejected website requests are deleted 30 days after the rejection.
         void privacyHousekeepingService.purgeRejectedRequests().catch(() => logger.warn('Rejected request housekeeping failed'));
+        // Cancelled service requests are deleted 30 days after the cancelling.
+        void privacyHousekeepingService.purgeCancelledRequests().catch(() => logger.warn('Cancelled request housekeeping failed'));
       }
     }, 30 * 1000);
     outboundEventWorker.unref();

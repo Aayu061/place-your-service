@@ -20,12 +20,14 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: node scripts/release-check.mjs
+      # Render builds only when something in server/ changed, so the server reports the last such commit.
+      - run: RELEASE_COMMIT=$(git log -1 --first-parent --format=%H -- server) node scripts/release-check.mjs
         env:
-          RELEASE_COMMIT: ${{ github.sha }}
           RELEASE_URL: https://place-your-service-api-sg.onrender.com/api/v1/health
           RELEASE_ALSO_CHECK: https://place-your-service-api-sg.onrender.com/api/v1/health/ready https://place-your-service.vercel.app/
           RELEASE_UNDO: "Look at PYS first. To undo: if the website was released together with PYS, put the website back first (Vercel, Deployments). Then Render, place-your-service-api-sg, Events, Rollback. If this release changed the database, ask before undoing."
