@@ -371,9 +371,6 @@ export const ServiceReportPrintView: React.FC<ServiceReportPrintViewProps> = ({ 
             size: A4 portrait;
             margin: 8mm;
           }
-          body * {
-            visibility: hidden;
-          }
           .pys-print-modal-overlay {
             position: absolute;
             left: 0;
@@ -387,14 +384,7 @@ export const ServiceReportPrintView: React.FC<ServiceReportPrintViewProps> = ({ 
           .pys-print-actions-bar {
             display: none !important;
           }
-          .pys-print-document,
-          .pys-print-document * {
-            visibility: visible;
-          }
           .pys-print-document {
-            position: absolute;
-            left: 0;
-            top: 0;
             width: 100%;
             max-width: 100%;
             box-shadow: none !important;
@@ -991,28 +981,16 @@ export const ServiceReportPrintView: React.FC<ServiceReportPrintViewProps> = ({ 
             </div>
           </div>
 
-          {/* Col 3: Dynamic Amount-Encoded UPI QR Code */}
-          <div
-            style={{
-              borderLeft: '1px solid #e2e8f0',
-              paddingLeft: '10px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <UpiQrCode
-              amount={
-                report.paymentCollected || !report.paymentAmount || report.paymentAmount === 0
-                  ? 0
-                  : Number(report.paymentAmount)
-              }
-              note={`Report #${report.reportNumber || 'PYS'}`}
-              size={64}
-              showScanText={true}
-              showDetails={false}
-            />
-          </div>
+          {/* Col 3: UPI QR code, only while something is due */}
+          {!report.paymentCollected && Number(report.paymentAmount) > 0 && (
+            <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: '10px' }}>
+              <UpiQrCode
+                amount={Number(report.paymentAmount)}
+                note={`Report ${report.reportNumber || ''}`.trim()}
+                size={110}
+              />
+            </div>
+          )}
         </div>
 
         {/* On-Site Photographic Proof (if uploaded) */}

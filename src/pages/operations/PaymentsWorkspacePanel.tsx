@@ -665,7 +665,7 @@ export const PaymentsWorkspace: React.FC<{ onNavigate?: (item: string, params?: 
                                     }}
                                   >
                                     <div style={{ textAlign: 'center' }}>
-                                      <UpiQrCode amount={Number(receiptForm.amount) || balanceDue} note={`Payment ${record.payment_number}`} size={110} />
+                                      <UpiQrCode amount={Number(receiptForm.amount) || balanceDue} note={`Payment ${record.payment_number}`} size={130} showScanText={false} />
                                       <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: 4 }}>
                                         Scan to pay {money(Number(receiptForm.amount) || balanceDue)}
                                       </div>

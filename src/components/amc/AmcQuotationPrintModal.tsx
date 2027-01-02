@@ -3,6 +3,7 @@ import { Printer, Mail, Send, X, ShieldCheck, MessageCircle } from 'lucide-react
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { PrintedUpiPayment } from '@/components/common/UpiQrCode';
 import { COMPANY_BANK_DETAILS } from '@/config/companyPaymentDetails';
 import { LEGAL_DISCLAIMERS } from '@/config/legalTerms';
 import { apiClient } from '@/services/api/client';
@@ -281,7 +282,7 @@ export function AmcQuotationPrintModal({
                   Visit Allocation: {contract.dryServiceVisits ?? 0} Dry Filter Servicing, {contract.jetServiceVisits ?? 0} Pressure Jet Coil Servicing, {contract.pumpdownServiceVisits ?? 0} Seasonal Deep Pumpdown
                 </div>
                 <div style={{ fontSize: '11.5px', color: '#16a34a', fontWeight: 600, marginTop: 3 }}>
-                  ✓ Unlimited breakdown breakdown calls within 4-hour SLA included
+                  ✓ Unlimited breakdown calls within 4-hour SLA included
                 </div>
               </div>
             </div>
@@ -354,9 +355,9 @@ export function AmcQuotationPrintModal({
           </table>
 
           {/* Banking Particulars & Stamp + Sign Section */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 16, borderTop: '2px solid #e2e8f0', paddingTop: 16, alignItems: 'flex-start' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, borderTop: '2px solid #e2e8f0', paddingTop: 16, alignItems: 'flex-start', breakInside: 'avoid' }}>
             {/* Left: Bank Details */}
-            <div style={{ background: '#f8fafc', padding: 12, borderRadius: 6, border: '1px solid #e2e8f0', fontSize: '12px' }}>
+            <div style={{ flex: '1 1 280px', background: '#f8fafc', padding: 12, borderRadius: 6, border: '1px solid #e2e8f0', fontSize: '12px' }}>
               <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: 4 }}>
                 Bank Particulars for Quotation Acceptance / Remittance:
               </div>
@@ -372,25 +373,16 @@ export function AmcQuotationPrintModal({
                 <span style={{ color: '#64748b' }}>UPI VPA:</span>
                 <strong style={{ color: '#0284c7', fontFamily: 'monospace' }}>{COMPANY_BANK_DETAILS.upiId}</strong>
               </div>
-              <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 12 }}>
-                <img
-                  src={COMPANY_BANK_DETAILS.fixedQrImageUrl}
-                  alt="Official Extreme Sales & Services UPI QR Standee"
-                  style={{ width: 76, height: 106, objectFit: 'contain', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', padding: 2, flexShrink: 0 }}
-                />
-                <div style={{ fontSize: '11px', color: '#475569', lineHeight: 1.45 }}>
-                  <div style={{ fontWeight: 700, color: '#0f172a' }}>Official UPI QR Code</div>
-                  <div>UPI ID: <strong style={{ color: '#0284c7', fontFamily: 'monospace' }}>{COMPANY_BANK_DETAILS.upiId}</strong></div>
-                  <div>Accepted: GPay, PhonePe, Paytm, BHIM</div>
-                  <div style={{ marginTop: 4, color: '#0f172a', fontWeight: 600 }}>
-                    Contract Total: <span style={{ color: '#0284c7' }}>₹{totalAmount.toFixed(2)}</span>
-                  </div>
-                </div>
-              </div>
             </div>
 
+            {/* Middle: scan to pay */}
+            <PrintedUpiPayment
+              amount={Number(contract.paymentBalanceDue ?? totalAmount)}
+              note={`Quotation ${contract.contractNumber}`}
+            />
+
             {/* Right: Stamp & Signature */}
-            <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ flex: '1 1 160px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
               <div style={{ position: 'relative', width: 140, height: 110, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <img
                   src={COMPANY_BANK_DETAILS.stampImageUrl}

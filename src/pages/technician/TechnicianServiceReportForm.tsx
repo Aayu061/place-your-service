@@ -2005,7 +2005,7 @@ export function TechnicianServiceReportForm({
                         <UpiQrCode
                           amount={Number(paymentAmount) || 0}
                           note={`Rep_${reportNumber || 'PYS'}`}
-                          size={120}
+                          size={200}
                           showDetails={false}
                         />
                         <span style={{ fontSize: '14px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>

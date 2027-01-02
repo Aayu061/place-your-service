@@ -2417,7 +2417,7 @@ export const ServiceVisitReportModal: React.FC<ServiceVisitReportModalProps> = (
                 <UpiQrCode
                   amount={parseFloat(paymentAmount) || 0}
                   note={`Service Report - ${schedule?.scheduleNumber || 'Settlement'}`}
-                  size={95}
+                  size={120}
                   showScanText={true}
                   showDetails={false}
                 />

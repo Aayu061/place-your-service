@@ -30,7 +30,6 @@ export interface CompanyBankDetails {
   logoImageUrl: string;
   extremeLogoUrl: string;
   pysLogoUrl: string;
-  fixedQrImageUrl: string;
 }
 
 export const COMPANY_BANK_DETAILS: CompanyBankDetails = {
@@ -56,7 +55,6 @@ export const COMPANY_BANK_DETAILS: CompanyBankDetails = {
   pysLogoUrl: '/pys-logo.png',
   stampImageUrl: '/company-stamp.png',
   logoImageUrl: '/extreme-logo.png',
-  fixedQrImageUrl: '/company-qr.png',
 };
 
 /**
@@ -67,20 +65,11 @@ export const COMPANY_BANK_DETAILS: CompanyBankDetails = {
  * @param transactionNote Transaction description / identifier
  */
 export function buildUpiPaymentUri(amount?: number | null, transactionNote?: string): string {
-  const params = new URLSearchParams();
-  params.set('pa', COMPANY_BANK_DETAILS.upiId);
-  params.set('pn', COMPANY_BANK_DETAILS.upiName);
-  params.set('cu', 'INR');
-
-  if (amount != null && Number(amount) > 0) {
-    params.set('am', Number(amount).toFixed(2));
-  }
-
-  if (transactionNote) {
-    // UPI notes should be concise and alphanumeric-friendly
-    params.set('tn', transactionNote.slice(0, 50));
-  }
-
-  return `upi://pay?${params.toString()}`;
+  // Written by hand, not with URLSearchParams: that turns a space into "+", which UPI apps show as a plus sign
+  const parts = [`pa=${COMPANY_BANK_DETAILS.upiId}`, `pn=${encodeURIComponent(COMPANY_BANK_DETAILS.upiName)}`];
+  if (amount != null && Number(amount) > 0) parts.push(`am=${Number(amount).toFixed(2)}`);
+  parts.push('cu=INR');
+  if (transactionNote) parts.push(`tn=${encodeURIComponent(transactionNote.slice(0, 50))}`);
+  return `upi://pay?${parts.join('&')}`;
 }
 

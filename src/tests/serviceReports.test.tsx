@@ -1770,6 +1770,7 @@ describe('Service Visit Reports & Completion Management Frontend Suite', () => {
     expect(paidContainer.textContent).toContain('Company Bank & UPI Details');
     expect(paidContainer.textContent).toContain(COMPANY_BANK_DETAILS.ifscCode);
     expect(paidContainer.textContent).toContain(COMPANY_BANK_DETAILS.upiId);
+    expect(paidContainer.querySelector('[data-upi-qr]')).toBeNull(); // nothing due, nothing to scan
 
     unmountPaid();
 
@@ -1788,6 +1789,7 @@ describe('Service Visit Reports & Completion Management Frontend Suite', () => {
     expect(pendContainer.textContent).toContain('PENDING / BALANCED');
     expect(pendContainer.textContent).toContain('₹2,000.00');
     expect(pendContainer.textContent).toContain('Awaiting Collection');
+    expect(pendContainer.querySelector('[data-upi-qr]')?.getAttribute('aria-label')).toContain('₹2,000');
 
     unmountPend();
   });
