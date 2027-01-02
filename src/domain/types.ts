@@ -476,8 +476,6 @@ export interface AmcContract {
   updatedAt: string;
   /** The GST stored on the contract's bill (single contract only). */
   billTax?: BillTaxView | null;
-  customerCompanyName?: string | null;
-  customerGstNumber?: string | null;
 }
 
 export interface CreateAmcContractPayload {
